@@ -33,6 +33,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Fixed
 
+- `mapin:query` rejected `--json`, the flag the README quick start and the SPEC both show. It is
+  accepted now (the output was always JSON).
 - `mapin:build` died with a fatal out-of-memory error, exit code 255, on a stock PHP CLI (128M
   `memory_limit`) in any app that indexes `vendor/`, which is every app by default. A fresh Laravel
   skeleton peaks around 490 MB. It went unnoticed because the containers it was developed in set a
