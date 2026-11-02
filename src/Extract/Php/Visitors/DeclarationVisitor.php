@@ -149,6 +149,9 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             if ($name === 'table' && $prop->default instanceof Node\Scalar\String_) {
                 $class->tableOverride = $prop->default->value;
             }
+            if ($name === 'signature' && $prop->default instanceof Node\Scalar\String_) {
+                $class->signature = $prop->default->value;
+            }
             if ($name === 'listen' && $prop->default instanceof Node\Expr\Array_) {
                 $this->readListenMap($class, $prop->default);
             }

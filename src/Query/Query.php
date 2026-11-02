@@ -28,16 +28,36 @@ final class Query
         'includes', 'uses_component', 'documents', 'requests',
     ];
 
+    private readonly NameAliases $aliases;
+
     public function __construct(
         private readonly SqliteStore $store,
         private readonly string $projectRoot,
         private readonly GitStatus $git = new GitStatus,
-    ) {}
+    ) {
+        $this->aliases = new NameAliases($store);
+    }
 
+    /**
+     * An exact hit is anything the search term identifies outright: the node's key or full name, a
+     * class's short name (the three base rules), or one of the other spellings NameAliases knows -
+     * `Class::method`, a route's name or URI, a middleware alias, a trailing run of namespace
+     * segments, an Artisan command name. Every returned row says which rule matched it in
+     * `matched_by`; `confidence` is 1.0 for all of them because each is an equality test.
+     */
     public function find(string $name, ?NodeType $type, bool $fuzzy): QueryResult
     {
         $rows = $this->store->findNodes($name, $type);
-        $exact = $this->exactMatches($rows, $name);
+        $exact = array_map(
+            fn (array $row): array => [...$row, 'matched_by' => $this->baseRule($row, $name)],
+            $this->exactMatches($rows, $name),
+        );
+        $seen = array_column($exact, 'key');
+        foreach ($this->aliases->resolve($name, $type) as $row) {
+            if (! in_array($row['key'], $seen, true)) {
+                $exact[] = $row;
+            }
+        }
 
         if ($exact !== []) {
             return QueryResult::found($exact, confidence: 1.0);
@@ -46,7 +66,11 @@ final class Query
             return QueryResult::notFound($this->toSuggestions($rows));
         }
 
-        return $rows === [] ? QueryResult::notFound() : QueryResult::found($rows, confidence: 0.6);
+        // Same promise as the exact path: every row says why it came back. Here the answer is
+        // "a look-alike you asked for", which is also why the confidence is 0.6, not 1.0.
+        return $rows === []
+            ? QueryResult::notFound()
+            : QueryResult::found(array_map(static fn (array $row): array => [...$row, 'matched_by' => 'fuzzy'], $rows), confidence: 0.6);
     }
 
     /**
@@ -74,6 +98,16 @@ final class Query
 
             return $shortName === $name;
         }));
+    }
+
+    /** @param  array<string,mixed>  $row */
+    private function baseRule(array $row, string $name): string
+    {
+        return match (true) {
+            $row['key'] === $name => 'key',
+            $row['name'] === $name => 'name',
+            default => 'short_name',
+        };
     }
 
     public function node(string $key): QueryResult
@@ -331,6 +365,17 @@ final class Query
         $node = str_contains($uriOrName, ' ')
             ? $this->store->findNodeByKey('route:'.strtoupper(explode(' ', $uriOrName, 2)[0]).' /'.ltrim(explode(' ', $uriOrName, 2)[1], '/'))
             : $this->store->findRouteByName($uriOrName);
+
+        // A bare URI ("api/v1/cart") with no HTTP method names the route only when exactly one
+        // method serves it. Several is a real ambiguity, so the candidates come back as
+        // suggestions to pick from instead of one of them being chosen.
+        if ($node === null && ! str_contains($uriOrName, ' ') && str_contains($uriOrName, '/')) {
+            $byUri = $this->store->findRoutesByUri($uriOrName);
+            if (count($byUri) > 1) {
+                return QueryResult::notFound($this->toSuggestions($byUri));
+            }
+            $node = $byUri[0] ?? null;
+        }
 
         if ($node === null) {
             return QueryResult::notFound();

@@ -575,6 +575,102 @@ final class SqliteStore
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
+    /**
+     * Cap on how many rows one alias lookup returns. It bounds a pathological name (a middleware
+     * alias used 400 times), not normal answers.
+     */
+    private const ALIAS_LIMIT = 100;
+
+    /**
+     * The other exact ways a developer names a node besides its key or its own `name` (SPEC.md
+     * section 1.26): the lookups below are all equality or segment-aligned suffix tests, never a
+     * LIKE, so what they return is something the search term genuinely identifies. Query::find()
+     * labels every row with the rule that matched it.
+     *
+     * @param  array<string,string>  $params
+     * @return array<string,mixed>[]
+     */
+    private function selectNodes(string $where, array $params, int $limit = self::ALIAS_LIMIT): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT nodes.*, files.path AS file_path FROM nodes LEFT JOIN files ON files.id = nodes.file_id
+             WHERE '.$where.' ORDER BY nodes.key LIMIT '.$limit,
+        );
+        $stmt->execute($params);
+
+        return $stmt->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * `Class::method`, `Class@method` or `Namespace\Class::method`: the class half is a full FQCN
+     * or any trailing run of whole namespace segments, the method half is the declared name.
+     *
+     * @return array<string,mixed>[]
+     */
+    public function findMethodsOfClass(string $class, string $method): array
+    {
+        $class = ltrim($class, '\\');
+
+        return $this->selectNodes(
+            "nodes.type = 'method' AND nodes.name = :method AND (nodes.key = :full OR substr(nodes.key, -length(:suffix)) = :suffix)",
+            ['method' => $method, 'full' => 'method:'.$class.'::'.$method, 'suffix' => '\\'.$class.'::'.$method],
+        );
+    }
+
+    /** @return array<string,mixed>[] */
+    public function findRoutesNamed(string $routeName): array
+    {
+        return $this->selectNodes("nodes.type = 'route' AND json_extract(nodes.meta, '\$.name') = :name", ['name' => $routeName]);
+    }
+
+    /**
+     * Every route whose URI is exactly `$uri`, whatever the HTTP method. Unlike findRoutesByUri()
+     * this carries the file path joined in, because it feeds find()'s result rows.
+     *
+     * @return array<string,mixed>[]
+     */
+    public function findRoutesWithUri(string $uri): array
+    {
+        $tail = ' /'.ltrim($uri, '/');
+
+        return $this->selectNodes("nodes.type = 'route' AND substr(nodes.key, -length(:tail)) = :tail", ['tail' => $tail]);
+    }
+
+    /**
+     * `module.access` for `module.access:asistente_arqueo`, `module.access:auditoria_pos`, ...: the
+     * alias is the part before the first colon, the rest are arguments the route passes it.
+     *
+     * @return array<string,mixed>[]
+     */
+    public function findMiddlewareByAlias(string $alias): array
+    {
+        return $this->selectNodes(
+            "nodes.type = 'middleware' AND (nodes.name = :alias OR substr(nodes.name, 1, length(:alias) + 1) = :alias || ':')",
+            ['alias' => $alias],
+        );
+    }
+
+    /** @return array<string,mixed>[] classes whose FQCN ends with `\{$suffix}`, i.e. `$suffix` is a run of whole trailing segments */
+    public function findClassesByNamespaceSuffix(string $suffix): array
+    {
+        return $this->selectNodes(
+            "nodes.type = 'class' AND substr(nodes.name, -length(:suffix)) = :suffix",
+            ['suffix' => '\\'.ltrim($suffix, '\\')],
+        );
+    }
+
+    /**
+     * Every class that declares a literal `$signature` (an Artisan command). The command name is
+     * the first word of that string, which a JSON path alone cannot compare, so NameAliases does
+     * the last step. Uncapped: the framework alone ships more commands than ALIAS_LIMIT.
+     *
+     * @return array<string,mixed>[]
+     */
+    public function findClassesDeclaringSignature(): array
+    {
+        return $this->selectNodes("nodes.type = 'class' AND json_extract(nodes.meta, '\$.signature') IS NOT NULL", [], 100000);
+    }
+
     /** @return array<string,mixed>|null */
     public function findNodeByKey(string $key): ?array
     {

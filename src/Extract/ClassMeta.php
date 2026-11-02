@@ -31,6 +31,12 @@ final class ClassMeta
     public ?string $tableOverride = null;
 
     /**
+     * Literal value of a declared `protected $signature = '...'` (an Artisan command), so find() can
+     * resolve a command name like "emails:send" to the class that handles it.
+     */
+    public ?string $signature = null;
+
+    /**
      * A declared `protected $listen = [Event::class => [Listener::class, ...], ...]`, read once at
      * extraction time and turned straight into `listens` edges (PhpExtractor) - not persisted in
      * toMeta(), since it is only ever needed on the same pass that just parsed it fresh.
@@ -60,6 +66,9 @@ final class ClassMeta
             'props' => $this->props,
             'facade_methods' => $this->facadeMethods,
             'table_override' => $this->tableOverride,
+            // Only when declared: nearly every class has no signature, and a null on each of
+            // thousands of nodes is just dead weight in the graph.
+            ...($this->signature !== null ? ['signature' => $this->signature] : []),
             // Vendor/external classes only (never project - PhpExtractor::buildClass() already
             // gives every project method its own `method:` node, which hydrateIndex() rebuilds
             // ->methods from; duplicating that here would just be dead weight). This is the ONLY
@@ -84,6 +93,7 @@ final class ClassMeta
         $class->props = $meta['props'] ?? [];
         $class->facadeMethods = $meta['facade_methods'] ?? [];
         $class->tableOverride = $meta['table_override'] ?? null;
+        $class->signature = $meta['signature'] ?? null;
         $class->methods = $meta['methods'] ?? [];
 
         return $class;

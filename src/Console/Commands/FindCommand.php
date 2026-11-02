@@ -12,7 +12,7 @@ use Mapin\Store\SqliteStore;
 final class FindCommand extends Command
 {
     /** @var string */
-    protected $signature = 'mapin:find {name : Key, FQCN, short class name, or method name}
+    protected $signature = 'mapin:find {name : Key, FQCN, short class name, Class::method, route name or URI, middleware alias, or Artisan command}
         {--type= : Restrict to one node type (class, method, function, external)}
         {--fuzzy : Allow a partial/look-alike match to stand in for an exact one}
         {--json}';
@@ -50,8 +50,8 @@ final class FindCommand extends Command
             return 0;
         }
 
-        $this->table(['Type', 'Name', 'Key', 'File', 'Line'], array_map(
-            static fn (array $row) => [$row['type'], $row['name'], $row['key'], $row['file_path'] ?? '(external)', $row['line']],
+        $this->table(['Type', 'Name', 'Key', 'File', 'Line', 'Matched by'], array_map(
+            static fn (array $row) => [$row['type'], $row['name'], $row['key'], $row['file_path'] ?? '(external)', $row['line'], $row['matched_by'] ?? ''],
             $result->result,
         ));
 
