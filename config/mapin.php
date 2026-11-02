@@ -17,6 +17,22 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Memory limit for mapin:build
+    |--------------------------------------------------------------------------
+    |
+    | A first build indexes the framework under vendor/ too and peaks around
+    | 500 MB on an empty Laravel app, while PHP's stock CLI limit is 128M.
+    | mapin:build raises its own process to this value when PHP's is lower; it
+    | never lowers a limit and never touches an unlimited one. Inside a
+    | container with a hard memory limit it stays under half of it. Set it to
+    | null (MAPIN_MEMORY_LIMIT=null) to leave PHP's limit alone, or raise it
+    | (2G, -1) for a very large codebase.
+    |
+    */
+    'memory_limit' => env('MAPIN_MEMORY_LIMIT', '1G'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Project paths
     |--------------------------------------------------------------------------
     |

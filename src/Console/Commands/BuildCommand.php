@@ -8,6 +8,7 @@ use Illuminate\Console\Command;
 use Illuminate\Container\Container;
 use Mapin\BuildRunner;
 use Mapin\Extract\Contracts\ExtractionContext;
+use Mapin\Support\MemoryLimit;
 
 final class BuildCommand extends Command
 {
@@ -23,6 +24,12 @@ final class BuildCommand extends Command
 
     public function handle(): int
     {
+        $target = config('mapin.memory_limit');
+        $raised = $this->laravel->make(MemoryLimit::class)->raiseTo(is_string($target) ? $target : null);
+        if ($raised !== null && $this->output->isVerbose()) {
+            $this->line("Mapin: memory_limit raised from {$raised['from']} to {$raised['to']} for this build.");
+        }
+
         $root = base_path();
         $runner = new BuildRunner;
 

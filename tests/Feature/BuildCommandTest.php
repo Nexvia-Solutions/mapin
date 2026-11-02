@@ -9,6 +9,7 @@ use Fixture\Http\Middleware\EnsureTenant;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
 use Mapin\Store\SqliteStore;
+use Mapin\Support\MemoryLimit;
 use Mapin\Tests\Support\PluginTagExtractor;
 
 function mapinCopyFixtureIntoApp(string $basePath): string
@@ -30,6 +31,39 @@ beforeEach(function () {
 afterEach(function () {
     File::deleteDirectory($this->app->basePath('app/MapinFixture'));
     @unlink(config('mapin.storage'));
+});
+
+it('raises its own memory_limit to mapin.memory_limit when PHP\'s is lower, so a stock 128M install does not die on the first build', function () {
+    $original = ini_get('memory_limit');
+
+    try {
+        // No cgroup files to read in the test, so no container cap: the raise is deterministic.
+        $this->app->instance(MemoryLimit::class, new MemoryLimit('/nonexistent/v2', '/nonexistent/v1'));
+        config(['mapin.memory_limit' => '768M']);
+        ini_set('memory_limit', '512M');
+
+        $this->artisan('mapin:build', ['--full' => true])->assertExitCode(0);
+
+        expect(MemoryLimit::bytes((string) ini_get('memory_limit')))->toBe(768 * 1024 ** 2);
+    } finally {
+        ini_set('memory_limit', (string) $original);
+    }
+});
+
+it('leaves PHP\'s memory_limit alone when mapin.memory_limit is null', function () {
+    $original = ini_get('memory_limit');
+
+    try {
+        $this->app->instance(MemoryLimit::class, new MemoryLimit('/nonexistent/v2', '/nonexistent/v1'));
+        config(['mapin.memory_limit' => null]);
+        ini_set('memory_limit', '512M');
+
+        $this->artisan('mapin:build', ['--full' => true])->assertExitCode(0);
+
+        expect(ini_get('memory_limit'))->toBe('512M');
+    } finally {
+        ini_set('memory_limit', (string) $original);
+    }
 });
 
 it('builds a graph from scratch and reports it', function () {
