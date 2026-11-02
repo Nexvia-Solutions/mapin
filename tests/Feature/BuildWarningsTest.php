@@ -59,3 +59,49 @@ it('mapin:warnings exports unexported warnings to a JSONL file in the host proje
     $linesAfter = array_filter(explode("\n", (string) file_get_contents($path)));
     expect($linesAfter)->toHaveCount(1);
 });
+
+it('removes a warning in the build that shows its file was fixed, exported or not', function (bool $exportFirst) {
+    $this->artisan('mapin:build', ['--full' => true])->assertExitCode(0);
+    if ($exportFirst) {
+        $this->artisan('mapin:warnings', ['--json' => true])->assertExitCode(0);
+    }
+    $store = new SqliteStore(config('mapin.storage'));
+    $rows = static fn () => (int) $store->pdo()->query('SELECT COUNT(*) FROM build_warnings')->fetchColumn();
+    expect($rows())->toBe(1);
+
+    file_put_contents($this->app->basePath('resources/views/blade-compiler/broken.blade.php'), "<p>fixed</p>\n");
+    $this->artisan('mapin:build')->assertExitCode(0);
+
+    expect($rows())->toBe(0);
+})->with(['already exported' => true, 'never exported' => false]);
+
+it('keeps the warning of a file that is still broken through an incremental build that does not touch it', function () {
+    $this->artisan('mapin:build', ['--full' => true])->assertExitCode(0);
+    $this->artisan('mapin:warnings', ['--json' => true])->assertExitCode(0);
+
+    // A different file changes, so a build really runs, but broken.blade.php is not parsed again.
+    file_put_contents($this->app->basePath('resources/views/blade-compiler/order-summary.blade.php'), "<p>changed</p>\n");
+    $this->artisan('mapin:build')->assertExitCode(0);
+
+    $store = new SqliteStore(config('mapin.storage'));
+    $kept = $store->pdo()->query('SELECT warning FROM build_warnings')->fetchAll(PDO::FETCH_COLUMN);
+    expect($kept)->toHaveCount(1)->and($kept[0])->toContain('broken.blade.php');
+});
+
+it('removes the warning of a file that was deleted', function () {
+    $this->artisan('mapin:build', ['--full' => true])->assertExitCode(0);
+
+    unlink($this->app->basePath('resources/views/blade-compiler/broken.blade.php'));
+    $this->artisan('mapin:build')->assertExitCode(0);
+
+    $store = new SqliteStore(config('mapin.storage'));
+    expect((int) $store->pdo()->query('SELECT COUNT(*) FROM build_warnings')->fetchColumn())->toBe(0);
+});
+
+it('leaves a warning that names no file alone', function () {
+    $store = new SqliteStore(config('mapin.storage'));
+    $store->recordBuildWarnings(['Mapin: LLM extraction failed for section:docs/a.md#x: timeout']);
+
+    expect($store->pruneResolvedBuildWarnings([], [], []))->toBe(0)
+        ->and(count($store->unexportedBuildWarnings()))->toBe(1);
+});

@@ -20,6 +20,7 @@ use Mapin\Extract\Php\PhpExtractor;
 use Mapin\Extract\Routes\RouteExtractor;
 use Mapin\Extract\SymbolIndex;
 use Mapin\Graph\Edge;
+use Mapin\Query\GitStatus;
 use Mapin\Resolve\Resolver;
 use Mapin\Store\BuildReport;
 use Mapin\Store\SqliteStore;
@@ -338,6 +339,11 @@ final class BuildRunner
             $this->currentCommit($root),
         );
         $store->recordBuildWarnings($report->warnings);
+        $store->pruneResolvedBuildWarnings(
+            $report->warnings,
+            $discoveredPaths,
+            array_map(static fn (SourceFile $f) => $f->relativePath, [...$changedFiles, ...$affectedFiles]),
+        );
 
         return $report;
     }
@@ -484,6 +490,13 @@ final class BuildRunner
 
     private function currentCommit(string $root): ?string
     {
+        // git itself first: it follows a worktree's .git file and packed refs, which reading
+        // .git/HEAD by hand does not. The file read stays as the fallback for a machine where the
+        // git binary is not available to PHP, which is the case it was written for.
+        $head = (new GitStatus)->headCommit($root);
+        if ($head !== null && $head !== '') {
+            return substr($head, 0, 12);
+        }
         if (! is_dir($root.'/.git')) {
             return null;
         }

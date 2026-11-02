@@ -449,6 +449,53 @@ final class SqliteStore
         }
     }
 
+    /**
+     * Drops the warnings that stopped being true, so a file that was fixed (or deleted) does not
+     * keep a row forever. A warning starts "path: message" for PHP and Blade files; anything else
+     * (an LLM extraction failure) has no file to check and stays.
+     *
+     * A row goes when its file is no longer part of the project, or when the file was parsed again
+     * in this build and did not produce the same warning. An unchanged file is not parsed again, so
+     * a file that is still broken keeps its row through every incremental build.
+     *
+     * Exported or not, the row goes in the build that shows the fix. The one cost is a warning that
+     * was fixed before anyone ran `mapin:warnings`: it is never exported, which is the point of
+     * the export being about problems that are still there. Telling "fixed but not yet exported"
+     * apart would need a column of its own, and it only matters if a compile failure was Mapin's
+     * limitation and the author rewrote the template to get around it.
+     *
+     * @param  string[]  $current  warnings this build produced
+     * @param  string[]  $discoveredPaths  every file this build saw
+     * @param  string[]  $reparsedPaths  files parsed again in this build (changed and affected)
+     * @return int rows removed
+     */
+    public function pruneResolvedBuildWarnings(array $current, array $discoveredPaths, array $reparsedPaths): int
+    {
+        $discovered = array_flip($discoveredPaths);
+        $reparsed = array_flip($reparsedPaths);
+        $stillTrue = array_flip($current);
+
+        $stale = [];
+        $rows = $this->pdo->query('SELECT id, warning FROM build_warnings');
+        foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_ASSOC) : [] as $row) {
+            if (preg_match('/^([^:]+\.php): /', (string) $row['warning'], $m) !== 1) {
+                continue;
+            }
+            $gone = ! isset($discovered[$m[1]]);
+            $resolved = isset($reparsed[$m[1]]) && ! isset($stillTrue[$row['warning']]);
+            if ($gone || $resolved) {
+                $stale[] = (int) $row['id'];
+            }
+        }
+        if ($stale === []) {
+            return 0;
+        }
+        $placeholders = implode(',', array_fill(0, count($stale), '?'));
+        $this->pdo->prepare("DELETE FROM build_warnings WHERE id IN ($placeholders)")->execute($stale);
+
+        return count($stale);
+    }
+
     /** @return array<int,array{id:int,warning:string,first_seen_at:string,last_seen_at:string,exported_at:?string}> */
     public function unexportedBuildWarnings(): array
     {
@@ -509,6 +556,24 @@ final class SqliteStore
             'nodes' => (int) $this->pdo->query('SELECT COUNT(*) FROM nodes')->fetchColumn(),
             'edges' => (int) $this->pdo->query('SELECT COUNT(*) FROM edges')->fetchColumn(),
             'unresolved' => (int) $this->pdo->query('SELECT COUNT(*) FROM unresolved')->fetchColumn(),
+        ];
+    }
+
+    /**
+     * Edges and unresolved references that come from the project's own files, vendor code left out
+     * (edges with no file, like routes read from the booted router, are the project's too). The
+     * whole-graph ratio is dominated by the framework in a young app: a fresh skeleton has
+     * little code of its own and nearly every call it makes lands in `vendor/`.
+     *
+     * @return array{edges: int, unresolved: int}
+     */
+    public function projectCounts(): array
+    {
+        $project = 'SELECT id FROM files WHERE is_project = 1';
+
+        return [
+            'edges' => (int) $this->pdo->query("SELECT COUNT(*) FROM edges WHERE file_id IS NULL OR file_id IN ({$project})")->fetchColumn(),
+            'unresolved' => (int) $this->pdo->query("SELECT COUNT(*) FROM unresolved WHERE file_id IN ({$project})")->fetchColumn(),
         ];
     }
 

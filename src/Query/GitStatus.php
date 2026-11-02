@@ -36,7 +36,9 @@ final class GitStatus
     /** @param list<string> $command */
     private function run(string $root, array $command): ?string
     {
-        if (! is_dir($root.'/.git')) {
+        // A linked worktree or a submodule has a .git *file* pointing at the real directory, so
+        // is_dir() would call every worktree "not a repository".
+        if (! file_exists($root.'/.git')) {
             return null;
         }
         $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];

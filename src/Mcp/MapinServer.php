@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mapin\Mcp;
 
 use Laravel\Mcp\Server;
+use Laravel\Mcp\Server\Contracts\Transport;
 use Laravel\Mcp\Server\Tool;
 use Mapin\Mcp\Adapters\CalleesToolAdapter;
 use Mapin\Mcp\Adapters\CallersToolAdapter;
@@ -20,10 +21,18 @@ use Mapin\Mcp\Adapters\RouteToolAdapter;
 use Mapin\Mcp\Adapters\StatsToolAdapter;
 use Mapin\Mcp\Adapters\UnresolvedToolAdapter;
 use Mapin\Mcp\Adapters\ViewToolAdapter;
+use Mapin\Support\PackageVersion;
 
 final class MapinServer extends Server
 {
     protected string $name = 'Mapin';
+
+    public function __construct(Transport $transport)
+    {
+        parent::__construct($transport);
+
+        $this->version = PackageVersion::current() ?? $this->version;
+    }
 
     protected string $instructions = <<<'MARKDOWN'
         Mapin is a queryable code graph for this Laravel application: dependency injection, container

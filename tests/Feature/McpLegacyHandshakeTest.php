@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Artisan;
 use Laravel\Mcp\Server\Contracts\Transport;
 use Mapin\Mcp\MapinServer;
+use Mapin\Support\PackageVersion;
 
 /**
  * Mapin relies on laravel/mcp's own support for classic MCP clients: the `initialize` handshake,
@@ -142,4 +143,16 @@ it('still enforces _meta.protocolVersion strictly for a modern MCP 2026-07-28 re
 
     expect($transport->sent)->toHaveCount(1);
     expect($transport->sent[0]['error']['message'])->toBe('Unsupported protocol version');
+});
+
+it('reports the installed package version in the MCP serverInfo instead of laravel/mcp\'s 0.0.1', function () {
+    $transport = new RecordingTransport;
+    $server = mapinDriveMcpSession($transport);
+    $server->handle(json_encode([
+        'jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize',
+        'params' => ['protocolVersion' => '2025-06-18', 'capabilities' => [], 'clientInfo' => ['name' => 'test', 'version' => '1']],
+    ]));
+
+    $version = $transport->sent[0]['result']['serverInfo']['version'];
+    expect($version)->not->toBe('0.0.1')->and($version)->toBe(PackageVersion::current());
 });
