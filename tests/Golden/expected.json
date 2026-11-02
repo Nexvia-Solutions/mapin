@@ -26,9 +26,6 @@
         "doc:docs/models.md",
         "external:Illuminate\\Console\\Scheduling\\Schedule",
         "external:Illuminate\\Support\\Facades\\Event",
-        "external:Illuminate\\Support\\Facades\\Facade",
-        "external:Illuminate\\Support\\ServiceProvider",
-        "external:Illuminate\\Support\\Str",
         "external:RuntimeException",
         "file:app/MapinFixture/Contracts/PricingEngine.php",
         "file:app/MapinFixture/Events/BookPublished.php",
@@ -51,21 +48,6 @@
         "file:app/MapinFixture/Services/StandardPricingEngine.php",
         "file:app/MapinFixture/Services/TenantContext.php",
         "file:app/MapinFixture/helpers.php",
-        "file:config/app.php",
-        "file:config/auth.php",
-        "file:config/broadcasting.php",
-        "file:config/cache.php",
-        "file:config/concurrency.php",
-        "file:config/cors.php",
-        "file:config/database.php",
-        "file:config/filesystems.php",
-        "file:config/hashing.php",
-        "file:config/logging.php",
-        "file:config/mail.php",
-        "file:config/queue.php",
-        "file:config/services.php",
-        "file:config/session.php",
-        "file:config/view.php",
         "file:resources/views/dashboard/index.blade.php",
         "file:resources/views/dashboard/partials/stats.blade.php",
         "file:resources/views/layouts/app.blade.php",
@@ -119,36 +101,6 @@
             "from": "class:Fixture\\Contracts\\PricingEngine",
             "to": "class:Fixture\\Services\\StandardPricingEngine",
             "resolution": null
-        },
-        {
-            "type": "calls",
-            "from": "file:config/app.php",
-            "to": "external:Illuminate\\Support\\Facades\\Facade",
-            "resolution": "static"
-        },
-        {
-            "type": "calls",
-            "from": "file:config/app.php",
-            "to": "external:Illuminate\\Support\\ServiceProvider",
-            "resolution": "static"
-        },
-        {
-            "type": "calls",
-            "from": "file:config/cache.php",
-            "to": "external:Illuminate\\Support\\Str",
-            "resolution": "static"
-        },
-        {
-            "type": "calls",
-            "from": "file:config/database.php",
-            "to": "external:Illuminate\\Support\\Str",
-            "resolution": "static"
-        },
-        {
-            "type": "calls",
-            "from": "file:config/session.php",
-            "to": "external:Illuminate\\Support\\Str",
-            "resolution": "static"
         },
         {
             "type": "calls",

@@ -25,6 +25,12 @@ use Mapin\Store\SqliteStore;
 beforeEach(function () {
     mapinCopyPhase2Fixtures($this->app);
 
+    // The skeleton's own config/ is Testbench's, not the fixture's, and its contents change with
+    // the Laravel version (Testbench 11 for Laravel 13 ships image.php and images.php, which
+    // Testbench 9 and 10 do not). Excluded as a whole directory rather than listed file by file, so
+    // the next Laravel release adding one more config file does not turn this red again.
+    config(['mapin.exclude' => [...(array) config('mapin.exclude'), 'config/*']]);
+
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard.index');
     Route::post('/books', [BookController::class, 'store'])->name('books.store');
     Route::get('/reports', ReportController::class)->name('reports.show')->middleware('ensure-tenant');

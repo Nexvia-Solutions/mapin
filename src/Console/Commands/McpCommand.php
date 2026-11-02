@@ -30,6 +30,6 @@ final class McpCommand extends Command
         $server->start();
         $transport->run();
 
-        return self::SUCCESS;
+        return 0;
     }
 }
