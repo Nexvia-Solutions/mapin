@@ -79,11 +79,12 @@ dentro de un container con límite de memoria se queda por debajo de la mitad. C
 `MAPIN_MEMORY_LIMIT` lo cambiás (`2G` para un código muy grande) o, con `null`, dejás el límite de
 PHP como está.
 
-El chequeo `unresolved_ratio` de `mapin:doctor` puede fallar justo después de instalar en una
-aplicación que todavía tiene poco código propio (un esqueleto recién creado, o un módulo nuevo):
-la mayoría de los llamados que encuentra apuntan al framework en vez de a tus propias clases, así
-que hay poco contra qué resolver. Se vuelve más significativo a medida que la aplicación crece; en
-una aplicación real y madura es una señal genuina que vale la pena investigar.
+`mapin:doctor` marca con `✓` un chequeo que pasó, con `✗` uno que falló y con `?` uno que no puede
+responder. El `?` habitual es `graph_staleness` cuando git no devuelve un commit HEAD para el
+proyecto (no es un repositorio, o es un container cuyo usuario no es dueño del checkout): no hace
+fallar el código de salida, y nunca dice «current» sin haber comparado dos commits. El
+`unresolved_ratio` cuenta solo tus archivos; el framework de `vendor/` queda afuera, y el número de
+todo el grafo viene al lado como `all_files` en `--json`.
 
 Todos los comandos soportan `--json`. Toda respuesta lleva un bloque `graph` que reporta qué tan
 desactualizada podría estar (el commit contra el que se construyó el grafo, y cuántos archivos

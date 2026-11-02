@@ -75,10 +75,12 @@ its own limit to 1G for that run. It never lowers a limit, and inside a containe
 memory limit it stays under half of it. Set `MAPIN_MEMORY_LIMIT` to change it (`2G` for a very
 large codebase) or to `null` to leave PHP's limit alone.
 
-`mapin:doctor`'s `unresolved_ratio` check can fail right after install on an app with little code
-of its own yet (a fresh skeleton, or a new module) - most calls it finds point into the framework
-rather than your own classes, so there is not much to resolve against. It gets more meaningful as
-your app grows; on a real, mature application it is a genuine signal worth investigating.
+`mapin:doctor` prints `✓` for a check that passed, `✗` for one that failed and `?` for one it cannot
+answer. The usual `?` is `graph_staleness` when git returns no HEAD commit for the project (not a
+repository, or a container whose user does not own the checkout): it does not fail the exit code,
+and it never says "current" without having compared two commits. The `unresolved_ratio` counts your
+own files only; the framework under `vendor/` is left out, and the whole-graph figure comes
+beside it as `all_files` in `--json`.
 
 Every command supports `--json`. Every answer carries a `graph` block reporting how stale it might
 be (the commit the graph was built from, and how many files changed since) - never a silent guess

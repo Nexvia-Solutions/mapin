@@ -27,6 +27,12 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Changed
 
+- `mapin:doctor` marks each check `pass`, `fail` or `unknown` (`status` in `--json`, `?` in the
+  terminal). `graph_staleness` was `current` whenever git could not be read, because it had
+  nothing to compare; it is `unknown` now, with the reason, and does not fail the exit code.
+- `unresolved_ratio` counts the project's own files only. On a fresh app the framework made it
+  fail the last line of the quick start; the whole-graph figure is still there as `all_files`.
+- The MCP `serverInfo.version` is the installed package version instead of `0.0.1`.
 - `route` accepts a bare URI (`api/v1/cart`). One method serving it resolves; several return the
   `METHOD /uri` candidates as suggestions instead of picking one.
 - Installing is `composer require nexvia-solutions/mapin --dev` and nothing else. The README used
@@ -46,6 +52,12 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Fixed
 
+- Git detection in a linked git worktree. `.git` is a file there, and both the staleness check and
+  the build treated that as "not a repository". The build also read `.git/HEAD` by hand, which
+  gives nothing once the branch ref is packed; it asks git first now.
+- A build warning stayed in the table after its file compiled. `mapin:build` now removes the rows
+  of files that were fixed or deleted. A warning fixed before `mapin:warnings` ever exported it
+  is not exported.
 - `mapin:query` rejected `--json`, the flag the README quick start and the SPEC both show. It is
   accepted now (the output was always JSON).
 - `mapin:build` died with a fatal out-of-memory error, exit code 255, on a stock PHP CLI (128M
