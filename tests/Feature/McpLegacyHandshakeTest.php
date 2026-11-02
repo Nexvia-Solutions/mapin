@@ -7,12 +7,16 @@ use Laravel\Mcp\Server\Contracts\Transport;
 use Mapin\Mcp\MapinServer;
 
 /**
- * A minimal in-memory Transport that just records every message MapinServer sends, so these tests
- * can drive raw JSON-RPC strings through the real handle() dispatch path - the layer
- * MapinServer::tool() (used by every other MCP test in this suite) bypasses entirely by calling a
- * tool directly. That layer is exactly what this regression is about (SPEC.md section 1.19):
- * Server::handle()'s own rejection of a classic `initialize` request, and MapinServer's override
- * of validateProtocolMeta() for every request after it in the same legacy session.
+ * Mapin relies on laravel/mcp's own support for classic MCP clients: the `initialize` handshake,
+ * `ping`, and requests that carry no `_meta.protocolVersion` of their own. That support is native
+ * since laravel/mcp 1.0.0. These tests drive raw JSON-RPC through the real handle() path, which
+ * MapinServer::tool() (used by every other MCP test in this suite) bypasses entirely, so a future
+ * laravel/mcp release that quietly drops it fails here instead of in a user's client.
+ *
+ * Until 0.2.4 Mapin carried its own shim for this, because the only laravel/mcp release then,
+ * 1.0.0-beta.1, rejected `initialize` outright (SPEC.md sections 1.19 and 1.23). 1.0.0 made the
+ * shim redundant and it was removed (SPEC.md section 1.25). This transport records what the
+ * server sends so the assertions can read it.
  */
 final class RecordingTransport implements Transport
 {
@@ -48,7 +52,7 @@ afterEach(function () {
     mapinCleanupPhase2Fixtures($this->app);
 });
 
-it('answers a classic initialize handshake instead of the bare rejection laravel/mcp v1.0.0-beta.1 serves by default', function () {
+it('answers a classic initialize handshake', function () {
     $transport = new RecordingTransport;
     $server = mapinDriveMcpSession($transport);
 
@@ -70,10 +74,8 @@ it('answers a classic initialize handshake instead of the bare rejection laravel
 });
 
 it('lets a full legacy session through - initialize, the initialized notification, then tools/list with no per-request _meta', function () {
-    // The regression this guards: laravel/mcp's own _meta.protocolVersion requirement (the
-    // mechanism MCP 2026-07-28 introduced to replace session-based negotiation) applies to every
-    // request by default, not just initialize - a classic client negotiates once and never sends
-    // _meta again for the rest of the session, so tools/list here carries none on purpose.
+    // A classic client negotiates once and never sends _meta.protocolVersion again for the rest of
+    // the session (that is what MCP 2026-07-28 replaced), so tools/list here carries none on purpose.
     $transport = new RecordingTransport;
     $server = mapinDriveMcpSession($transport);
 
@@ -91,14 +93,24 @@ it('lets a full legacy session through - initialize, the initialized notificatio
     expect($transport->sent[1])->not->toHaveKey('error');
 });
 
+it('answers ping, which clients send to check the server is still alive', function () {
+    // Under laravel/mcp 1.0.0-beta.1 this came back as "method not found".
+    $transport = new RecordingTransport;
+    $server = mapinDriveMcpSession($transport);
+
+    $server->handle(json_encode(['jsonrpc' => '2.0', 'id' => 7, 'method' => 'ping']));
+
+    expect($transport->sent)->toHaveCount(1);
+    expect($transport->sent[0])->not->toHaveKey('error')
+        ->and($transport->sent[0])->toHaveKey('result')
+        ->and($transport->sent[0]['id'])->toBe(7);
+});
+
 it('treats a legacy request carrying _meta for something else (e.g. a progress token) as legacy too, not as a modern one missing protocolVersion', function () {
-    // Regression for a real bug reported from an actual client session, found only after the
-    // handshake fix shipped: the first version of validateProtocolMeta() treated _meta's outright
-    // absence as the legacy signal, which broke on a real tools/call carrying a non-empty _meta
-    // (a progressToken, here) with no protocolVersion in it - _meta is a general-purpose bag other
-    // things already use, not something 2026-07-28 introduced. That request failed with the base
-    // class's own "_meta is missing the required protocolVersion member" error - the same wording
-    // the real report quoted - even though the client was never speaking the modern protocol at all.
+    // A real client's tools/call carries a non-empty _meta (a progressToken, here) with no
+    // protocolVersion in it. _meta is a general-purpose bag, not something 2026-07-28 introduced, so
+    // that is still a classic request. Mapin's own first attempt at this got it wrong (SPEC.md 1.23);
+    // laravel/mcp's isLegacy() now draws the same line.
     $transport = new RecordingTransport;
     $server = mapinDriveMcpSession($transport);
 

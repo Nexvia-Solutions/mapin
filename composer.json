@@ -18,11 +18,11 @@
         "illuminate/contracts": "^11.45|^12.0|^13.0",
         "illuminate/routing": "^11.45|^12.0|^13.0",
         "illuminate/support": "^11.45|^12.0|^13.0",
-        "laravel/mcp": "^1.0.0-beta.1",
+        "laravel/mcp": "^1.0",
         "nikic/php-parser": "^5.0"
     },
     "require-dev": {
-        "orchestra/testbench": "^9.0|^10.0",
+        "orchestra/testbench": "^9.0|^10.0|^11.0",
         "pestphp/pest": "^2.34|^3.0",
         "laravel/pint": "^1.17",
         "phpstan/phpstan": "^1.11"
