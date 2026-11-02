@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Added
 
+- `find` now resolves every exact name a thing goes by, not only its key, full name and a class's
+  short name: `Class::method` (also `Class@method`), a route name or URI, a middleware alias
+  (`module.access` for `module.access:reports`), a trailing run of namespace segments
+  (`Api\V1\AuthController`), a leading-backslash FQCN, and an Artisan command name
+  (`emails:send`). Every row carries `matched_by` with the rule that found it (`fuzzy` for a
+  look-alike). These came out of the query-miss log: 13 of 58 recorded misses had an exact answer
+  the graph held under another spelling. A partial URI, a prefix of an alias or a name cut in the
+  middle of a namespace segment is still `found: false`. See SPEC.md section 1.26.
+- Class nodes record a literal `$signature` in their meta so a command can be found by name. A
+  graph built by an earlier version has none until the files change, so run
+  `php artisan mapin:build --full` once after upgrading if you want command lookup.
 - A Laravel Boost skill, `resources/boost/skills/mapin/SKILL.md`. `php artisan boost:install` picks
   it up from the package by itself and tells the agent when to ask the graph (before editing or
   deleting a symbol, to see who uses it and what breaks) and how to read `found: false`. The README
@@ -16,6 +27,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Changed
 
+- `route` accepts a bare URI (`api/v1/cart`). One method serving it resolves; several return the
+  `METHOD /uri` candidates as suggestions instead of picking one.
 - Installing is `composer require nexvia-solutions/mapin --dev` and nothing else. The README used
   to tell you to lower `minimum-stability` because `laravel/mcp` had no stable release. It has had
   one since 1.0.0, so that step is gone from both READMEs.

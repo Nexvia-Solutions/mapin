@@ -55,6 +55,7 @@ php artisan mapin:build --full
 
 # Preguntar algo
 php artisan mapin:find BookController
+php artisan mapin:find 'BookController::store'
 php artisan mapin:route books.store
 php artisan mapin:impact 'method:App\Services\Billing::charge'
 
@@ -64,6 +65,12 @@ php artisan mapin:query hubs --arg=limit=10 --json
 # Chequeo de salud antes de apuntar un cliente
 php artisan mapin:doctor
 ```
+
+`find` acepta cualquier nombre exacto con el que se conoce algo: una clase (nombre corto, FQCN o sus
+últimos segmentos de namespace), `Class::method`, el nombre o la URI de una ruta, un alias de
+middleware como `module.access`, el nombre de una tabla o vista, o un comando de Artisan como
+`emails:send`. Cada resultado trae `matched_by`, la regla con la que se encontró. Un nombre parcial
+no cuenta: devuelve `found: false` con sugerencias, o se usa `--fuzzy`.
 
 El primer build también indexa el framework que está en `vendor/`, así que en una app recién creada
 tarda menos de un minuto y llega a unos 500 MB de memoria. El límite por defecto de PHP en la CLI es

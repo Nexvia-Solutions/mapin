@@ -496,6 +496,32 @@ Before telling the Laravel community about Mapin the install had to be boring, s
 
 **Left alone on purpose.** `mapin:doctor`'s `unresolved_ratio` is computed over the whole graph, vendor code included, so it fails on a fresh skeleton (0.58 against a `< 0.5` threshold) although the project's own code sits at 0.107. On the real application it is 0.175 globally and 0.166 for the project alone, so there the two agree. Section 1.14 decided to document this rather than change the semantics, and that stands; counting project-only is an option if the first-run failure keeps surprising people. Also noted, not changed: the MCP `serverInfo.version` reports `0.0.1`, not the package version.
 
+### 1.26 `find` said `found: false` for names the graph held under another spelling (found 2026-11-02, from the query-miss log)
+
+`mapin:misses` exists to show where the graph fails real use, so before announcing the package its log was read for what it says. The Vendor ERP project had 58 exported misses. Each was checked against its own graph by asking whether the thing existed and under which spelling. 13 had an exact answer that Mapin should have given:
+
+| Searched | Held as | Count |
+|---|---|---|
+| `backend.admin.products.edit`, `api/v1/cart` | a route node is named `GET /uri`; the route name lives in `meta.name`, and a URI has no method in front of it | 8 |
+| `CartController::getCatalogSnapshot` | a method node's name is only `getCatalogSnapshot`; the class is in the key | 2 |
+| `module.access` | 40 middleware nodes named `module.access:some_argument` | 1 |
+| `Api\V1\AuthController` | a class node's name is the whole FQCN | 1 |
+| `promotions:sync-status` | the `$signature` of a command class, which the graph did not record | 1 |
+
+The tool description already promised "route name/URI", so this was a gap, not a design choice. The other misses were honest: names that do not exist, code on a branch not built into the graph, and column or concept searches (`minimum_stock`, `cost_price`), which are a different feature (see below).
+
+**The fix.** `Mapin\Query\NameAliases` adds exact rules on top of the three `find` already had (key, full name, class short name): `class_method` (`Class::method`, `Class@method`, either with `()`, the class half being a FQCN or any run of whole trailing namespace segments), `fqcn` (a leading backslash), `namespace_suffix`, `route_name`, `route_uri`, `middleware_alias` (the part before the first colon) and `command_signature` (the first word of a declared `$signature`). Every row `find` returns now carries `matched_by` with the rule that matched it, `fuzzy` for a look-alike requested with `fuzzy: true`. A node two rules identify comes back once, labelled with the first. A name that fits two rules (a dotted name that is both a route name and a view name) returns both, labelled, instead of one picked for the caller. Confidence stays 1.0 for all of them, because each rule is an equality or a suffix aligned to whole segments, never a LIKE.
+
+**Where the line is.** Exact means the term identifies the node by itself. Not exact, and still `found: false` with suggestions: a partial URI (`/admin` for `/admin/reports`), a namespace suffix cut in the middle of a segment (`ntrollers\BookController`), a middleware alias that is only a prefix (`module` for `module.access`), a command name that is only the start of one. A bare word with no slash is never read as a URI, because `dashboard` is far more likely a class or a method than the route `/dashboard`. Method names match with their declared casing. A name that fits no rule is recorded as a miss exactly as before.
+
+`route` got the same treatment for one case: a bare URI with no method (`api/v1/cart`). One method serving it resolves; several return the `METHOD /uri` keys as suggestions, the way `model()` treats a short name shared by two classes, since choosing one would be a guess.
+
+**Artisan commands.** `ClassMeta` records a literal `protected $signature = '...'` (single or multi-line string; anything built by concatenation is not read) in the class node's meta, only when declared. 114 of 114 commands in the Vendor ERP project declare it as a literal. `Schema::CURRENT_VERSION` was deliberately not bumped: opening a store whose version differs drops and recreates it, so a bump would empty the graph the first time an MCP client asked anything. The cost of leaving it is that a graph built before this change has no signatures until the files change or `mapin:build --full` runs once; the CHANGELOG says so.
+
+**Verification.** `tests/Feature/FindAliasesTest.php`: 22 tests, 17 of which fail against the previous source (the other 5 are the negative cases: partial URI, mid-segment suffix, missing method, and so on). Full suite 167 tests, Pint and PHPStan clean. The 58 recorded queries were then replayed against a copy of the real graph: 12 of the 13 now resolve, each through the expected rule (the Artisan one needs the rebuild above, since that copy predates signature capture), and 3 more resolve by plain name because the graph was built after those misses were logged.
+
+**Not done, on purpose.** `callers`, `impact` and `path` still take an exact key (`find` is how you get one). The scheduler's `$schedule->command('promotions:sync-status')` could now be resolved to its class with the recorded signatures, but extraction order makes that a separate change. Searching by column name is the largest remaining class of misses (about a sixth of the log) and needs its own index from migrations and model casts.
+
 ---
 
 ## 2. Architecture
@@ -740,13 +766,13 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `find` | `name`, `type?`, `fuzzy?` | exact node(s) by key, FQCN, short class name, route name or URI, view name, table name |
+| `find` | `name`, `type?`, `fuzzy?` | exact node(s) by key, FQCN, short class name, `Class::method`, route name or URI, middleware alias, trailing namespace segments, view name, table name, Artisan command name; each row carries `matched_by` (section 1.26) |
 | `node` | `key` | node details, edge counts by type, file and line |
 | `callers` | `key`, `depth=1`, `min_confidence=0` | who calls, injects, instantiates or resolves this node |
 | `callees` | `key`, `depth=1` | what this node calls, renders, dispatches |
 | `impact` | `key`, `depth=3`, `types?`, `min_confidence=0` | reverse reachability grouped by node type: methods, classes, routes, views, jobs, commands, docs; each item with path length and min confidence |
 | `path` | `from`, `to`, `max_depth=6` | shortest edge path |
-| `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched |
+| `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions |
 | `view` | `name` | who renders it, what it includes, components, routes it links to |
 | `model` | `name` | table, relations, migrations, observers, usages |
 | `unresolved` | `file?`, `member?`, `limit` | unresolved references, for improving code or the resolver |

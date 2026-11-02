@@ -53,6 +53,7 @@ php artisan mapin:build --full
 
 # Ask something
 php artisan mapin:find BookController
+php artisan mapin:find 'BookController::store'
 php artisan mapin:route books.store
 php artisan mapin:impact 'method:App\Services\Billing::charge'
 
@@ -62,6 +63,11 @@ php artisan mapin:query hubs --arg=limit=10 --json
 # Health check before pointing a client at it
 php artisan mapin:doctor
 ```
+
+`find` takes any exact name a thing goes by: a class (short name, FQCN, or its last namespace
+segments), `Class::method`, a route name or URI, a middleware alias like `module.access`, a table or
+view name, or an Artisan command such as `emails:send`. Each hit carries `matched_by`, the rule that
+found it. A partial name is not a hit: you get `found: false` with suggestions, or pass `--fuzzy`.
 
 The first build also indexes the framework under `vendor/`, so on a fresh app it takes under a
 minute and peaks around 500 MB of memory. PHP's stock CLI limit is 128M, so `mapin:build` raises

@@ -87,7 +87,7 @@ and driven by the same `Mapin\Query\Query` service the CLI uses - an MCP answer 
 
 | Tool | What it answers |
 |---|---|
-| `find` | Where is this class/method/route/view/table? (exact by default; pass `fuzzy: true` for a partial match) |
+| `find` | Where is this class, method, route, middleware, view, table or Artisan command? Takes any exact name (`Class::method`, a route name or URI, `module.access`, `emails:send`...); every hit says which in `matched_by`. Pass `fuzzy: true` for a partial match |
 | `node` | Full detail on one node: file, line, meta, edge counts by type |
 | `callers` | Who calls, injects, instantiates or resolves this? |
 | `callees` | What does this call, render, or dispatch? |
