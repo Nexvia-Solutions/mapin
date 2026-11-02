@@ -538,6 +538,22 @@ Each doctor check now carries `status`: `pass`, `fail` or `unknown`. `graph_stal
 
 **Verification.** 17 new tests in `DoctorHonestyTest`, `BuildWarningsTest` and `McpLegacyHandshakeTest`; 16 of those fail against the previous source and the one that passes is the still-broken-file case, which has to keep working. Full suite, Pint and PHPStan on PHP 8.2, 8.3 and 8.4.
 
+### 1.28 `mapin:build --full` deleted the graph before it knew the build would finish (found 2026-11-02, in Vendor ERP)
+
+A `--full` of the Vendor ERP checkout (5,197 files) with PHP's `memory_limit` at 1536M ran out of memory and exited 255. `BuildRunner::run()` had deleted `graph.sqlite` and its journal as its first step, so what was left was no graph at all: the 90 queries that found nothing, the 5 build warnings and the 764 builds recorded in it went with it, and those are the three things a rebuild cannot give back. A copy taken beforehand restored them.
+
+The same loss was one schema bump away. `SqliteStore::open()` calls `Schema::reset()` when the stored schema version is not the current one, and that drops every table, those three included. Section 5 promised a rebuild on a schema change, and the rebuild is fine; the history is what it was not entitled to throw away.
+
+**A full build is made next to the live graph and moved over it when it is done.** It builds `graph.sqlite.building`, reads the history of the live graph (`SqliteStore::HISTORY_TABLES`: `builds`, `query_misses`, `build_warnings`) just before recording itself, closes the new file and renames it over the live one. Until the rename the live graph keeps answering queries. If the build throws, the new file is deleted and the exception goes on. If PHP runs out of memory, which cannot be caught, a shutdown function deletes it, because shutdown functions still run after that fatal error. A process killed by the operating system (`SIGKILL`, the container's OOM killer) cannot clean up after itself, and the next full build discards what it left.
+
+**What is carried over, and how.** Rows keep their ids, so `exported_at` still marks the same rows and a query miss exported before the rebuild is not exported again. The history goes in before this build records its own row, so `lastBuild()` is still the build that just ran. A column the new schema no longer has is dropped; a row that cannot be inserted (a NOT NULL column it never had, a duplicate warning) is skipped and does not fail the build. A warning that is true again after the rebuild keeps its `first_seen_at` and its `exported_at`. The schema reset in `open()` uses the same two functions, so a version bump keeps the history too (the column index planned for 0.3.0 will bump it).
+
+**What it costs.** Twice the graph's size on disk while a full build runs. Two full builds at the same time were never safe and still are not: the second one discards the first one's file. A query miss recorded in the milliseconds between reading the history and the rename is lost.
+
+**What it does not fix.** The full build of Vendor ERP still needs more than 1.5 GB. It now fails without destroying anything, which is a different thing from needing less. Where that memory goes is open.
+
+**Verification.** `tests/Feature/FullBuildSafetyTest.php`, 7 tests; 5 fail against the previous source and the other 2 (the first build with nothing to carry over, the integrity of the swapped file) are regression guards. The incident itself was reproduced outside the test suite with a build that allocates until `memory_limit=64M` kills it: against the previous source the graph came out with 0 nodes, 0 builds, 0 misses; against this one it came out untouched (75 nodes, 1 build, 1 miss, 1 warning, `integrity_check` ok) with no `.building` file left. Full suite, Pint and PHPStan on PHP 8.2, 8.3 and 8.4.
+
 ---
 
 ## 2. Architecture
@@ -721,7 +737,7 @@ Remaining unresolved calls (4,317) break down as: chains through a method whose 
 
 ## 5. Storage
 
-SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild.
+SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild. `builds`, `query_misses` and `build_warnings` are the history that rebuild carries across instead of dropping (section 1.28).
 
 ```sql
 CREATE TABLE meta      (key TEXT PRIMARY KEY, value TEXT);

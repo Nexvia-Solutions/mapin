@@ -33,6 +33,9 @@ use Mapin\Store\SqliteStore;
  */
 final class BuildRunner
 {
+    /** Appended to the graph's path while a full build is in progress. */
+    private const BUILDING_SUFFIX = '.building';
+
     /**
      * @param  string[]  $projectPaths
      * @param  string[]  $vendorPaths
@@ -54,16 +57,62 @@ final class BuildRunner
         ?ExtractionContext $ctx = null,
         array $extraExtractors = [],
     ): BuildReport {
-        $start = microtime(true);
-        $ctx ??= new ExtractionContext($root, booted: false);
-
-        if ($full) {
-            foreach (['', '-wal', '-shm'] as $suffix) {
-                @unlink($storagePath.$suffix);
-            }
+        if (! $full) {
+            return $this->build($root, new SqliteStore($storagePath), $projectPaths, $vendorPaths, $exclude, false, $ctx, $extraExtractors, null);
         }
 
-        $store = new SqliteStore($storagePath);
+        // A full build starts from nothing, so it is built next to the live graph and only moved
+        // over it once it is finished. Until then the live graph keeps answering, and a build that
+        // dies (an exception, or PHP running out of memory, which is not catchable) leaves it as it
+        // was instead of leaving no graph at all (SPEC.md 1.28).
+        $buildPath = $storagePath.self::BUILDING_SUFFIX;
+        $this->discardFiles($buildPath);
+
+        // Runs at the end of the process, which is the only place left once PHP is out of memory.
+        /** @var bool $settled */
+        $settled = false;
+        register_shutdown_function(function () use ($buildPath, &$settled): void {
+            if (! $settled) {
+                $this->discardFiles($buildPath);
+            }
+        });
+
+        try {
+            $store = new SqliteStore($buildPath);
+            $report = $this->build($root, $store, $projectPaths, $vendorPaths, $exclude, true, $ctx, $extraExtractors, $storagePath);
+            $store->close();
+            $this->swapIn($buildPath, $storagePath);
+        } catch (\Throwable $e) {
+            $this->discardFiles($buildPath);
+            throw $e;
+        } finally {
+            $settled = true;
+        }
+
+        return $report;
+    }
+
+    /**
+     * @param  string[]  $projectPaths
+     * @param  string[]  $vendorPaths
+     * @param  string[]  $exclude
+     * @param  Extractor[]  $extraExtractors
+     * @param  ?string  $historyFrom  the graph this build replaces: its history tables (SqliteStore::HISTORY_TABLES)
+     *                                are carried into $store before this build is recorded
+     */
+    private function build(
+        string $root,
+        SqliteStore $store,
+        array $projectPaths,
+        array $vendorPaths,
+        array $exclude,
+        bool $full,
+        ?ExtractionContext $ctx,
+        array $extraExtractors,
+        ?string $historyFrom,
+    ): BuildReport {
+        $start = microtime(true);
+        $ctx ??= new ExtractionContext($root, booted: false);
 
         $projectFiles = iterator_to_array((new FileDiscovery($root, $projectPaths, $exclude, isProject: true))->discover());
         $vendorFiles = iterator_to_array((new FileDiscovery($root, $vendorPaths, $exclude, isProject: false))->discover());
@@ -313,6 +362,13 @@ final class BuildRunner
             }
         });
 
+        // Before recordBuild(), so lastBuild() stays this build and not the oldest carried one.
+        // Read now rather than when the build started: a query that found nothing while this build
+        // was running is in the live graph's history too.
+        if ($historyFrom !== null) {
+            $store->restoreHistory(SqliteStore::readHistory($historyFrom));
+        }
+
         $duration = microtime(true) - $start;
         $report = new BuildReport(
             $full ? 'full' : 'incremental',
@@ -346,6 +402,26 @@ final class BuildRunner
         );
 
         return $report;
+    }
+
+    /** Replaces the live graph with a finished one. Both are in the same directory, so the move is atomic. */
+    private function swapIn(string $builtPath, string $storagePath): void
+    {
+        // The journal of the graph being replaced belongs to that file. Left next to the new one,
+        // SQLite would replay it into it.
+        foreach (['-wal', '-shm'] as $suffix) {
+            @unlink($storagePath.$suffix);
+        }
+        if (! rename($builtPath, $storagePath)) {
+            throw new \RuntimeException("Mapin: built the new graph but could not move it over {$storagePath}.");
+        }
+    }
+
+    private function discardFiles(string $path): void
+    {
+        foreach (['', '-wal', '-shm'] as $suffix) {
+            @unlink($path.$suffix);
+        }
     }
 
     /**

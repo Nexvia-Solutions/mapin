@@ -5,6 +5,18 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `mapin:build --full` no longer deletes the graph before it knows the build will finish. It builds
+  `graph.sqlite.building` next to the live graph and moves it over the live one at the end, so a
+  build that throws or runs out of memory leaves the graph it was replacing as it was, and cleans up
+  its own file. Before, a `--full` that died left no graph, and took with it the query misses, build
+  warnings and build history recorded in it (found when a `--full` of a 5,000-file project ran out
+  of memory). The rebuild now carries those three tables across with their ids, so what was already
+  exported stays exported. See SPEC.md section 1.28.
+- A schema version change no longer drops `builds`, `query_misses` and `build_warnings` either. The
+  graph is still rebuilt from scratch; the history is kept.
+
 ## [0.2.5] - 2026-11-02
 
 ### Added

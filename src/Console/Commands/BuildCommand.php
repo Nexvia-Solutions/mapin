@@ -14,7 +14,7 @@ final class BuildCommand extends Command
 {
     /** @var string */
     protected $signature = 'mapin:build
-        {--full : Discard the existing graph and rebuild everything from scratch}
+        {--full : Rebuild everything from scratch; the existing graph is replaced only once the new one is finished}
         {--no-boot : Skip route and container binding extraction, which need a booted app}
         {--paths= : Comma-separated project paths, overriding config(mapin.paths)}
         {--json : Print the build report as JSON}';

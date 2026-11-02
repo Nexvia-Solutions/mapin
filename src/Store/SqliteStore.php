@@ -14,6 +14,14 @@ use Mapin\Graph\NodeType;
 
 final class SqliteStore
 {
+    /**
+     * What a rebuild cannot give back: every other table is derived from the source tree, these
+     * three record what happened to the graph (which queries found nothing, which files failed to
+     * compile, which builds ran). A full build and a schema upgrade both start from an empty graph,
+     * and both carry these across (SPEC.md 1.28).
+     */
+    public const HISTORY_TABLES = ['builds', 'query_misses', 'build_warnings'];
+
     private \PDO $pdo;
 
     public function __construct(private readonly string $path)
@@ -32,8 +40,10 @@ final class SqliteStore
         $pdo->exec('PRAGMA journal_mode = WAL');
         $pdo->exec('PRAGMA foreign_keys = ON');
         if (! Schema::isCurrent($pdo)) {
+            $history = self::historyRows($pdo);
             Schema::reset($pdo);
             Schema::install($pdo);
+            self::insertHistory($pdo, $history);
         }
 
         return $pdo;
@@ -42,6 +52,102 @@ final class SqliteStore
     public function pdo(): \PDO
     {
         return $this->pdo;
+    }
+
+    /**
+     * Folds the journal into the database file and drops the connection, leaving one
+     * self-contained file that can be moved. The store cannot be used afterwards.
+     */
+    public function close(): void
+    {
+        $this->pdo->exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        $this->pdo->exec('PRAGMA journal_mode = DELETE');
+        unset($this->pdo);
+    }
+
+    /**
+     * The rows of HISTORY_TABLES in the graph file at $path, keyed by table. Empty when there is no
+     * graph there, or it cannot be read: a file that is not a database holds nothing to carry
+     * over, and this must never create the file it is asked about.
+     *
+     * @return array<string, array<int, array<string,mixed>>>
+     */
+    public static function readHistory(string $path): array
+    {
+        if (! is_file($path)) {
+            return [];
+        }
+        try {
+            $pdo = new \PDO('sqlite:'.$path);
+            $pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+
+            return self::historyRows($pdo);
+        } catch (\PDOException) {
+            return [];
+        }
+    }
+
+    /**
+     * Puts rows from readHistory() into this store, keeping their ids so an export bookkeeping
+     * column (`exported_at`) still points at the same rows. Columns this schema no longer has are
+     * dropped, and a row that cannot go in (a missing NOT NULL column, a duplicate) is skipped
+     * rather than failing the build that is carrying it.
+     *
+     * @param  array<string, array<int, array<string,mixed>>>  $history
+     */
+    public function restoreHistory(array $history): void
+    {
+        self::insertHistory($this->pdo, $history);
+    }
+
+    /** @return array<string, array<int, array<string,mixed>>> */
+    private static function historyRows(\PDO $pdo): array
+    {
+        $history = [];
+        foreach (self::HISTORY_TABLES as $table) {
+            try {
+                $stmt = $pdo->query("SELECT * FROM {$table} ORDER BY id");
+            } catch (\PDOException) {
+                // Not there: a brand new file, or a schema older than the table.
+                continue;
+            }
+            $history[$table] = $stmt !== false ? $stmt->fetchAll(\PDO::FETCH_ASSOC) : [];
+        }
+
+        return $history;
+    }
+
+    /** @param  array<string, array<int, array<string,mixed>>>  $history */
+    private static function insertHistory(\PDO $pdo, array $history): void
+    {
+        $pdo->beginTransaction();
+        try {
+            foreach (self::HISTORY_TABLES as $table) {
+                $rows = $history[$table] ?? [];
+                if ($rows === []) {
+                    continue;
+                }
+                $info = $pdo->query("PRAGMA table_info({$table})");
+                $known = array_column($info !== false ? $info->fetchAll(\PDO::FETCH_ASSOC) : [], 'name');
+                $columns = array_values(array_intersect(array_keys($rows[0]), $known));
+                if ($columns === []) {
+                    continue;
+                }
+                $stmt = $pdo->prepare(sprintf(
+                    'INSERT OR IGNORE INTO %s (%s) VALUES (%s)',
+                    $table,
+                    implode(', ', $columns),
+                    implode(', ', array_fill(0, count($columns), '?')),
+                ));
+                foreach ($rows as $row) {
+                    $stmt->execute(array_map(static fn (string $column) => $row[$column] ?? null, $columns));
+                }
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
     }
 
     public function transaction(callable $fn): mixed
