@@ -102,6 +102,12 @@ it('drives the exact same tool through mapin:query as the MCP server does', func
     expect($result['result']['counts']['nodes'])->toBeGreaterThan(0);
 });
 
+it('accepts --json on mapin:query like every other command, which the README quick start uses', function () {
+    expect(Artisan::call('mapin:query', ['tool' => 'stats', '--arg' => [], '--json' => true]))->toBe(0);
+
+    expect(json_decode(Artisan::output(), true)['found'])->toBeTrue();
+});
+
 it('passes typed arguments through mapin:query', function () {
     Artisan::call('mapin:query', ['tool' => 'find', '--arg' => ['name=BookController', 'fuzzy=true']]);
     $result = json_decode(Artisan::output(), true);

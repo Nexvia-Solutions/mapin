@@ -35,7 +35,8 @@ final class QueryCommand extends Command
 {
     /** @var string */
     protected $signature = 'mapin:query {tool : find|node|callers|callees|impact|path|route|view|model|unresolved|stats|docs|hubs|communities}
-        {--arg=* : key=value, repeatable}';
+        {--arg=* : key=value, repeatable}
+        {--json : Accepted so the same flags work on every mapin command; the output here is always JSON}';
 
     /** @var string */
     protected $description = 'Run any Mapin query tool by name, output is always JSON';
