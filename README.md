@@ -25,30 +25,17 @@ up as the real answer.
 - Laravel 11.45+, 12, or 13
 - `ext-pdo` and `ext-sqlite3` (bundled with PHP on almost every install)
 
-Laravel 13 support is verified against a real application, not yet by the automated test suite -
-`orchestra/testbench`, the package this project's own tests use to simulate a Laravel application,
-has no release supporting Laravel 13 yet as of this writing. Runtime code does not depend on
-Testbench at all; only this package's own dev-time test suite does. See
-[SPEC.md section 1.14](SPEC.md) for the full, current detail.
+The test suite runs on every combination of those: PHP 8.2 to 8.4 against Laravel 11, 12 and 13
+(Laravel 13 needs PHP 8.3 or newer). The MCP server comes from the stable `laravel/mcp` 1.x, which
+Composer pulls in on its own.
 
 ## Install
 
-This package requires `laravel/mcp`, which as of this writing has no stable release yet (only
-`v1.0.0-beta.1`). If your app uses Composer's default `minimum-stability: stable` - almost every
-Laravel app does - `composer require` will refuse to resolve it until you allow pre-release
-versions for the packages that need them:
-
 ```bash
-composer config minimum-stability beta
-composer config prefer-stable true
 composer require nexvia-solutions/mapin --dev
 ```
 
-`prefer-stable: true` keeps every other dependency on its latest stable release; it only lets
-`laravel/mcp` (and anything else without a stable release) resolve to a pre-release instead of
-failing outright. This is a real, ongoing requirement tied to `laravel/mcp`'s own release status,
-not a one-time setup step you can skip once installed - see
-[SPEC.md section 1.14](SPEC.md) for how this was found.
+Nothing else: no `minimum-stability` change and no extra repository.
 
 The service provider registers itself automatically (Laravel package auto-discovery). Publish the
 config if you want to change the defaults - indexed paths, storage location, the semantic layer's
@@ -75,6 +62,12 @@ php artisan mapin:query hubs --arg=limit=10 --json
 # Health check before pointing a client at it
 php artisan mapin:doctor
 ```
+
+The first build also indexes the framework under `vendor/`, so on a fresh app it takes under a
+minute and peaks around 500 MB of memory. PHP's stock CLI limit is 128M, so `mapin:build` raises
+its own limit to 1G for that run. It never lowers a limit, and inside a container with a hard
+memory limit it stays under half of it. Set `MAPIN_MEMORY_LIMIT` to change it (`2G` for a very
+large codebase) or to `null` to leave PHP's limit alone.
 
 `mapin:doctor`'s `unresolved_ratio` check can fail right after install on an app with little code
 of its own yet (a fresh skeleton, or a new module) - most calls it finds point into the framework
@@ -104,6 +97,32 @@ starts a stdio MCP server exposing every query as a tool, driven by the exact sa
 uses - an MCP answer and a `mapin:query` answer to the same question never diverge. See
 [docs/MCP.md](docs/MCP.md) for client configuration (Claude Code's `.mcp.json`, Cursor's
 `.cursor/mcp.json`, including the Docker-exec variant for a containerized application).
+
+## Using Mapin with Laravel Boost
+
+Boost tells your agent what your app has. Mapin tells it what depends on what, before it touches
+anything. They are meant to be used together.
+
+[Laravel Boost](https://laravel.com/docs/boost) gives an agent your app's version, schema, logs,
+config and docs. It does not trace callers, impact or container bindings, which is the part Mapin
+covers. Mapin ships an agent skill that Boost discovers by itself:
+
+```bash
+composer require laravel/boost nexvia-solutions/mapin --dev
+php artisan boost:install
+```
+
+`boost:install` lists Mapin under "Which third-party AI guidelines/skills would you like to
+install?", so select it there. `php artisan boost:list-skills` shows `mapin` among the skills, and
+the installed copy lands in your agent's skills folder (`.claude/skills/mapin/` for Claude Code).
+With `-n` Boost installs only what `boost.json` already lists, so add
+`"packages": ["nexvia-solutions/mapin"]` to it first. The skill tells the agent when to reach for
+the graph (before editing or deleting a symbol, to see who uses it and what breaks) and how to read
+`found: false`. Boost only picks up skills from packages your project requires directly, which is
+what `composer require --dev` does.
+
+Boost registers its own MCP server. Mapin's is a second one, added the usual way (see above and
+[docs/MCP.md](docs/MCP.md)).
 
 ## What it builds
 

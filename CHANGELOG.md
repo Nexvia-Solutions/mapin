@@ -5,6 +5,41 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- A Laravel Boost skill, `resources/boost/skills/mapin/SKILL.md`. `php artisan boost:install` picks
+  it up from the package by itself and tells the agent when to ask the graph (before editing or
+  deleting a symbol, to see who uses it and what breaks) and how to read `found: false`. The README
+  has a new "Using Mapin with Laravel Boost" section.
+- A `memory_limit` config key (`MAPIN_MEMORY_LIMIT`, default `1G`). See "Fixed" below.
+- Laravel 13 is now a regular leg of the CI matrix, with Orchestra Testbench 11.
+
+### Changed
+
+- Installing is `composer require nexvia-solutions/mapin --dev` and nothing else. The README used
+  to tell you to lower `minimum-stability` because `laravel/mcp` had no stable release. It has had
+  one since 1.0.0, so that step is gone from both READMEs.
+- `laravel/mcp` is now `^1.0` (was `^1.0.0-beta.1`), which no longer allows the beta. The full
+  suite passes on 1.0.0 and on the latest 1.1.x.
+- `orchestra/testbench` now also allows `^11.0`.
+
+### Removed
+
+- The MCP handshake shim added in 0.2.1 and corrected in 0.2.3 (`LegacyInitialize`, and the
+  `boot()` and `validateProtocolMeta()` overrides in `MapinServer`). `laravel/mcp` 1.0.0 answers
+  `initialize` and `ping` and accepts requests without a protocol version on its own, so the
+  shim did nothing. What a client sees is the same, and the handshake tests stay to catch a future
+  `laravel/mcp` release that drops this. See SPEC.md section 1.25.
+
+### Fixed
+
+- `mapin:build` died with a fatal out-of-memory error, exit code 255, on a stock PHP CLI (128M
+  `memory_limit`) in any app that indexes `vendor/`, which is every app by default. A fresh Laravel
+  skeleton peaks around 490 MB. It went unnoticed because the containers it was developed in set a
+  higher limit. The build now raises its own limit to `memory_limit` for that run. It never lowers
+  a limit, and inside a container with a hard memory limit it stays under half of it, so a small
+  container is not killed by the kernel. Set `MAPIN_MEMORY_LIMIT=null` to leave PHP's limit alone.
+
 ## [0.2.4] - 2026-09-10
 
 ### Fixed
