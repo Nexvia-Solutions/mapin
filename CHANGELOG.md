@@ -16,6 +16,12 @@ All notable changes to this project are documented here. Format loosely follows
   exported stays exported. See SPEC.md section 1.28.
 - A schema version change no longer drops `builds`, `query_misses` and `build_warnings` either. The
   graph is still rebuilt from scratch; the history is kept.
+- `mapin:build --full` needs a fraction of the memory it did. It kept the parsed tree of every PHP
+  file and Blade template until the end of the build, about 48 times the size of the source, so a
+  5,000-file project did not fit in 1.5 GB. The tree is now parsed again when the resolve pass needs
+  it and dropped right after. On a real 5,197-file application the peak went from over 1.5 GB (it
+  did not finish) to 236 MB, and on the two subsets that did finish with both versions the graphs
+  were identical row by row. See SPEC.md section 1.29.
 
 ## [0.2.5] - 2026-11-02
 

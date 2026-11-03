@@ -273,7 +273,7 @@ final class BuildRunner
 
         $resolver = new Resolver($index, $routeKeysByName);
 
-        $store->transaction(function () use ($store, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved): void {
+        $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved): void {
             // Pass 2: resolve each file's calls/instantiates/etc, but still don't look up target
             // node IDs yet - an extraNode (view, table, component) created while resolving one
             // file could be the target of an edge from a file resolved earlier in this same loop.
@@ -310,13 +310,14 @@ final class BuildRunner
 
                 $edges = $fragment->edges;
                 $unresolved = [];
-                // A .blade.php file's compiled-PHP AST lives in BladeExtractor's own cache, not
-                // PhpExtractor's - only populated at all when the build was booted (SPEC.md 1.21);
-                // DirectiveScanner (the --no-boot fallback) has no such cache, so this stays null
-                // for it, same as it always has been for every .blade.php file until now.
+                // Neither extractor keeps a file's AST past extract(): it is parsed again here, one
+                // file at a time, so only one tree is in memory at once (SPEC.md 1.29). A .blade.php
+                // file's compiled PHP only exists when the build was booted (SPEC.md 1.21);
+                // DirectiveScanner (the --no-boot fallback) has no compiler, so this stays null for
+                // it - and PhpExtractor::statementsFor() is null for anything that is not PHP.
                 $stmts = $file->lang === 'blade' && $bladeExtractor instanceof BladeExtractor
-                    ? $bladeExtractor->parsedStatementsFor($file->relativePath)
-                    : $phpExtractor->parsedStatementsFor($file->relativePath);
+                    ? $bladeExtractor->statementsFor($file, $ctx)
+                    : $phpExtractor->statementsFor($file);
                 if ($stmts !== null) {
                     $resolved = $resolver->resolveFile($file->relativePath, $stmts);
                     $edges = array_merge($edges, $resolved['edges']);

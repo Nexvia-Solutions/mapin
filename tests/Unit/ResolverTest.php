@@ -43,7 +43,7 @@ function mapinFixtureGraph(): array
 
     $resolver = new Resolver($index);
     foreach ($files as $file) {
-        $stmts = $extractor->parsedStatementsFor($file->relativePath);
+        $stmts = $extractor->statementsFor($file);
         if ($stmts !== null) {
             $edges = [...$edges, ...$resolver->resolveFile($file->relativePath, $stmts)['edges']];
         }

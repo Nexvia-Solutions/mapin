@@ -550,9 +550,33 @@ The same loss was one schema bump away. `SqliteStore::open()` calls `Schema::res
 
 **What it costs.** Twice the graph's size on disk while a full build runs. Two full builds at the same time were never safe and still are not: the second one discards the first one's file. A query miss recorded in the milliseconds between reading the history and the rename is lost.
 
-**What it does not fix.** The full build of Vendor ERP still needs more than 1.5 GB. It now fails without destroying anything, which is a different thing from needing less. Where that memory goes is open.
+**What it does not fix.** The full build of Vendor ERP still needed more than 1.5 GB. It now fails without destroying anything, which is a different thing from needing less. Where that memory went was found the next day and fixed (section 1.29).
 
 **Verification.** `tests/Feature/FullBuildSafetyTest.php`, 7 tests; 5 fail against the previous source and the other 2 (the first build with nothing to carry over, the integrity of the swapped file) are regression guards. The incident itself was reproduced outside the test suite with a build that allocates until `memory_limit=64M` kills it: against the previous source the graph came out with 0 nodes, 0 builds, 0 misses; against this one it came out untouched (75 nodes, 1 build, 1 miss, 1 warning, `integrity_check` ok) with no `.building` file left. Full suite, Pint and PHPStan on PHP 8.2, 8.3 and 8.4.
+
+### 1.29 A full build kept the AST of every file until the end, and a project of 5,000 files did not fit in 1.5 GB (found 2026-11-02, closed 2026-11-03, in Vendor ERP)
+
+The `--full` of the Vendor ERP checkout (5,197 files: 3,793 PHP, 846 Blade, 558 Markdown and JS) ran out of memory at `memory_limit=1536M` (section 1.28). `PhpExtractor::extract()` stored the name-resolved AST of every file in `$parsedStmts`, `BladeExtractor::extract()` stored the compiled one, and the resolve pass read them after the whole symbol index was built. Nothing released them: `PhpExtractor::forget()` existed and no caller used it.
+
+**Measured, not guessed.** On 800 PHP files sampled from Vendor ERP and from Illuminate, the ASTs kept in memory came to 48 times the size of their source (210 MB for 4.4 MB of source). With the AST dropped as soon as it is used, what stays is 2.2 times the source (9.5 MB): the fragments and the `ClassMeta` the index needs. The 3,793 PHP files of that project are 23.1 MB of source, so their ASTs alone are about 1.1 GB, before a single Blade template.
+
+**Neither extractor keeps the AST now.** `PhpExtractor::statementsFor(SourceFile)` and `BladeExtractor::statementsFor(SourceFile, ExtractionContext)` parse (and, for Blade, compile) a file when the resolve pass asks for it, so one tree is in memory at a time. `parsedStatementsFor()` and `forget()` are gone. `BladeExtractor::extract()` still compiles and parses each template, only to report the same two warnings as before, and discards the tree.
+
+**Why parse again instead of keeping the project's ASTs and dropping the vendor ones.** Vendor files produce edges too: 1,132 `calls`, 68 `instantiates` and 4,943 unresolved rows of the Vendor ERP graph come from vendor PHP. Dropping their trees would have changed the graph, and this change was meant to change only the memory. The visitors do not set attributes on the tree, and `DeclarationVisitor` returns null from `enterNode` and `leaveNode`, so a fresh parse followed by `NameResolver` is the same tree the resolve pass had before.
+
+**What it costs.** Every PHP file is parsed twice and every Blade template compiled and parsed twice. Parsing and name-resolving 3,744 of those PHP files (all but the `config` folder) takes 6.6 seconds with a 27 MB peak, which is an upper bound for the second parse (it skips `DeclarationVisitor`). A file edited between its extraction and its resolution is resolved against the newer text; the stored hash is the one taken at discovery, so the next build sees the difference and redoes it.
+
+**Verification.** Two builds over the real Vendor ERP code, one with the source before this change and one after, then both graphs dumped row by row with ids replaced by keys and compared:
+
+| Profile | Files | Rows compared | Result | Peak memory before, after |
+|---|---|---|---|---|
+| PHP (`app`, `routes`, `config`, three Illuminate folders) | 1,548 | 130,563 | identical | 764 MB, 150 MB |
+| Blade, with a real `BladeCompiler` (two view folders, `app/Models`) | 459 | 13,257, 356 of them unresolved rows that only exist because the template was compiled | identical | 106 MB, 28 MB |
+| The complete project, default paths, Illuminate and Carbon | 5,197 | not comparable | finished | 236 MB (the previous source does not finish in 1.4 GB) |
+
+Both build times were within 4% of each other. `tests/Unit/ExtractorMemoryTest.php` has 3 tests; the memory one keeps 3.1 MB on the generated files with this change and 55.6 MB without it, against a limit of 9 MB.
+
+**What it does not cover.** The runs had no booted application: routes and container bindings were not extracted, and Blade went through a bare container holding a `BladeCompiler`. Both are small next to the ASTs. The 236 MB that remains is the fragments, the per-file edges held for the last pass and the symbol index, and it grows with the project; it was not worked on. The full build still takes minutes (about 400 seconds in the lab container), and parsing is a few seconds of that. Where the rest goes is open.
 
 ---
 

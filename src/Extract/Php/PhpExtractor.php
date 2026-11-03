@@ -26,14 +26,12 @@ use PhpParser\ParserFactory;
  * First pass of PHP extraction: what a file declares. Structural edges (declares, extends,
  * implements, uses_trait) are known from the AST alone and are emitted here; edges that need the
  * complete SymbolIndex (calls, instantiates, resolves) are produced by a later pass over the same
- * parsed AST - see Mapin\Resolve\Resolver::resolveReferences(), which reads $this->parsedStmts.
+ * AST, parsed again on demand by statementsFor() - an AST is about 48 times the size of its source,
+ * so keeping every file's until the end of a build is what ran a full build out of memory (SPEC.md 1.29).
  */
 final class PhpExtractor implements Extractor
 {
     private readonly Parser $parser;
-
-    /** @var array<string, AstNode[]> relativePath => parsed, name-resolved statements, held only for this build run */
-    private array $parsedStmts = [];
 
     /** @var array<string, ClassMeta[]> relativePath => classes it declares, held only for this build run */
     private array $classMetas = [];
@@ -71,19 +69,39 @@ final class PhpExtractor implements Extractor
         $traverser = new NodeTraverser;
         $traverser->addVisitor(new NameResolver);
         $traverser->addVisitor($declarations);
-        $stmts = $traverser->traverse($stmts);
+        $traverser->traverse($stmts);
 
-        $this->parsedStmts[$file->relativePath] = $stmts;
         $this->classMetas[$file->relativePath] = $declarations->classes;
         $this->functionMetas[$file->relativePath] = $declarations->functions;
 
         return $this->buildFragment($file, $declarations);
     }
 
-    /** @return AstNode[]|null */
-    public function parsedStatementsFor(string $relativePath): ?array
+    /**
+     * The name-resolved statements of a PHP file, parsed from disk now. Null for anything that is
+     * not PHP and for a file extract() already reported as unparseable.
+     *
+     * @return AstNode[]|null
+     */
+    public function statementsFor(SourceFile $file): ?array
     {
-        return $this->parsedStmts[$relativePath] ?? null;
+        if ($file->lang !== 'php') {
+            return null;
+        }
+
+        try {
+            $stmts = $this->parser->parse($file->contents());
+        } catch (Error) {
+            return null;
+        }
+        if ($stmts === null) {
+            return null;
+        }
+
+        $traverser = new NodeTraverser;
+        $traverser->addVisitor(new NameResolver);
+
+        return $traverser->traverse($stmts);
     }
 
     /** @return ClassMeta[] */
@@ -96,11 +114,6 @@ final class PhpExtractor implements Extractor
     public function functionMetasFor(string $relativePath): array
     {
         return $this->functionMetas[$relativePath] ?? [];
-    }
-
-    public function forget(string $relativePath): void
-    {
-        unset($this->parsedStmts[$relativePath], $this->classMetas[$relativePath], $this->functionMetas[$relativePath]);
     }
 
     private function buildFragment(SourceFile $file, DeclarationVisitor $declarations): Fragment

@@ -26,8 +26,8 @@ use PhpParser\ParserFactory;
  * reference visitor to recognize there without teaching it Blade-runtime types specifically. What
  * compiling genuinely adds, and regex structurally cannot see: `route()`, `view()`, `app()`,
  * method calls, `new` - anything written as real PHP inside `{{ }}`, `{!! !!}`, or an `@php`
- * block. Mirrors `PhpExtractor`'s own parse-cache-resolve shape closely on purpose - `BuildRunner`
- * treats the two extractors' cached ASTs the same way in its own resolve pass.
+ * block. Mirrors `PhpExtractor`'s own parse-then-resolve shape closely on purpose - `BuildRunner`
+ * asks the two extractors for a file's statements the same way in its own resolve pass.
  */
 final class BladeExtractor implements Extractor
 {
@@ -46,9 +46,6 @@ final class BladeExtractor implements Extractor
     private readonly Parser $parser;
 
     private readonly DirectiveScanner $structural;
-
-    /** @var array<string, AstNode[]> relativePath => compiled, name-resolved statements, held only for this build run */
-    private array $parsedStmts = [];
 
     public function __construct()
     {
@@ -85,29 +82,47 @@ final class BladeExtractor implements Extractor
             ]);
         }
 
+        // Parsed only to report a template that does not compile; the tree itself is not kept
+        // (see statementsFor()).
         try {
-            $stmts = $this->parser->parse($compiled);
+            $this->parser->parse($compiled);
         } catch (Error $e) {
             return new Fragment($fragment->nodes, $fragment->edges, [
                 ...$fragment->warnings,
                 "{$file->relativePath}: compiled output failed to parse - {$e->getMessage()}",
             ]);
         }
-        if ($stmts === null) {
-            return $fragment;
-        }
-
-        $traverser = new NodeTraverser;
-        $traverser->addVisitor(new NameResolver);
-        $this->parsedStmts[$file->relativePath] = $traverser->traverse($stmts);
 
         return $fragment;
     }
 
-    /** @return AstNode[]|null */
-    public function parsedStatementsFor(string $relativePath): ?array
+    /**
+     * The name-resolved statements of a template's compiled PHP, compiled and parsed now. Null when
+     * nothing is booted or when extract() already reported the template as not compiling.
+     *
+     * @return AstNode[]|null
+     */
+    public function statementsFor(SourceFile $file, ExtractionContext $ctx): ?array
     {
-        return $this->parsedStmts[$relativePath] ?? null;
+        if ($ctx->container === null) {
+            return null;
+        }
+
+        try {
+            /** @var BladeCompiler $compiler */
+            $compiler = $ctx->container->make(BladeCompiler::class);
+            $stmts = $this->parser->parse($compiler->compileString($file->contents()));
+        } catch (\Throwable) {
+            return null;
+        }
+        if ($stmts === null) {
+            return null;
+        }
+
+        $traverser = new NodeTraverser;
+        $traverser->addVisitor(new NameResolver);
+
+        return $traverser->traverse($stmts);
     }
 
     /**
