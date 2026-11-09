@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-11-08
+
 ### Fixed
 
 - `mapin:build --full` no longer deletes the graph before it knows the build will finish. It builds
@@ -273,7 +275,8 @@ explicit `axios.get`/`axios.post` verb in favor of guessing from the URL alone; 
 own CI, which had never actually been run against real GitHub infrastructure until this release
 was being prepared, and needed three separate real fixes once it was.
 
-[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.5...main
+[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.6...main
+[0.2.6]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.2...v0.2.3
