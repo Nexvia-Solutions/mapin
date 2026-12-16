@@ -20,6 +20,12 @@ incremental build only stores them for the files it parses again.
   to 7 (all of them variables), and the role checks read on routes from 106 to 507. A vendor
   class's constants are not kept, and a pure enum case has no value: both stay dynamic.
 
+### Fixed
+
+- A declared array's `files` could be read from outside the project through a link inside it: the
+  globs refused `..` and absolute paths, but a symlink under the project root pointing elsewhere was
+  followed. A file is now read only when its real path is inside the project.
+
 ## [0.4.0] - 2026-12-16
 
 Upgrading: run `mapin:build --full` once. Views are now named with their namespace (`admin::x`) and

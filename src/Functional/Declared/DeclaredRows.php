@@ -43,6 +43,7 @@ final class DeclaredRows
         }
 
         $data = [];
+        $realRoot = realpath($root);
         foreach ((array) ($map['files'] ?? []) as $pattern) {
             if (! is_string($pattern) || $pattern === '' || str_starts_with($pattern, '/') || str_contains($pattern, '..')) {
                 continue;
@@ -50,7 +51,12 @@ final class DeclaredRows
             $files = glob(rtrim($root, '/').'/'.$pattern) ?: [];
             sort($files);
             foreach ($files as $file) {
-                foreach (LiteralArrayFile::read($file) ?? [] as $key => $value) {
+                // A link inside the project can point anywhere: what is read is where it lands.
+                $real = realpath($file);
+                if ($realRoot === false || $real === false || ! str_starts_with($real, rtrim($realRoot, '/').'/')) {
+                    continue;
+                }
+                foreach (LiteralArrayFile::read($real) ?? [] as $key => $value) {
                     if (is_int($key)) {
                         $data[] = $value;
                     } else {

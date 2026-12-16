@@ -218,7 +218,8 @@ without being listed in `menu_providers` or `access_providers`.
 
 **Where the array comes from.** The value of `config` in the running application, when that key holds
 a non-empty array: it already has what every package merged into it. Otherwise the `files` (globs
-relative to the project root, merged in path order), read as PHP that returns literal arrays, without
+relative to the project root, merged in path order; a file whose real path, links followed, is
+outside the project is skipped), read as PHP that returns literal arrays, without
 running them. A literal, a concatenation of literals and `Foo::class` are read; `__('key')` and
 `trans('key')` are read as their key; anything else (a variable, `config()`, `env()`, a call) is read
 as null and never guessed.

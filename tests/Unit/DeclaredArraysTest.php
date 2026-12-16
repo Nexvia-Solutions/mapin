@@ -75,3 +75,25 @@ it('reads the files when the config key is missing or empty, merging them in pat
 it('does not read files outside the project', function () {
     expect(DeclaredRows::read(['files' => ['../Fixtures/declared/*.php', '/etc/*.php']], null, __DIR__))->toBe([]);
 });
+
+it('does not follow a link inside the project to a file outside it', function () {
+    $base = sys_get_temp_dir().'/mapin-declared-links-'.getmypid();
+    @mkdir($base.'/project/config', 0777, true);
+    @mkdir($base.'/outside', 0777, true);
+    file_put_contents($base.'/outside/secret.php', "<?php return [['key' => 'outside']];");
+    file_put_contents($base.'/project/config/menu.php', "<?php return [['key' => 'inside']];");
+    @symlink($base.'/outside/secret.php', $base.'/project/config/linked.php');
+    @symlink($base.'/outside', $base.'/project/shared');
+
+    $rows = DeclaredRows::read(['files' => ['config/*.php', 'shared/*.php']], null, $base.'/project');
+
+    expect(array_column($rows, 'key'))->toBe(['inside']);
+
+    @unlink($base.'/project/config/linked.php');
+    @unlink($base.'/project/shared');
+    array_map('unlink', [$base.'/outside/secret.php', $base.'/project/config/menu.php']);
+    @rmdir($base.'/outside');
+    @rmdir($base.'/project/config');
+    @rmdir($base.'/project');
+    @rmdir($base);
+});
