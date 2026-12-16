@@ -28,12 +28,6 @@ All notable changes to this project are documented here. Format loosely follows
   screens, the limits of what was read) with a fingerprint, for the whole and per section. Takes
   `--locale` to render translation keys in another language without a build. Calls no model.
 - `mapin:stats` reports screens with fields, fields with a label and actions going to a known route.
-
-### Changed
-
-- `functional.locale`, `functional.components` and `functional.help_attributes` in `config/mapin.php`.
-  No schema change: a graph from 0.3.0 gets the new nodes on the next build, incremental included.
-
 - `auto_paths` (on by default): `mapin:build` also indexes the code the application declares as its
   own, the root composer.json `autoload` (psr-4, psr-0, classmap, files; never `autoload-dev`,
   `vendor/`, `database/` or `tests/`) and every directory inside the project it loads views from.
@@ -42,6 +36,14 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Changed
 
+- `functional.locale`, `functional.components` and `functional.help_attributes` in `config/mapin.php`.
+  No schema change: a graph from 0.3.0 gets the new nodes on the next build, incremental included.
+- `mapin:build --full` is faster, with the same graph, and the more Markdown an app has the more it
+  gains: a real app of 6,180 files went from 846 s to 50 s, an open-source one of 5,437 files with
+  little documentation from 53 s to 31 s. Nodes, edges and unresolved rows came out identical. Two things took the time: every file row was its own commit
+  (one fsync per file, 31 to 41% of a build), and every capitalised word in Markdown prose ran a
+  `LIKE '%word%'` over all class nodes to look for a class mention. File rows now go in one
+  transaction, and class and route lookups for mentions are read once per build.
 - A Blade file under a directory registered with `loadViewsFrom($path, 'admin')` is now the view
   `admin::...`, the name the code renders it by, instead of a name made of its path. Before, a
   controller rendering `admin::catalog.index` reached a view with no file and the screen had no

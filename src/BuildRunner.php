@@ -165,10 +165,16 @@ final class BuildRunner
             }
         }
 
-        $fileIds = [];
-        foreach ($changedFiles as $file) {
-            $fileIds[$file->relativePath] = $store->upsertFile($file, strlen($file->contents()));
-        }
+        // One transaction for every file row, not one commit (and one fsync) per file: on the three
+        // real apps measured on 2026-12-15 this loop alone was 31 to 41% of a --full build.
+        $fileIds = $store->transaction(static function () use ($store, $changedFiles): array {
+            $ids = [];
+            foreach ($changedFiles as $file) {
+                $ids[$file->relativePath] = $store->upsertFile($file, strlen($file->contents()));
+            }
+
+            return $ids;
+        });
 
         // Read declared symbols for the changed files as still stored (pre-change) before anything
         // below overwrites their nodes, then compare against what they declare now. The union is

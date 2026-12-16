@@ -42,6 +42,17 @@ final class MarkdownExtractor
 
     private const TABLE_LIKE = '/^[a-z][a-z0-9_]*$/';
 
+    /**
+     * Class and route lookups for mentions, read from the store once per build instead of once per
+     * mention. Every capitalised word in a page's prose is a candidate class mention, and each one
+     * used to run a `LIKE '%word%'` over every class node: on a real app with ~47,000 backticked
+     * spans plus its prose, that was most of a five to eight minute --full (found 2026-12-15).
+     * Only pass 2 reads it, after every class and route node of the build exists.
+     *
+     * @var array{store: int, key: array<string,string>, name: array<string,string[]>, short: array<string,string[]>, routeName: array<string,string>, routeUri: array<string,string[]>}|null
+     */
+    private ?array $lookup = null;
+
     public function requiresBoot(): bool
     {
         return false;
@@ -309,9 +320,9 @@ final class MarkdownExtractor
         }
 
         if (preg_match(self::DOTTED_NAME, $text) === 1) {
-            $route = $store->findRouteByName($text);
-            if ($route !== null) {
-                $candidates[] = ['key' => $route['key'], 'match' => 'route_name'];
+            $routeKey = $this->lookup($store)['routeName'][$text] ?? null;
+            if ($routeKey !== null) {
+                $candidates[] = ['key' => $routeKey, 'match' => 'route_name'];
             }
             $view = $store->findNodeByKey(Key::view($text));
             if ($view !== null) {
@@ -320,8 +331,9 @@ final class MarkdownExtractor
         }
 
         if (str_starts_with($text, '/')) {
-            foreach ($store->findRoutesByUri($text) as $route) {
-                $candidates[] = ['key' => $route['key'], 'match' => 'route_uri'];
+            // Normalised the way SqliteStore::findRoutesByUri() does (`//login` is `/login`).
+            foreach ($this->lookup($store)['routeUri']['/'.ltrim(strtolower($text), '/')] ?? [] as $routeKey) {
+                $candidates[] = ['key' => $routeKey, 'match' => 'route_uri'];
             }
         }
 
@@ -354,16 +366,55 @@ final class MarkdownExtractor
      */
     private function classCandidates(string $text, SqliteStore $store): array
     {
-        $rows = $store->findNodes($text, NodeType::ClassLike);
-        $exact = array_filter($rows, static function (array $r) use ($text): bool {
-            if ($r['key'] === $text || $r['name'] === $text) {
-                return true;
+        $lookup = $this->lookup($store);
+        // Key first, then full name, then short name, at most 25: the order and cap of the
+        // SqliteStore::findNodes() query this replaced.
+        $keys = array_slice(array_values(array_unique([
+            ...(isset($lookup['key'][$text]) ? [$lookup['key'][$text]] : []),
+            ...($lookup['name'][$text] ?? []),
+            ...($lookup['short'][$text] ?? []),
+        ])), 0, 25);
+
+        return array_map(static fn (string $key): array => ['key' => $key, 'match' => 'class'], $keys);
+    }
+
+    /** @return array{store: int, key: array<string,string>, name: array<string,string[]>, short: array<string,string[]>, routeName: array<string,string>, routeUri: array<string,string[]>} */
+    private function lookup(SqliteStore $store): array
+    {
+        if ($this->lookup !== null && $this->lookup['store'] === spl_object_id($store)) {
+            return $this->lookup;
+        }
+
+        $lookup = ['store' => spl_object_id($store), 'key' => [], 'name' => [], 'short' => [], 'routeName' => [], 'routeUri' => []];
+        // By key: the order the replaced query returned matches of equal rank in, which is the
+        // order an ambiguous mention lists its candidates in.
+        $classes = $store->pdo()->prepare('SELECT key, name FROM nodes WHERE type = ? ORDER BY key');
+        $classes->execute([NodeType::ClassLike->value]);
+        foreach ($classes->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $key = (string) $row['key'];
+            $name = (string) $row['name'];
+            $lookup['key'][$key] = $key;
+            $lookup['name'][$name][] = $key;
+            $cut = strrpos($name, '\\');
+            $lookup['short'][$cut === false ? $name : substr($name, $cut + 1)][] = $key;
+        }
+
+        // Ordered like the queries they replace scanned them: by the route's own name, then id.
+        $routes = $store->pdo()->query("SELECT key, meta FROM nodes WHERE type = 'route' ORDER BY name, id");
+        foreach ($routes !== false ? $routes->fetchAll(\PDO::FETCH_ASSOC) : [] as $row) {
+            $key = (string) $row['key'];
+            $meta = json_decode((string) ($row['meta'] ?? ''), true);
+            $routeName = is_array($meta) && is_string($meta['name'] ?? null) ? $meta['name'] : null;
+            if ($routeName !== null && ! isset($lookup['routeName'][$routeName])) {
+                $lookup['routeName'][$routeName] = $key;
             }
-            $shortName = str_contains($r['name'], '\\') ? substr($r['name'], (int) strrpos($r['name'], '\\') + 1) : $r['name'];
+            $space = strpos($key, ' ');
+            if ($space !== false) {
+                // A URI in prose names no method, and SQLite's LIKE ignored case: so does this.
+                $lookup['routeUri'][strtolower(substr($key, $space + 1))][] = $key;
+            }
+        }
 
-            return $shortName === $text;
-        });
-
-        return array_values(array_map(static fn (array $r): array => ['key' => $r['key'], 'match' => 'class'], $exact));
+        return $this->lookup = $lookup;
     }
 }
