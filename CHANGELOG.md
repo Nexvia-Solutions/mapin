@@ -53,6 +53,10 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Fixed
 
+- A mention that starts with `//` no longer links to a route. A commented-out line quoted in a doc
+  (`//`) became a mention of the home route, and the host of a URL (`http://login...`) one of
+  `/login`: on a real app, 4 false `documents` edges. `findRoutesByUri()` answers nothing for it
+  either, so a protocol-relative URL in JS is not taken for a route.
 - A controller whose constructor fails took the whole build down. To read the middleware a
   constructor declares, Laravel builds the controller, and one that reads a setting from an empty
   database throws (`php artisan route:list` fails the same way). Each route is now read on its
