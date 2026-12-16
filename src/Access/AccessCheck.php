@@ -28,6 +28,7 @@ final class AccessCheck
      * @param  string  $mechanism  `authorize`, `gate`, `can`, `spatie_permission`, `spatie_role`, `controller_middleware` or `custom:<name>`
      * @param  string[]  $only  controller middleware only: the methods it is limited to
      * @param  string[]  $except  controller middleware only: the methods it skips
+     * @param  string[]  $reads  lowercase classes whose constants were consulted to read the ability, so a change to one of them reads this call again
      */
     public function __construct(
         public readonly string $kind,
@@ -38,5 +39,6 @@ final class AccessCheck
         public readonly ?string $model = null,
         public readonly array $only = [],
         public readonly array $except = [],
+        public readonly array $reads = [],
     ) {}
 }

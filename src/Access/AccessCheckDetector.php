@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Mapin\Access;
 
+use PhpParser\Error;
 use PhpParser\Node;
+use PhpParser\Parser;
+use PhpParser\ParserFactory;
 
 /**
  * Reads authorization out of one PHP call (SPEC.md section 4.4): what a controller, a service or a
@@ -38,16 +41,33 @@ final class AccessCheckDetector
     /** @var array<string, array<int, array{name:string, class:?string, checks: array<int, array{kind:string, arg:int, action_arg:?int}>}>> lowercase method name => declared calls */
     private array $configured = [];
 
-    /** @var array<string, Node\Expr> the constants of the class being read that hold a string or an array of strings, by name */
-    private array $constants = [];
+    /** @var (callable(string, string, ?string): array{0: ?array{class: string, source: string}, 1: string[]})|null */
+    private $constantLookup = null;
 
-    /** The class constants `self::NAME` and `static::NAME` can mean in the file being read; the visitor sets them as it enters a class.
+    /** The class `self::` means where the call being read is. */
+    private ?string $selfClass = null;
+
+    /** @var array<string, true> lowercase classes consulted for a constant while reading the current check */
+    private array $reads = [];
+
+    /** @var array<string, ?Node\Expr> a constant's value as PHP source => the expression it parses to */
+    private array $parsed = [];
+
+    private ?Parser $parser = null;
+
+    /**
+     * How to read a class constant (`Role::ADMIN`, `self::EDIT`) used as an ability: the reference
+     * visitor answers from the symbol index, given the class as written, the constant's name and
+     * the class `self::` means there, with the class that declares it, its value as PHP source and
+     * every class it looked at. Set as the visitor enters a class (and with no class, for a file's
+     * top level or a template).
      *
-     * @param  array<string, Node\Expr>  $constants
+     * @param  (callable(string, string, ?string): array{0: ?array{class: string, source: string}, 1: string[]})|null  $lookup
      */
-    public function useConstants(array $constants): void
+    public function useConstants(?callable $lookup, ?string $selfClass): void
     {
-        $this->constants = $constants;
+        $this->constantLookup = $lookup;
+        $this->selfClass = $selfClass;
     }
 
     /** @param array<int, array<string,mixed>> $configuredCalls `mapin.authorization.calls` */
@@ -84,6 +104,8 @@ final class AccessCheckDetector
      */
     public function detect(Node $node, callable $className, callable $typeOf, callable $print): array
     {
+        // Every constant this call reads, its action included, is a dependency of the checks it yields.
+        $this->reads = [];
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             return $this->fromMethodCall($node, $typeOf, $print);
         }
@@ -108,6 +130,7 @@ final class AccessCheckDetector
         if (! $node instanceof Node\Expr\MethodCall || ! $node->name instanceof Node\Identifier) {
             return null;
         }
+        $this->reads = [];
         $only = [];
         $except = [];
         $call = $node;
@@ -129,7 +152,7 @@ final class AccessCheckDetector
         foreach ($value instanceof Node\Expr\Array_ ? $value->items : [new Node\ArrayItem($value ?? new Node\Scalar\String_(''))] as $item) {
             $expr = $item->value ?? null;
             if ($expr instanceof Node\Scalar\String_) {
-                $checks[] = new AccessCheck(AccessCheck::KIND_MIDDLEWARE, $expr->value, 'controller_middleware', $node->getStartLine(), only: $only, except: $except);
+                $checks[] = new AccessCheck(AccessCheck::KIND_MIDDLEWARE, $expr->value, 'controller_middleware', $node->getStartLine(), only: $only, except: $except, reads: array_keys($this->reads));
             } elseif ($expr !== null) {
                 $checks[] = new AccessCheck(AccessCheck::KIND_DYNAMIC, $print($expr), 'controller_middleware', $node->getStartLine());
             }
@@ -231,6 +254,7 @@ final class AccessCheckDetector
             return [];
         }
         [$names, $complete] = $this->literals($value, $splitPipes);
+        $reads = array_keys($this->reads);
         $modelName = null;
         if ($model && isset($args[$index + 1]) && $args[$index + 1]->value instanceof Node\Expr\ClassConstFetch
             && $args[$index + 1]->value->class instanceof Node\Name && $args[$index + 1]->value->name instanceof Node\Identifier
@@ -240,24 +264,31 @@ final class AccessCheckDetector
 
         $checks = [];
         foreach ($names as $name) {
-            $checks[] = new AccessCheck($kind, $name, $mechanism, $line, $action, $modelName);
+            $checks[] = new AccessCheck($kind, $name, $mechanism, $line, $action, $modelName, reads: $reads);
         }
         if (! $complete && $kind !== AccessCheck::KIND_DEFINE) {
-            $checks[] = new AccessCheck(AccessCheck::KIND_DYNAMIC, $print($value), $mechanism, $line, $action);
+            $checks[] = new AccessCheck(AccessCheck::KIND_DYNAMIC, $print($value), $mechanism, $line, $action, reads: $reads);
         } elseif (! $complete) {
-            $checks[] = new AccessCheck(AccessCheck::KIND_DYNAMIC, $print($value), $mechanism, $line);
+            $checks[] = new AccessCheck(AccessCheck::KIND_DYNAMIC, $print($value), $mechanism, $line, reads: $reads);
         }
 
         return $checks;
     }
 
     /**
-     * The string literals an argument holds: one, or every element of an array of them.
+     * The strings an argument holds: a literal, every element of an array, a class constant or a
+     * backed enum case (`->value` or the case itself, which Laravel and Spatie turn into its value),
+     * an array_merge() or a concatenation of those. `self::` means $context, the class the
+     * expression was written in.
      *
-     * @return array{0: string[], 1: bool} the literals, and whether the whole argument was literal
+     * @return array{0: string[], 1: bool} the strings, and whether the whole argument could be read
      */
-    private function literals(?Node $expr, bool $splitPipes = false): array
+    private function literals(?Node $expr, bool $splitPipes = false, ?string $context = null, int $depth = 0): array
     {
+        if ($depth > 10) {
+            return [[], false];
+        }
+        $context ??= $this->selfClass;
         if ($expr instanceof Node\Scalar\String_) {
             $values = $splitPipes ? array_map('trim', explode('|', $expr->value)) : [$expr->value];
 
@@ -267,7 +298,7 @@ final class AccessCheckDetector
             $names = [];
             $complete = true;
             foreach ($expr->items as $item) {
-                [$inner, $ok] = $this->literals($item->value, $splitPipes);
+                [$inner, $ok] = $this->literals($item->value, $splitPipes, $context, $depth + 1);
                 $names = [...$names, ...$inner];
                 $complete = $complete && $ok;
             }
@@ -275,13 +306,69 @@ final class AccessCheckDetector
             return [$names, $complete];
         }
 
+        if ($expr instanceof Node\Expr\PropertyFetch && $expr->var instanceof Node\Expr\ClassConstFetch
+            && $expr->name instanceof Node\Identifier && $expr->name->toString() === 'value') {
+            return $this->literals($expr->var, $splitPipes, $context, $depth + 1);
+        }
         if ($expr instanceof Node\Expr\ClassConstFetch && $expr->class instanceof Node\Name && $expr->name instanceof Node\Identifier
-            && in_array(strtolower($expr->class->toString()), ['self', 'static'], true)
-            && isset($this->constants[$expr->name->toString()])) {
-            return $this->literals($this->constants[$expr->name->toString()], $splitPipes);
+            && strtolower($expr->name->toString()) !== 'class') {
+            return $this->constantLiterals($expr->class->toString(), $expr->name->toString(), $splitPipes, $context, $depth);
+        }
+        if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name && strtolower($expr->name->toString()) === 'array_merge') {
+            $names = [];
+            $complete = $expr->args !== [];
+            foreach ($expr->args as $arg) {
+                [$inner, $ok] = $arg instanceof Node\Arg ? $this->literals($arg->value, $splitPipes, $context, $depth + 1) : [[], false];
+                $names = [...$names, ...$inner];
+                $complete = $complete && $ok;
+            }
+
+            return [$names, $complete];
+        }
+        if ($expr instanceof Node\Expr\BinaryOp\Concat) {
+            [$left, $leftOk] = $this->literals($expr->left, false, $context, $depth + 1);
+            [$right, $rightOk] = $this->literals($expr->right, false, $context, $depth + 1);
+            if ($leftOk && $rightOk && count($left) === 1 && count($right) === 1) {
+                return $this->literals(new Node\Scalar\String_($left[0].$right[0]), $splitPipes, $context, $depth + 1);
+            }
+
+            return [[], false];
         }
 
         return [[], false];
+    }
+
+    /** @return array{0: string[], 1: bool} */
+    private function constantLiterals(string $class, string $name, bool $splitPipes, ?string $context, int $depth): array
+    {
+        if ($this->constantLookup === null) {
+            return [[], false];
+        }
+        [$found, $consulted] = ($this->constantLookup)($class, $name, $context);
+        foreach ($consulted as $read) {
+            $this->reads[strtolower($read)] = true;
+        }
+        if ($found === null) {
+            return [[], false];
+        }
+        if (! array_key_exists($found['source'], $this->parsed)) {
+            $this->parsed[$found['source']] = $this->parseExpression($found['source']);
+        }
+
+        return $this->literals($this->parsed[$found['source']], $splitPipes, $found['class'], $depth + 1);
+    }
+
+    /** A stored constant value back to an expression; its class names were stored fully qualified. */
+    private function parseExpression(string $source): ?Node\Expr
+    {
+        try {
+            $stmts = ($this->parser ??= (new ParserFactory)->createForNewestSupportedVersion())->parse('<?php '.$source.';');
+        } catch (Error) {
+            return null;
+        }
+        $first = $stmts[0] ?? null;
+
+        return $first instanceof Node\Stmt\Expression ? $first->expr : null;
     }
 
     private function isThis(Node\Expr $expr): bool

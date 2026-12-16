@@ -9,6 +9,7 @@ use Mapin\Extract\Php\TypeExpr;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
 use PhpParser\NodeVisitorAbstract;
+use PhpParser\PrettyPrinter\Standard;
 
 /**
  * First pass over one file's AST: what it declares. Ported from the phase 0 spike
@@ -36,6 +37,8 @@ final class DeclarationVisitor extends NodeVisitorAbstract
 
     /** @var ClassMeta[] */
     private array $stack = [];
+
+    private static ?Standard $printer = null;
 
     private ?string $namespace = null;
 
@@ -73,6 +76,10 @@ final class DeclarationVisitor extends NodeVisitorAbstract
 
     public function leaveNode(Node $node): null
     {
+        // On leave, not on enter: NameResolver has resolved the class names inside the value by now.
+        if (($node instanceof Node\Stmt\ClassConst || $node instanceof Node\Stmt\EnumCase) && $this->stack !== [] && $this->isProject) {
+            $this->visitConstant($node);
+        }
         if ($node instanceof Node\Stmt\ClassLike) {
             array_pop($this->stack);
         }
@@ -351,6 +358,52 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         }
 
         return null;
+    }
+
+    private function visitConstant(Node\Stmt\ClassConst|Node\Stmt\EnumCase $node): void
+    {
+        $class = end($this->stack);
+        $pairs = $node instanceof Node\Stmt\EnumCase
+            ? [[$node->name->toString(), $node->expr]]
+            : array_map(static fn (Node\Const_ $const): array => [$const->name->toString(), $const->value], $node->consts);
+        foreach ($pairs as [$name, $value]) {
+            if ($value !== null && self::buildsString($value)) {
+                $class->constants[$name] = (self::$printer ??= new Standard)->prettyPrintExpr($value);
+            }
+        }
+    }
+
+    /** What an ability can be made of: a string, an array of them, another constant, or a concatenation or array_merge() of those. */
+    private static function buildsString(Node\Expr $expr): bool
+    {
+        if ($expr instanceof Node\Expr\Array_) {
+            foreach ($expr->items as $item) {
+                if (! self::buildsString($item->value)) {
+                    return false;
+                }
+            }
+
+            return $expr->items !== [];
+        }
+        if ($expr instanceof Node\Expr\FuncCall) {
+            if (! $expr->name instanceof Node\Name || strtolower($expr->name->toString()) !== 'array_merge' || $expr->args === []) {
+                return false;
+            }
+            foreach ($expr->args as $arg) {
+                if (! $arg instanceof Node\Arg || $arg->unpack || ! self::buildsString($arg->value)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        return match (true) {
+            $expr instanceof Node\Scalar\String_ => true,
+            $expr instanceof Node\Expr\BinaryOp\Concat => self::buildsString($expr->left) && self::buildsString($expr->right),
+            $expr instanceof Node\Expr\ClassConstFetch => $expr->class instanceof Node\Name && $expr->name instanceof Node\Identifier && strtolower($expr->name->toString()) !== 'class',
+            default => false,
+        };
     }
 
     private function visitFunction(Node\Stmt\Function_ $node): void

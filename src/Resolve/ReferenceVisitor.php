@@ -102,6 +102,8 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         private readonly AccessCheckDetector $access = new AccessCheckDetector,
     ) {
         $this->printer = new PrettyPrinter;
+        // The detector is shared by every file of a build: this file's lookup replaces the last one's.
+        $this->access->useConstants($this->classConstant(...), null);
     }
 
     public function enterNode(Node $node): null
@@ -121,17 +123,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 ? $node->namespacedName->toString()
                 : 'anonymous@'.$this->file.':'.$node->getStartLine();
             $this->classStack[] = $fqcn;
-            $constants = [];
-            foreach ($node->stmts as $member) {
-                if ($member instanceof Node\Stmt\ClassConst) {
-                    foreach ($member->consts as $const) {
-                        if ($const->value instanceof Node\Scalar\String_ || $const->value instanceof Node\Expr\Array_) {
-                            $constants[$const->name->toString()] = $const->value;
-                        }
-                    }
-                }
-            }
-            $this->access->useConstants($constants);
+            $this->access->useConstants($this->classConstant(...), $fqcn);
             $this->emitTableMapping($fqcn, $node->getStartLine());
         }
         if ($node instanceof Node\Stmt\ClassMethod) {
@@ -206,9 +198,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         array_pop($this->stack);
         if ($node instanceof Node\Stmt\ClassLike) {
             array_pop($this->classStack);
-            if ($this->classStack === []) {
-                $this->access->useConstants([]);
-            }
+            $this->access->useConstants($this->classConstant(...), $this->currentClass());
         }
         if ($node instanceof Node\Stmt\ClassMethod) {
             $this->method = null;
@@ -234,6 +224,53 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 ? [$this->selfish($type), 'param', 1.0]
                 : [null, 'untyped_param', 0.0];
         }
+    }
+
+    /**
+     * A class constant used as an ability, looked up in the symbol index: the class as written
+     * (`self`, `static` and `parent` taken from $context, the class the expression is in), then its
+     * traits, parent and interfaces, the way PHP inherits a constant. Only project classes keep their
+     * constants (ClassMeta::$constants), so a vendor's is not found and the check stays dynamic.
+     *
+     * @return array{0: ?array{class: string, source: string}, 1: string[]} what was found, and every class looked at
+     */
+    private function classConstant(string $class, string $name, ?string $context): array
+    {
+        $start = match (strtolower($class)) {
+            'self', 'static' => $context,
+            'parent' => $context === null ? null : $this->index->get($context)?->parent,
+            default => $class,
+        };
+        $consulted = [];
+
+        return [$this->findConstant($start, $name, $consulted), $consulted];
+    }
+
+    /**
+     * @param  string[]  $consulted
+     * @return array{class: string, source: string}|null
+     */
+    private function findConstant(?string $class, string $name, array &$consulted, int $depth = 0): ?array
+    {
+        if ($class === null || $depth > 15) {
+            return null;
+        }
+        $consulted[] = $class;
+        $meta = $this->index->get($class);
+        if ($meta === null) {
+            return null;
+        }
+        if (isset($meta->constants[$name])) {
+            return ['class' => $meta->fqcn, 'source' => $meta->constants[$name]];
+        }
+        foreach ([...$meta->traits, ...($meta->parent !== null ? [$meta->parent] : []), ...$meta->interfaces] as $ancestor) {
+            $found = $this->findConstant($ancestor, $name, $consulted, $depth + 1);
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
     }
 
     private function currentClass(): ?string
@@ -1016,7 +1053,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 default => [NodeType::Permission, Key::permission($check->name), EdgeType::ChecksPermission, $check->name],
             };
             $this->extraNodes[$key] ??= new GraphNode($type, $nodeName, $key);
-            $this->edges[] = new Edge($edgeType, $from, $key, $this->file, $check->line, meta: $meta);
+            $this->edges[] = new Edge($edgeType, $from, $key, $this->file, $check->line, meta: $meta, dependsOn: $check->reads);
         }
     }
 

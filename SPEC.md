@@ -664,7 +664,7 @@ Every node has a unique `key` built from its type and a stable identifier. Keys 
 | Type | Key format | Notes |
 |---|---|---|
 | `file` | `file:app/Services/Billing.php` | path relative to project root; `lang` in meta: php, blade, md, js |
-| `class` | `class:App\Services\Billing` | kind in meta: class, interface, trait, enum, anonymous; `category` derived (see 3.4) |
+| `class` | `class:App\Services\Billing` | kind in meta: class, interface, trait, enum, anonymous; `category` derived (see 3.4); `constants` (project classes, only those built from strings, section 4.6) |
 | `method` | `method:App\Services\Billing::charge` | `name` (as declared), `return`, `static`, `params` in meta; the node's `line` is where it is declared (its first attribute's line when it has one, as for a class) |
 | `function` | `function:money` | global and namespaced functions, key in lowercase; `return` in meta; the node's `line` is where it is declared |
 | `route` | `route:GET /admin/orders/{id}` | name, action, middleware, domain in meta; searchable by name |
@@ -945,8 +945,18 @@ returned or stored. A `value` check is reported as weak and does not count as pr
 `access_middleware` (decides access) and the providers' own `handledMiddleware`. Anything else is
 reported as unclassified, never assumed to protect.
 
+**Constants.** An ability written as a class constant or a backed enum case is read as the string
+it holds: `self::EDIT`, `Roles::ADMIN` from another file, an inherited one (traits, parent,
+interfaces, the way PHP looks it up), `Ability::Export->value` and the case alone (Laravel and Spatie
+pass a backed enum as its value), and `array_merge()` or a concatenation of those. Every project
+class keeps, in its node meta (`constants`), the constants and backed enum cases it builds from
+strings, as PHP source with the names fully qualified, so the lookup works on an incremental build
+that does not parse the declaring file. An access edge records the classes it read, so changing a
+constant reads its callers again. A vendor class's constants are not kept (it would mean every
+string constant of the framework in the graph) and a pure enum case has no value: both stay dynamic.
+
 **Decisions.** Roles are a separate node type, so that a role check never looks like a permission
-that does not exist. A dynamic ability (a variable, a concatenation) points at the single node
+that does not exist. A dynamic ability (a variable, a concatenation of something unknown) points at the single node
 `permission:(dynamic)` with the expression in the edge meta, and does not count as "has a
 permission" in the stats. Checks in Blade are recorded with `ui: true` and are not route protection:
 hiding a button does not protect the route behind it.
@@ -954,7 +964,7 @@ hiding a button does not protect the route behind it.
 **Queries.** `mapin:access` (and the MCP tool `access`): one route, or the list of routes without
 protection, writes only, by prefix, as table, JSON or CSV.
 
-**Limits.** A check whose ability is computed, a role compared by constant, a helper that wraps a
+**Limits.** A check whose ability is computed, a role compared by a vendor constant, a helper that wraps a
 boolean, a check deeper than `handler_depth`, and anything done in JavaScript are not read; they show
 up as dynamic, weak or absent, and the first two are the diagnosis's list of what the host should
 change to be readable.

@@ -5,6 +5,21 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+Upgrading: run `mapin:build --full` once, so every project class stores its constants; an
+incremental build only stores them for the files it parses again.
+
+### Added
+
+- An ability written as a constant of another class is read (SPEC.md section 4.6): `Roles::ADMIN`,
+  an array of them with `self::` inside, an inherited one (traits, parent, interfaces),
+  `Ability::Export->value` and the backed enum case alone, and `array_merge()` or a concatenation
+  of those. Only `self::` and `static::` of the same class were read before. Every project class
+  keeps the constants it builds from strings in its node meta (`constants`), so this works on an
+  incremental build too, and an access edge records the classes it read, so changing a constant
+  reads its callers again. On a real app, the checks left dynamic went from 50 places in the code
+  to 7 (all of them variables), and the role checks read on routes from 106 to 507. A vendor
+  class's constants are not kept, and a pure enum case has no value: both stay dynamic.
+
 ## [0.4.0] - 2026-12-16
 
 Upgrading: run `mapin:build --full` once. Views are now named with their namespace (`admin::x`) and

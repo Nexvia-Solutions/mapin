@@ -27,6 +27,17 @@ final class ClassMeta
      */
     public array $methodLines = [];
 
+    /**
+     * Constant name (case kept: PHP constant names are case-sensitive) => its value as PHP source,
+     * for the constants and backed enum cases a project class builds from strings: a literal, an
+     * array of them, another constant, a concatenation or an array_merge() of those. Names in the
+     * source are fully qualified, `self::` stays as written and means this class. Read by the access
+     * detector so `Role::ADMIN` in another file is the ability it holds (SPEC.md section 4.6).
+     *
+     * @var array<string, string>
+     */
+    public array $constants = [];
+
     /** @var array<string, string> lowercase facade method name => return type */
     public array $facadeMethods = [];
 
@@ -78,6 +89,8 @@ final class ClassMeta
             // Only when declared: nearly every class has no signature, and a null on each of
             // thousands of nodes is just dead weight in the graph.
             ...($this->signature !== null ? ['signature' => $this->signature] : []),
+            // Same reasoning: only the few classes that declare string constants carry them.
+            ...($this->constants !== [] ? ['constants' => $this->constants] : []),
             // Vendor/external classes only (never project - PhpExtractor::buildClass() already
             // gives every project method its own `method:` node, which hydrateIndex() rebuilds
             // ->methods from; duplicating that here would just be dead weight). This is the ONLY
@@ -103,6 +116,7 @@ final class ClassMeta
         $class->facadeMethods = $meta['facade_methods'] ?? [];
         $class->tableOverride = $meta['table_override'] ?? null;
         $class->signature = $meta['signature'] ?? null;
+        $class->constants = $meta['constants'] ?? [];
         $class->methods = $meta['methods'] ?? [];
 
         return $class;
