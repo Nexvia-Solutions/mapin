@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin;
 
+use Mapin\Access\AccessCheckDetector;
 use Mapin\Extract\Blade\BladeExtractor;
 use Mapin\Extract\Blade\DirectiveScanner;
 use Mapin\Extract\Container\BindingExtractor;
@@ -52,6 +53,7 @@ final class BuildRunner
      *                                        bin/benchmark, with no Laravel application booted)
      * @param  MenuProvider[]  $menuProviders  the host's menu, if it registered any (SPEC.md section 4.3)
      * @param  AccessProvider[]|null  $accessProviders  null means the generic one (middleware `can:` and `permission:`)
+     * @param  array<string,mixed>  $authorization  `config('mapin.authorization')` (SPEC.md section 4.4): the calls a host declares as access checks, its middleware classification and the handler depth
      */
     public function run(
         string $root,
@@ -64,8 +66,9 @@ final class BuildRunner
         array $extraExtractors = [],
         array $menuProviders = [],
         ?array $accessProviders = null,
+        array $authorization = [],
     ): BuildReport {
-        $functional = [$menuProviders, $accessProviders ?? [new DefaultAccessProvider]];
+        $functional = [$menuProviders, $accessProviders ?? [new DefaultAccessProvider], $authorization];
         if (! $full) {
             return $this->build($root, new SqliteStore($storagePath), $projectPaths, $vendorPaths, $exclude, false, $ctx, $extraExtractors, null, $functional);
         }
@@ -108,7 +111,7 @@ final class BuildRunner
      * @param  Extractor[]  $extraExtractors
      * @param  ?string  $historyFrom  the graph this build replaces: its history tables (SqliteStore::HISTORY_TABLES)
      *                                are carried into $store before this build is recorded
-     * @param  array{0: MenuProvider[], 1: AccessProvider[]}  $functional  the providers the functional layer runs with
+     * @param  array{0: MenuProvider[], 1: AccessProvider[], 2: array<string,mixed>}  $functional  the providers the functional layer runs with, and the authorization settings
      */
     private function build(
         string $root,
@@ -282,7 +285,7 @@ final class BuildRunner
         $totalEdges += $this->extractBindings($ctx, $index, $store);
         $routeKeysByName = $store->routeKeysByName();
 
-        $resolver = new Resolver($index, $routeKeysByName);
+        $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['calls'] ?? [])));
 
         $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved): void {
             // Pass 2: resolve each file's calls/instantiates/etc, but still don't look up target
@@ -376,7 +379,7 @@ final class BuildRunner
 
         // After every route, handler and rendered view of this build is stored, since the layer is
         // derived from them. Not file-bound, so it runs on every build, incremental ones included.
-        $functionalReport = (new FunctionalLayer($store, $root, $functional[0], $functional[1]))->build($ctx);
+        $functionalReport = (new FunctionalLayer($store, $root, $functional[0], $functional[1], $functional[2]))->build($ctx);
         $totalNodes += $functionalReport['nodes'];
         $totalEdges += $functionalReport['edges'];
 

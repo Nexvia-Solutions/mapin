@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mapin\Console\Commands;
 
 use Illuminate\Console\Command;
+use Mapin\Mcp\Tools\AccessTool;
 use Mapin\Mcp\Tools\CalleesTool;
 use Mapin\Mcp\Tools\CallersTool;
 use Mapin\Mcp\Tools\CommunitiesTool;
@@ -35,7 +36,7 @@ use Mapin\Store\SqliteStore;
 final class QueryCommand extends Command
 {
     /** @var string */
-    protected $signature = 'mapin:query {tool : find|node|callers|callees|impact|path|route|screen|view|model|unresolved|stats|docs|hubs|communities}
+    protected $signature = 'mapin:query {tool : find|node|callers|callees|impact|path|route|screen|access|view|model|unresolved|stats|docs|hubs|communities}
         {--arg=* : key=value, repeatable}
         {--json : Accepted so the same flags work on every mapin command; the output here is always JSON}';
 
@@ -52,6 +53,7 @@ final class QueryCommand extends Command
         'path' => PathTool::class,
         'route' => RouteTool::class,
         'screen' => ScreenTool::class,
+        'access' => AccessTool::class,
         'view' => ViewTool::class,
         'model' => ModelTool::class,
         'unresolved' => UnresolvedTool::class,

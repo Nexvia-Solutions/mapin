@@ -83,6 +83,7 @@ final class BuildCommand extends Command
             $extraExtractors,
             $menuProviders,
             $accessProviders,
+            (array) config('mapin.authorization', []),
         );
 
         if ($this->option('json')) {

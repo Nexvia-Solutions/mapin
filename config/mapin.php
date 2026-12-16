@@ -153,4 +153,38 @@ return [
         ],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Authorization (what protects each route)
+    |--------------------------------------------------------------------------
+    |
+    | Mapin reads `authorize()`, the Gate, `can()`, Spatie's `hasPermissionTo()` and `hasRole()`, `@can`
+    | in Blade and `$this->middleware()` in a controller by itself. What your application adds is
+    | declared here (see docs/EXTENDING.md and SPEC.md section 4.4):
+    |
+    | 'calls': your own methods and functions that ask whether the user may. Each one names the call
+    |   (`name`, any receiver; add `class` to limit a static call to one class) and which argument
+    |   holds what it asks about (`kind` is `permission`, `module` or `role`; `arg` is the position,
+    |   starting at 0; `action_arg` the position of an action such as `view` or `edit`). Example:
+    |       ['name' => 'userMay', 'checks' => [['kind' => 'permission', 'arg' => 0]]],
+    |
+    | 'authentication_middleware': route middleware that only checks who you are or shapes the
+    |   request, never what you may do. `auth`, `throttle`, `verified` and the like are built in.
+    |
+    | 'access_middleware': route middleware that is an access control by itself, with nothing for a
+    |   provider to read (a `role.admin` that only lets administrators through). Middleware on
+    |   neither list, and not read by an access provider, is reported as unclassified.
+    |
+    | 'handler_depth': how many calls away from a route's handler Mapin looks for a check. 1 (the
+    |   default) covers the usual `$this->authorizeSomething()` helper; 2 also reaches a check that
+    |   helper delegates to.
+    |
+    */
+    'authorization' => [
+        'calls' => [],
+        'authentication_middleware' => [],
+        'access_middleware' => [],
+        'handler_depth' => 1,
+    ],
+
 ];

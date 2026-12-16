@@ -6,7 +6,7 @@ use Mapin\Functional\DefaultAccessProvider;
 use Mapin\Functional\RouteInfo;
 use Mapin\Functional\TitleResolver;
 
-it('reads can: and Spatie permission middleware, in alias and class form, and ignores roles', function () {
+it('reads can: and Spatie permission middleware, in alias and class form, and reads roles apart', function () {
     $info = (new DefaultAccessProvider)->accessFor(new RouteInfo('GET', 'x', null, [
         'auth',
         'can:edit-orders,order',
@@ -27,6 +27,8 @@ it('reads can: and Spatie permission middleware, in alias and class form, and ig
         ['d', 'spatie'],
     ]);
     expect($info->modules)->toBe([]);
+    // Roles are not permissions: they come out as roles, and `role_or_permission:` as roles of the either-or kind.
+    expect(array_map(static fn ($r) => [$r->name, $r->source], $info->roles))->toBe([['admin', 'spatie'], ['e', 'spatie_either'], ['f', 'spatie_either']]);
 });
 
 it('resolves a title from the places a person would look, in order', function (string $blade, ?string $expected) {

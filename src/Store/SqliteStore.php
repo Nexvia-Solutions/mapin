@@ -640,7 +640,22 @@ final class SqliteStore
      */
     public function clearFunctionalData(): void
     {
-        $this->pdo->exec("DELETE FROM nodes WHERE type IN ('screen', 'menu_item', 'module', 'permission')");
+        // The route-level access edges belong to routes, which survive the build, so they have to
+        // go explicitly; screens and menu items take their own edges with them.
+        $this->pdo->exec("DELETE FROM edges WHERE type IN ('requires_permission', 'belongs_to_module', 'requires_role')");
+        $this->pdo->exec("DELETE FROM nodes WHERE type IN ('screen', 'menu_item')");
+    }
+
+    /**
+     * Modules, permissions and roles come from the code (file edges) as well as from the functional
+     * layer; one that nothing points at any more is dropped here, after the layer has written.
+     */
+    public function deleteUnusedAccessNodes(): void
+    {
+        $this->pdo->exec(
+            "DELETE FROM nodes WHERE type IN ('module', 'permission', 'role')
+             AND id NOT IN (SELECT from_id FROM edges) AND id NOT IN (SELECT to_id FROM edges)",
+        );
     }
 
     /** Same reasoning as clearRouteData(): the booted container's binding table is small and cheap to fully re-read every build. */
@@ -675,18 +690,27 @@ final class SqliteStore
     {
         $count = fn (string $sql): int => (int) $this->pdo->query($sql)->fetchColumn();
         $nodes = [];
-        foreach (['screen', 'menu_item', 'module', 'permission'] as $type) {
+        foreach (['screen', 'menu_item', 'module', 'permission', 'role'] as $type) {
             $nodes[$type] = $count("SELECT COUNT(*) FROM nodes WHERE type = '{$type}'");
         }
         $edges = [];
-        foreach (['served_by', 'displays', 'opens', 'child_of', 'belongs_to_module', 'requires_permission'] as $type) {
+        foreach (['served_by', 'displays', 'opens', 'child_of', 'belongs_to_module', 'requires_permission', 'requires_role', 'checks_permission', 'checks_role', 'defines_permission'] as $type) {
             $edges[$type] = $count("SELECT COUNT(*) FROM edges WHERE type = '{$type}'");
         }
-        $screensWith = fn (string $edgeType): int => $count('SELECT COUNT(DISTINCT e.'.($edgeType === 'opens' ? 'to_id' : 'from_id').") FROM edges e WHERE e.type = '{$edgeType}'");
+        // Access edges now start at routes as well as screens: only the screens' count here. A
+        // requirement on `permission:(dynamic)` is a control Mapin saw and could not name, so it
+        // does not count as "has a permission".
+        $screensWith = fn (string $edgeType): int => $count(
+            $edgeType === 'opens'
+                ? "SELECT COUNT(DISTINCT e.to_id) FROM edges e WHERE e.type = 'opens'"
+                : "SELECT COUNT(DISTINCT e.from_id) FROM edges e JOIN nodes s ON s.id = e.from_id AND s.type = 'screen' JOIN nodes t ON t.id = e.to_id WHERE e.type = '{$edgeType}' AND t.key != 'permission:(dynamic)'",
+        );
 
         $report = $this->getMeta('functional_report');
+        $access = $report !== null ? ((json_decode($report, true) ?? [])['access'] ?? null) : null;
 
         return [
+            'access' => $access,
             'nodes' => $nodes,
             'edges' => $edges,
             'coverage' => [
@@ -697,6 +721,7 @@ final class SqliteStore
                 'screens_in_menu' => $screensWith('opens'),
                 'screens_with_module' => $screensWith('belongs_to_module'),
                 'screens_with_permission' => $screensWith('requires_permission'),
+                'screens_with_role' => $screensWith('requires_role'),
             ],
             'menu_unresolved' => $report !== null ? (int) ((json_decode($report, true) ?? [])['menu_unresolved'] ?? 0) : 0,
         ];

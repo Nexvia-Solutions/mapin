@@ -16,5 +16,7 @@ final class PermissionRef
     public function __construct(
         public readonly string $name,
         public readonly string $source = self::SOURCE_CUSTOM,
+        /** What declared it, as written in the matrix: `middleware` by default. */
+        public readonly string $mechanism = 'middleware',
     ) {}
 }

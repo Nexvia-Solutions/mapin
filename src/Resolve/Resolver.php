@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin\Resolve;
 
+use Mapin\Access\AccessCheckDetector;
 use Mapin\Extract\Contracts\UnresolvedRow;
 use Mapin\Extract\SymbolIndex;
 use Mapin\Graph\Edge;
@@ -21,6 +22,7 @@ final class Resolver
     public function __construct(
         private readonly SymbolIndex $index,
         private readonly array $routeKeysByName = [],
+        private readonly AccessCheckDetector $access = new AccessCheckDetector,
     ) {}
 
     /**
@@ -29,7 +31,7 @@ final class Resolver
      */
     public function resolveFile(string $relativePath, array $stmts): array
     {
-        $visitor = new ReferenceVisitor($this->index, $relativePath, $this->routeKeysByName);
+        $visitor = new ReferenceVisitor($this->index, $relativePath, $this->routeKeysByName, $this->access);
         $traverser = new NodeTraverser;
         $traverser->addVisitor($visitor);
         $traverser->traverse($stmts);

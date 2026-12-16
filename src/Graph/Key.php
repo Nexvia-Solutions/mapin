@@ -107,4 +107,12 @@ final class Key
     {
         return 'permission:'.$name;
     }
+
+    public static function role(string $name): string
+    {
+        return 'role:'.$name;
+    }
+
+    /** The node a check points at when its ability is computed at runtime and no literal can be read. */
+    public const DYNAMIC_PERMISSION = 'permission:(dynamic)';
 }

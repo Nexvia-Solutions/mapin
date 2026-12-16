@@ -34,17 +34,22 @@ final class FunctionalLayer
 
     public const REPORT_META_KEY = 'functional_report';
 
+    /** Where the per-route access analysis is kept (SPEC.md section 4.4), read by `mapin:access`. */
+    public const ACCESS_META_KEY = 'access_report';
+
     private readonly \PDO $pdo;
 
     /**
      * @param  MenuProvider[]  $menuProviders
      * @param  AccessProvider[]  $accessProviders
+     * @param  array<string,mixed>  $settings  `config('mapin.authorization')` (SPEC.md section 4.4)
      */
     public function __construct(
         private readonly SqliteStore $store,
         private readonly string $root,
         private readonly array $menuProviders,
         private readonly array $accessProviders,
+        private readonly array $settings = [],
         private readonly TitleResolver $titles = new TitleResolver,
     ) {
         $this->pdo = $store->pdo();
@@ -65,37 +70,59 @@ final class FunctionalLayer
         $screens = [...$screens, ...$menu['promoted']];
         $report['screens'] = count($screens);
 
-        $access = $this->collectAccess($screens, $routes, $report);
+        $viewsByRoute = [];
+        foreach ($screens as $screen) {
+            $viewsByRoute[$screen['route_key']] = array_values(array_unique(array_map(static fn (array $v): string => $v['name'], $screen['views'])));
+        }
+        $analysis = (new RouteAccessAnalyzer($this->store, $this->accessProviders, $this->settings))->analyze($this->getRoutes(false), $viewsByRoute);
+        foreach ($analysis['provider_errors'] as $error) {
+            $report['provider_errors'][] = $error;
+        }
+        foreach ($screens as $screen) {
+            if (isset($analysis['routes'][$screen['route_key']])) {
+                $analysis['routes'][$screen['route_key']]['screen'] = ['key' => $screen['key'], 'title' => $screen['title'], 'view' => $screen['view']];
+            }
+        }
+        $report['access'] = $this->accessSummary($analysis['routes']);
 
-        [$report['nodes'], $report['edges']] = $this->store->transaction(function () use ($screens, $menu, $access): array {
+        [$report['nodes'], $report['edges']] = $this->store->transaction(function () use ($screens, $menu, $analysis): array {
             $this->store->clearFunctionalData();
 
-            return $this->write($screens, $menu['items'], $access);
+            return $this->write($screens, $menu['items'], $analysis['routes']);
         });
 
         $this->store->setMeta(self::REPORT_META_KEY, (string) json_encode($report));
+        $this->store->setMeta(self::ACCESS_META_KEY, (string) json_encode(['routes' => array_values($analysis['routes'])], JSON_UNESCAPED_SLASHES));
 
         return $report;
     }
 
     /**
-     * Every GET route node, keyed by node key.
+     * Every GET route node (or, with `$onlyGet` false, every route node), keyed by node key.
      *
-     * @return array<string, array{id:int, key:string, uri:string, name:?string, middleware:string[], action:?string, view:?string}>
+     * @return array<string, array{id:int, key:string, method:string, methods:string[], uri:string, name:?string, middleware:string[], action:?string, view:?string, handler:?string}>
      */
-    private function getRoutes(): array
+    private function getRoutes(bool $onlyGet = true): array
     {
+        $handlerOf = [];
+        foreach ($this->pdo->query("SELECT e.from_id, t.key FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'routes_to'") ?: [] as $row) {
+            $handlerOf[(int) $row['from_id']] = $row['key'];
+        }
+
         $routes = [];
         $rows = $this->pdo->query("SELECT id, key, meta FROM nodes WHERE type = 'route' ORDER BY key");
         foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_ASSOC) : [] as $row) {
             $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
-            if (! in_array('GET', (array) ($meta['methods'] ?? []), true)) {
+            if ($onlyGet && ! in_array('GET', (array) ($meta['methods'] ?? []), true)) {
                 continue;
             }
             $uri = (string) preg_replace('/^\S+\s+\//', '', $row['key'], 1);
             $routes[$row['key']] = [
                 'id' => (int) $row['id'],
                 'key' => $row['key'],
+                'method' => (string) preg_replace('/^route:(\S+)\s.*$/', '$1', $row['key']),
+                'methods' => array_values(array_map('strval', (array) ($meta['methods'] ?? []))),
+                'handler' => $handlerOf[(int) $row['id']] ?? null,
                 'uri' => $uri,
                 'name' => ($meta['name'] ?? null) !== null && $meta['name'] !== '' ? (string) $meta['name'] : null,
                 'middleware' => array_values(array_filter((array) ($meta['middleware'] ?? []), 'is_string')),
@@ -388,53 +415,18 @@ final class FunctionalLayer
 
     /**
      * @param  array<string, array<string,mixed>>  $screens
-     * @param  array<string, array<string,mixed>>  $routes
-     * @param  array<string,mixed>  $report
-     * @return array<string, AccessInfo> screen key => merged access
-     */
-    private function collectAccess(array $screens, array $routes, array &$report): array
-    {
-        $result = [];
-        $failed = [];
-        foreach ($screens as $key => $screen) {
-            $route = $routes[$screen['route_key']];
-            $info = new RouteInfo('GET', $route['uri'], $route['name'], $route['middleware'], $route['action']);
-            $modules = [];
-            $permissions = [];
-            foreach ($this->accessProviders as $provider) {
-                try {
-                    $access = $provider->accessFor($info);
-                } catch (\Throwable $e) {
-                    $failed[$provider::class] = $e->getMessage();
-
-                    continue;
-                }
-                foreach ($access->modules as $module) {
-                    $modules[$module->slug] ??= $module;
-                }
-                foreach ($access->permissions as $permission) {
-                    $permissions[$permission->name] ??= $permission;
-                }
-            }
-            $result[$key] = new AccessInfo(array_values($modules), array_values($permissions));
-        }
-        foreach ($failed as $class => $message) {
-            $report['provider_errors'][] = $class.': '.$message;
-        }
-
-        return $result;
-    }
-
-    /**
-     * @param  array<string, array<string,mixed>>  $screens
      * @param  array<string, array<string,mixed>>  $menuItems
-     * @param  array<string, AccessInfo>  $access
+     * @param  array<string, array<string,mixed>>  $analysis  route key => RouteAccessAnalyzer record
      * @return array{0: int, 1: int} nodes and edges written
      */
-    private function write(array $screens, array $menuItems, array $access): array
+    private function write(array $screens, array $menuItems, array $analysis): array
     {
         $nodes = [];
         $edges = [];
+
+        foreach ($analysis as $routeKey => $record) {
+            $this->accessGraph($routeKey, $record, $nodes, $edges);
+        }
 
         foreach ($screens as $key => $screen) {
             $nodes[$key] = new Node(NodeType::Screen, $screen['title'] ?? $screen['route_name'] ?? 'GET '.$screen['uri'], $key, meta: [
@@ -452,17 +444,8 @@ final class FunctionalLayer
             if ($screen['view'] !== null) {
                 $edges[] = new Edge(EdgeType::Displays, $key, Key::view($screen['view']));
             }
-
-            $info = $access[$key] ?? new AccessInfo;
-            foreach ($info->modules as $module) {
-                $moduleKey = Key::module($module->slug);
-                $nodes[$moduleKey] ??= new Node(NodeType::Module, $module->label ?? $module->slug, $moduleKey, meta: array_filter(['label' => $module->label]));
-                $edges[] = new Edge(EdgeType::BelongsToModule, $key, $moduleKey);
-            }
-            foreach ($info->permissions as $permission) {
-                $permissionKey = Key::permission($permission->name);
-                $nodes[$permissionKey] ??= new Node(NodeType::Permission, $permission->name, $permissionKey, meta: ['source' => $permission->source]);
-                $edges[] = new Edge(EdgeType::RequiresPermission, $key, $permissionKey, meta: ['source' => $permission->source]);
+            if (isset($analysis[$screen['route_key']])) {
+                $this->accessGraph($key, $analysis[$screen['route_key']], $nodes, $edges);
             }
         }
 
@@ -488,7 +471,75 @@ final class FunctionalLayer
             ...array_map(static fn (Edge $e): string => $e->fromKey, $edges),
             ...array_map(static fn (Edge $e): string => $e->toKey, $edges),
         ]));
+        $written = $this->store->insertEdges($edges, $this->store->nodeIds($keys), null);
+        $this->store->deleteUnusedAccessNodes();
 
-        return [count($nodes), $this->store->insertEdges($edges, $this->store->nodeIds($keys), null)];
+        return [count($nodes), $written];
+    }
+
+    /**
+     * The `requires_permission`, `belongs_to_module` and `requires_role` edges of one route or
+     * screen: one edge per target, however many ways the route reaches it, with the ways in its
+     * meta. A weak check (only a returned value) is not a requirement and gets no edge.
+     *
+     * @param  array<string,mixed>  $record
+     * @param  array<string, Node>  $nodes
+     * @param  Edge[]  $edges
+     */
+    private function accessGraph(string $fromKey, array $record, array &$nodes, array &$edges): void
+    {
+        $grouped = [];
+        foreach ($record['controls'] as $control) {
+            if (! in_array($control['kind'], ['permission', 'module', 'role', 'dynamic'], true)) {
+                continue;
+            }
+            $grouped[$control['kind'] === 'dynamic' ? 'dynamic:(dynamic)' : $control['kind'].':'.$control['name']][] = $control;
+        }
+        foreach ($grouped as $controls) {
+            $first = $controls[0];
+            [$type, $targetKey, $edgeType, $name] = match ($first['kind']) {
+                'module' => [NodeType::Module, Key::module($first['name']), EdgeType::BelongsToModule, $first['name']],
+                'role' => [NodeType::Role, Key::role($first['name']), EdgeType::RequiresRole, $first['name']],
+                'dynamic' => [NodeType::Permission, Key::DYNAMIC_PERMISSION, EdgeType::RequiresPermission, '(dynamic)'],
+                default => [NodeType::Permission, Key::permission($first['name']), EdgeType::RequiresPermission, $first['name']],
+            };
+            $source = null;
+            foreach ($controls as $control) {
+                $source ??= $control['source'];
+            }
+            $label = $type === NodeType::Module ? $source : null;
+            $nodes[$targetKey] ??= new Node($type, $label ?? $name, $targetKey, meta: match ($type) {
+                NodeType::Permission => ['source' => $source ?? 'code'],
+                NodeType::Module => array_filter(['label' => $label]),
+                default => [],
+            });
+            $edges[] = new Edge($edgeType, $fromKey, $targetKey, meta: array_filter([
+                'source' => $type === NodeType::Module ? null : ($source ?? $first['mechanism']),
+                'mechanisms' => array_values(array_unique(array_column($controls, 'mechanism'))),
+                'via' => array_values(array_unique(array_column($controls, 'via'))),
+            ]));
+        }
+    }
+
+    /**
+     * @param  array<string, array<string,mixed>>  $analysis
+     * @return array<string,int>
+     */
+    private function accessSummary(array $analysis): array
+    {
+        $summary = ['routes' => count($analysis), 'protected' => 0, 'unprotected' => 0, 'write_routes' => 0, 'write_protected' => 0, 'write_unprotected' => 0, 'weak_only' => 0];
+        foreach ($analysis as $record) {
+            $isWrite = (bool) array_diff($record['methods'] ?? [$record['method']], ['GET', 'HEAD', 'OPTIONS']);
+            $summary[$record['protected'] ? 'protected' : 'unprotected']++;
+            if ($isWrite) {
+                $summary['write_routes']++;
+                $summary[$record['protected'] ? 'write_protected' : 'write_unprotected']++;
+            }
+            if (! $record['protected'] && $record['weak'] !== []) {
+                $summary['weak_only']++;
+            }
+        }
+
+        return $summary;
     }
 }

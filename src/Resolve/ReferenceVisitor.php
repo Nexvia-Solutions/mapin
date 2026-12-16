@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Mapin\Resolve;
 
 use Illuminate\Support\Str;
+use Mapin\Access\AccessCheck;
+use Mapin\Access\AccessCheckDetector;
 use Mapin\Extract\Contracts\UnresolvedRow;
 use Mapin\Extract\Php\TypeExpr;
 use Mapin\Extract\SymbolIndex;
@@ -79,6 +81,9 @@ final class ReferenceVisitor extends NodeVisitorAbstract
 
     private ?string $method = null;
 
+    /** @var Node[] the nodes from the root down to the one being visited, to tell how a check is used (guard, branch or value) */
+    private array $stack = [];
+
     /** @var array<string, array{0:?string,1:string,2:float}> */
     private array $scope = [];
 
@@ -94,12 +99,14 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         private readonly SymbolIndex $index,
         private readonly string $file,
         private readonly array $routeKeysByName = [],
+        private readonly AccessCheckDetector $access = new AccessCheckDetector,
     ) {
         $this->printer = new PrettyPrinter;
     }
 
     public function enterNode(Node $node): null
     {
+        $this->stack[] = $node;
         if ($node instanceof Node\Stmt\Namespace_) {
             $this->namespace = $node->name?->toString();
             $this->uses = [];
@@ -178,12 +185,14 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             && strtolower($node->name->toString()) === 'make') {
             $this->detectViewMake($node);
         }
+        $this->detectAccessChecks($node);
 
         return null;
     }
 
     public function leaveNode(Node $node): null
     {
+        array_pop($this->stack);
         if ($node instanceof Node\Stmt\ClassLike) {
             array_pop($this->classStack);
         }
@@ -926,6 +935,99 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             return;
         }
         $this->edges[] = new Edge(EdgeType::Renders, $this->currentTargetKey(), $this->ensureViewNode($literal), $this->file, $node->getStartLine());
+    }
+
+    /**
+     * Authorization (SPEC.md section 4.4): `checks_permission` and `checks_role` edges from the
+     * method (or, in a Blade template, the file) that asks, to the permission, module or role it
+     * asks about, with the mechanism in the edge's meta. A check whose ability is not a literal
+     * points at `permission:(dynamic)` and keeps the printed expression, so it is counted and not lost.
+     */
+    private function detectAccessChecks(Node $node): void
+    {
+        $className = fn (string $name): ?string => $this->resolveClassName($name);
+        $typeOf = fn (Node\Expr $expr): ?string => $this->typeOf($expr)[0];
+        $print = fn (Node\Expr $expr): string => $this->printer->prettyPrintExpr($expr);
+
+        if ($node->hasAttribute('mapin_access_handled')) {
+            return;
+        }
+        $middleware = $this->access->controllerMiddleware($node, $print);
+        if ($middleware !== null) {
+            $middleware['inner']->setAttribute('mapin_access_handled', true);
+            $checks = $middleware['checks'];
+        } else {
+            $checks = $this->access->detect($node, $className, $typeOf, $print);
+        }
+
+        $isView = str_ends_with($this->file, '.blade.php');
+        $guard = $checks === [] ? null : $this->guardKind();
+        foreach ($checks as $check) {
+            $from = $this->currentTargetKey();
+            $meta = array_filter([
+                'mechanism' => $check->mechanism,
+                'action' => $check->action,
+                'model' => $check->model,
+                'only' => $check->only === [] ? null : $check->only,
+                'except' => $check->except === [] ? null : $check->except,
+                'ui' => $isView ? true : null,
+                'expr' => $check->kind === AccessCheck::KIND_DYNAMIC ? $check->name : null,
+                'scope' => $check->kind === AccessCheck::KIND_MIDDLEWARE ? 'controller' : null,
+                'guard' => match (true) {
+                    $check->kind === AccessCheck::KIND_MIDDLEWARE, $check->kind === AccessCheck::KIND_DEFINE => null,
+                    $check->mechanism === 'authorize' => 'strict',
+                    default => $guard,
+                },
+            ], static fn ($v): bool => $v !== null);
+
+            [$type, $key, $edgeType, $nodeName] = match ($check->kind) {
+                AccessCheck::KIND_ROLE => [NodeType::Role, Key::role($check->name), EdgeType::ChecksRole, $check->name],
+                AccessCheck::KIND_MODULE => [NodeType::Module, Key::module($check->name), EdgeType::ChecksPermission, $check->name],
+                AccessCheck::KIND_DYNAMIC => [NodeType::Permission, Key::DYNAMIC_PERMISSION, EdgeType::ChecksPermission, '(dynamic)'],
+                AccessCheck::KIND_DEFINE => [NodeType::Permission, Key::permission($check->name), EdgeType::DefinesPermission, $check->name],
+                AccessCheck::KIND_MIDDLEWARE => [NodeType::Middleware, Key::middleware($check->name), EdgeType::UsesMiddleware, $check->name],
+                default => [NodeType::Permission, Key::permission($check->name), EdgeType::ChecksPermission, $check->name],
+            };
+            $this->extraNodes[$key] ??= new GraphNode($type, $nodeName, $key);
+            $this->edges[] = new Edge($edgeType, $from, $key, $this->file, $check->line, meta: $meta);
+        }
+    }
+
+    private const GUARD_FUNCTIONS = ['abort_if', 'abort_unless', 'throw_if', 'throw_unless'];
+
+    /**
+     * How the check just found is used, read from the nodes above it:
+     * `strict`: it stops the request by itself (a statement like `$this->authorize()`, or an argument
+     * of `abort_if`); `branch`: it decides an `if`, a ternary or a loop, which may or may not stop
+     * the request; `value`: it is returned, assigned or passed on, so it only answers a question.
+     * A report that counts a route as protected has to be able to tell these apart.
+     */
+    private function guardKind(): string
+    {
+        for ($i = count($this->stack) - 2; $i >= 0; $i--) {
+            $ancestor = $this->stack[$i];
+            if ($ancestor instanceof Node\Stmt\Expression) {
+                return 'strict';
+            }
+            if ($ancestor instanceof Node\Expr\FuncCall && $ancestor->name instanceof Node\Name
+                && in_array(strtolower($ancestor->name->toString()), self::GUARD_FUNCTIONS, true)) {
+                return 'strict';
+            }
+            if ($ancestor instanceof Node\Stmt\If_ || $ancestor instanceof Node\Stmt\ElseIf_ || $ancestor instanceof Node\Expr\Ternary
+                || $ancestor instanceof Node\Stmt\While_ || $ancestor instanceof Node\Expr\Match_ || $ancestor instanceof Node\MatchArm) {
+                return 'branch';
+            }
+            // Passing through these does not change what the check is: `abort_if(! $u->can('x'), 403)`.
+            if ($ancestor instanceof Node\Expr\BooleanNot || $ancestor instanceof Node\Expr\BinaryOp\BooleanAnd || $ancestor instanceof Node\Expr\BinaryOp\BooleanOr
+                || $ancestor instanceof Node\Expr\BinaryOp\LogicalAnd || $ancestor instanceof Node\Expr\BinaryOp\LogicalOr || $ancestor instanceof Node\Arg
+                || $ancestor instanceof Node\Expr\BinaryOp\Coalesce || $ancestor instanceof Node\Expr\Cast\Bool_) {
+                continue;
+            }
+
+            return 'value';
+        }
+
+        return 'value';
     }
 
     private function emitLinksRoute(string $name, int $line): void

@@ -413,6 +413,17 @@ final class Query
         return (new ScreenLookup($this->store))->lookup($input);
     }
 
+    /**
+     * SPEC.md section 6.1: what protects each route, from the analysis the last build stored. See
+     * AccessLookup for the arguments.
+     *
+     * @param  array{route?: ?string, only?: ?string, writes?: bool, prefix?: ?string, limit?: int}  $args
+     */
+    public function access(array $args): QueryResult
+    {
+        return (new AccessLookup($this->store))->lookup($args);
+    }
+
     public function view(string $name): QueryResult
     {
         $key = 'view:'.$name;

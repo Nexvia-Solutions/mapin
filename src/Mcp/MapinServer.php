@@ -7,6 +7,7 @@ namespace Mapin\Mcp;
 use Laravel\Mcp\Server;
 use Laravel\Mcp\Server\Contracts\Transport;
 use Laravel\Mcp\Server\Tool;
+use Mapin\Mcp\Adapters\AccessToolAdapter;
 use Mapin\Mcp\Adapters\CalleesToolAdapter;
 use Mapin\Mcp\Adapters\CallersToolAdapter;
 use Mapin\Mcp\Adapters\CommunitiesToolAdapter;
@@ -53,6 +54,7 @@ final class MapinServer extends Server
         PathToolAdapter::class,
         RouteToolAdapter::class,
         ScreenToolAdapter::class,
+        AccessToolAdapter::class,
         ViewToolAdapter::class,
         ModelToolAdapter::class,
         UnresolvedToolAdapter::class,

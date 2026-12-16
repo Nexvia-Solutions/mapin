@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mapin;
 
 use Illuminate\Support\ServiceProvider;
+use Mapin\Console\Commands\AccessCommand;
 use Mapin\Console\Commands\BuildCommand;
 use Mapin\Console\Commands\CallersCommand;
 use Mapin\Console\Commands\CommunitiesCommand;
@@ -58,6 +59,7 @@ final class MapinServiceProvider extends ServiceProvider
             CallersCommand::class,
             RouteCommand::class,
             ScreenCommand::class,
+            AccessCommand::class,
             ViewCommand::class,
             ModelCommand::class,
             ImpactCommand::class,

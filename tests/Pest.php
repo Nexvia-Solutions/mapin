@@ -89,3 +89,19 @@ function mapinCleanupFunctionalFixtures(Application $app): void
     File::deleteDirectory($base.'/resources/views/fx');
     @unlink(config('mapin.storage'));
 }
+
+/** The invented library used by the access tests (tests/Fixtures/access): controllers, views and the checks they make. */
+function mapinCopyAccessFixtures(Application $app): void
+{
+    $base = $app->basePath();
+    File::copyDirectory(__DIR__.'/Fixtures/access/app', $base.'/app/AccessFixture');
+    File::copyDirectory(__DIR__.'/Fixtures/access/resources/views', $base.'/resources/views/ax');
+}
+
+function mapinCleanupAccessFixtures(Application $app): void
+{
+    $base = $app->basePath();
+    File::deleteDirectory($base.'/app/AccessFixture');
+    File::deleteDirectory($base.'/resources/views/ax');
+    @unlink(config('mapin.storage'));
+}

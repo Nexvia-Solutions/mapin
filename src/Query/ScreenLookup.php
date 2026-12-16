@@ -163,7 +163,9 @@ final class ScreenLookup
             'permissions' => array_map(static fn (array $r): array => [
                 'name' => substr($r['key'], strlen('permission:')),
                 'source' => (json_decode((string) ($r['edge_meta'] ?? '{}'), true) ?? [])['source'] ?? null,
+                'mechanisms' => (json_decode((string) ($r['edge_meta'] ?? '{}'), true) ?? [])['mechanisms'] ?? [],
             ], $related($pdo, 'requires_permission', (int) $node['id'])),
+            'roles' => array_map(static fn (array $r): string => substr($r['key'], strlen('role:')), $related($pdo, 'requires_role', (int) $node['id'])),
             'view' => $meta['view'] ?? null,
             'views' => $meta['views'] ?? [],
             'layout' => $meta['layout'] ?? null,

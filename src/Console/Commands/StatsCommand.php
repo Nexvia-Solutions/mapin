@@ -59,7 +59,20 @@ final class StatsCommand extends Command
                 ['Menu entries that open no known route', $functional['menu_unresolved']],
                 ['Modules', $functional['nodes']['module']],
                 ['Permissions', $functional['nodes']['permission']],
+                ['Roles', $functional['nodes']['role']],
             ]);
+            if (is_array($functional['access'])) {
+                $a = $functional['access'];
+                $this->line('');
+                $this->table(['Access (routes)', 'Count'], [
+                    ['Routes analysed', $a['routes']],
+                    ['With a control', $a['protected']],
+                    ['Without any control', $a['unprotected']],
+                    ['Routes that change data', $a['write_routes']],
+                    ['... with a control', $a['write_protected']],
+                    ['... without any control', $a['write_unprotected']],
+                ]);
+            }
         }
 
         if ($lastBuild !== null) {
