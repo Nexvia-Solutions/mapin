@@ -693,7 +693,7 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `declares` | file -> class, function, view, doc; class -> method | |
 | `extends` | class -> class | |
 | `implements` | class -> class | |
-| `uses_trait` | class -> class | |
+| `uses_trait` | class -> class | to the trait's full name however the `use` is written: imported (also in a group), qualified or in the class's own namespace |
 | `calls` | method -> method or external | `member`, `resolution`, `confidence` |
 | `instantiates` | method -> class | `resolution` |
 | `injects` | class -> class (constructor); method -> class (method injection) | `param` |

@@ -5,8 +5,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
-Upgrading: run `mapin:build --full` once, so every project class stores its constants; an
-incremental build only stores them for the files it parses again.
+Upgrading: run `mapin:build --full` once, so every project class stores its constants and the
+full names of its traits; an incremental build only stores them for the files it parses again.
 
 ### Added
 
@@ -22,6 +22,15 @@ incremental build only stores them for the files it parses again.
 
 ### Fixed
 
+- A trait was recorded with its name as written in the class (`use GuardsShelves;`), not its full
+  name, since the first version: the declaration pass read it before the name resolver reached it.
+  An imported trait, the usual case, matched no class, so there was no `uses_trait` edge, a call
+  to one of its methods resolved to the class that uses it instead of the method (and the access
+  analysis never followed it), and its properties, its constants and `SoftDeletes` were not found
+  through it. Only a trait written with its full name worked. On a real app, the `uses_trait`
+  edges went from 80 to 1,053, about 1,200 calls now reach the trait method, and the unresolved
+  references went down by 580. A group import (`use App\Traits\{A, B};`) is now read too, for
+  every name the declaration pass resolves on its own.
 - A declared array's `files` could be read from outside the project through a link inside it: the
   globs refused `..` and absolute paths, but a symlink under the project root pointing elsewhere was
   followed. A file is now read only when its real path is inside the project.

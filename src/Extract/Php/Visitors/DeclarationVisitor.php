@@ -58,6 +58,13 @@ final class DeclarationVisitor extends NodeVisitorAbstract
                 $this->uses[$use->getAlias()->toString()] = $use->name->toString();
             }
         }
+        if ($node instanceof Node\Stmt\GroupUse) {
+            foreach ($node->uses as $use) {
+                if (($node->type === Node\Stmt\Use_::TYPE_UNKNOWN ? $use->type : $node->type) === Node\Stmt\Use_::TYPE_NORMAL) {
+                    $this->uses[$use->getAlias()->toString()] = $node->prefix->toString().'\\'.$use->name->toString();
+                }
+            }
+        }
         if ($node instanceof Node\Stmt\ClassLike) {
             $this->enterClassLike($node);
         }
@@ -111,7 +118,8 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         foreach ($node->stmts as $stmt) {
             if ($stmt instanceof Node\Stmt\TraitUse) {
                 foreach ($stmt->traits as $trait) {
-                    $class->traits[] = $trait->toString();
+                    // NameResolver resolves a TraitUse when it enters it, after this class: read as written.
+                    $class->traits[] = $this->resolveName($trait);
                 }
             }
         }
