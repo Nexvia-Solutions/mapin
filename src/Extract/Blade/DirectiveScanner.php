@@ -24,8 +24,6 @@ use Mapin\Graph\NodeType;
  */
 final class DirectiveScanner implements Extractor
 {
-    private const VIEWS_ROOT = 'resources/views/';
-
     public function supports(SourceFile $file): bool
     {
         return $file->lang === 'blade';
@@ -38,7 +36,7 @@ final class DirectiveScanner implements Extractor
 
     public function extract(SourceFile $file, ExtractionContext $ctx): Fragment
     {
-        $viewName = $this->viewNameFromPath($file->relativePath);
+        $viewName = ViewRoots::nameFor($file->relativePath, $ctx->viewRoots);
         $viewKey = Key::view($viewName);
         $content = $file->contents();
         $fileKey = Key::file($file->relativePath);
@@ -66,14 +64,6 @@ final class DirectiveScanner implements Extractor
         }
 
         return new Fragment($nodes, $edges);
-    }
-
-    private function viewNameFromPath(string $relativePath): string
-    {
-        $path = str_starts_with($relativePath, self::VIEWS_ROOT) ? substr($relativePath, strlen(self::VIEWS_ROOT)) : $relativePath;
-        $path = preg_replace('/\.blade\.php$/', '', $path);
-
-        return str_replace('/', '.', $path);
     }
 
     /** @return array<string,string> included view name => directive that referenced it */

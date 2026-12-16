@@ -614,12 +614,16 @@ final class SqliteStore
      * apart would need a column of its own, and it only matters if a compile failure was Mapin's
      * limitation and the author rewrote the template to get around it.
      *
+     * A warning that starts "routes: " comes from reading the router, which every booted build
+     * does in full: it goes as soon as a build that read the router no longer produces it.
+     *
      * @param  string[]  $current  warnings this build produced
      * @param  string[]  $discoveredPaths  every file this build saw
      * @param  string[]  $reparsedPaths  files parsed again in this build (changed and affected)
+     * @param  bool  $routesRead  whether this build read the booted router
      * @return int rows removed
      */
-    public function pruneResolvedBuildWarnings(array $current, array $discoveredPaths, array $reparsedPaths): int
+    public function pruneResolvedBuildWarnings(array $current, array $discoveredPaths, array $reparsedPaths, bool $routesRead = false): int
     {
         $discovered = array_flip($discoveredPaths);
         $reparsed = array_flip($reparsedPaths);
@@ -628,6 +632,13 @@ final class SqliteStore
         $stale = [];
         $rows = $this->pdo->query('SELECT id, warning FROM build_warnings');
         foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_ASSOC) : [] as $row) {
+            if (str_starts_with((string) $row['warning'], 'routes: ')) {
+                if ($routesRead && ! isset($stillTrue[$row['warning']])) {
+                    $stale[] = (int) $row['id'];
+                }
+
+                continue;
+            }
             if (preg_match('/^([^:]+\.php): /', (string) $row['warning'], $m) !== 1) {
                 continue;
             }
