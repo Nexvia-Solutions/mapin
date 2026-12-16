@@ -5,6 +5,11 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+Upgrading: run `mapin:build --full` once. Views are now named with their namespace (`admin::x`) and
+method and function nodes gain their line, which an incremental build only fills for files it parses again.
+
 ### Added
 
 - Access controls (SPEC.md sections 3, 4.6 and 6.1): every way a Laravel application decides who may
@@ -411,7 +416,8 @@ explicit `axios.get`/`axios.post` verb in favor of guessing from the URL alone; 
 own CI, which had never actually been run against real GitHub infrastructure until this release
 was being prepared, and needed three separate real fixes once it was.
 
-[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.3.0...main
+[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.4.0...main
+[0.4.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.6...v0.3.0
 [0.2.6]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.4...v0.2.5
