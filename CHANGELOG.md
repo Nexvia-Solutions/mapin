@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
 ### Added
 
 - The functional layer, stage 1 (SPEC.md sections 3, 4.3 and 1.30): what the application shows its
@@ -302,7 +304,8 @@ explicit `axios.get`/`axios.post` verb in favor of guessing from the URL alone; 
 own CI, which had never actually been run against real GitHub infrastructure until this release
 was being prepared, and needed three separate real fixes once it was.
 
-[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.6...main
+[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.3.0...main
+[0.3.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.6...v0.3.0
 [0.2.6]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.3...v0.2.4
