@@ -118,7 +118,7 @@ final class HtmlParser
             }
             $add($node);
 
-            if (in_array($name, self::RAW, true) && ! $selfClosing) {
+            if (in_array($name, self::RAW, true) && ! $selfClosing && ! ($name === 'script' && self::holdsMarkup($attrs))) {
                 $close = stripos($markup, '</'.$name, $pos);
                 $close = $close === false ? $len : $close;
                 $line += substr_count(substr($markup, $pos, $close - $pos), "\n");
@@ -135,6 +135,25 @@ final class HtmlParser
         }
 
         return $root;
+    }
+
+    /**
+     * A `<script>` whose type says it holds markup, not code: Vue's `text/x-template`, `text/html`,
+     * Handlebars, Mustache, Angular's `text/ng-template` and the like. The browser never runs it; a
+     * framework renders it into the page, so it is read like the rest of the page. On an
+     * open-source shop, 77% of the form controls of its views were written this way.
+     *
+     * @param  array<string, string|true>  $attrs
+     */
+    private static function holdsMarkup(array $attrs): bool
+    {
+        $type = $attrs['type'] ?? null;
+        if (! is_string($type)) {
+            return false;
+        }
+        $type = strtolower(trim(explode(';', $type, 2)[0]));
+
+        return $type === 'text/html' || preg_match('#^text/[\w.+-]*(template|handlebars|mustache|tmpl)[\w.+-]*$#', $type) === 1;
     }
 
     /**

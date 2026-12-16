@@ -49,6 +49,12 @@ All notable changes to this project are documented here. Format loosely follows
   An app with its modules in `packages/` had 37 of its 3,417 files indexed, without a word.
   `--paths` and `auto_paths => false` keep indexing exactly the configured paths.
 
+- The field reader reads forms written inside a `<script>` that holds a template: Vue's
+  `text/x-template`, `text/html`, Handlebars, Mustache and the like. A framework renders them into
+  the page, and an open-source shop wrote 77% of its form controls that way: its fields went from
+  220 to 847 and its create and edit screens with fields from 27 of 43 to 43 of 43. A script the
+  browser runs, or one holding JSON, is still not read.
+
 ### Changed
 
 - `clearFunctionalData()` no longer deletes `module`, `permission` and `role` nodes, which also come from code; it deletes screens, menu items, fields and actions and the route-level access edges, and unused access nodes are dropped after the layer writes.
