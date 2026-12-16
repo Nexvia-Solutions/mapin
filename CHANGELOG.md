@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
 Upgrading: run `mapin:build --full` once, so every project class stores its constants and the
 full names of its traits, and every call on the logged-in user reaches the user model; an
 incremental build only does this for the files it parses again.
@@ -493,7 +495,8 @@ explicit `axios.get`/`axios.post` verb in favor of guessing from the URL alone; 
 own CI, which had never actually been run against real GitHub infrastructure until this release
 was being prepared, and needed three separate real fixes once it was.
 
-[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.4.0...main
+[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.5.0...main
+[0.5.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.6...v0.3.0
 [0.2.6]: https://github.com/Nexvia-Solutions/mapin/compare/v0.2.5...v0.2.6
