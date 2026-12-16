@@ -58,6 +58,7 @@ php artisan mapin:find BookController
 php artisan mapin:find 'BookController::store'
 php artisan mapin:route books.store
 php artisan mapin:screen 'Ventas > Pedidos'      # lo que ve el usuario: camino del menú, módulo, permisos, vista, controller
+php artisan mapin:skeleton 'Ventas > Pedidos'    # lo mismo, más cada campo y botón, a dónde llevan, y una huella
 php artisan mapin:impact 'method:App\Services\Billing::charge'
 
 # Cualquier tool de la lista completa, siempre en JSON
@@ -150,6 +151,16 @@ forma habitual (ver arriba y [docs/MCP.md](docs/MCP.md)).
   vista pasa a ser una `screen`, con el título deducido de su vista. La aplicación aporta su menú
   de navegación (`MenuProvider`) y sus módulos (`AccessProvider`); el middleware `can:` y
   `permission:` de Spatie se lee de entrada. Ver [docs/EXTENDING.md](docs/EXTENDING.md).
+- **Campos y acciones de cada pantalla**: los inputs, selects, casillas, componentes Blade
+  (`<x-input>`, `<x-form.select>`), botones y formularios de la vista de una pantalla y de cada
+  vista que incluye, cada uno con la etiqueta que la página le ata (`for`, un `<label>` que lo
+  envuelve, `aria-label`, el `label` de un componente), si es obligatorio, placeholder, ayuda
+  (`data-help`), opciones y la pestaña o tarjeta donde está, y la ruta a la que va cada botón o
+  formulario. Las etiquetas que son claves de traducción se resuelven contra tus archivos de idioma,
+  en el idioma que elijas. `mapin:skeleton` junta todo eso, más el camino del menú, el acceso y las
+  pantallas vecinas, en un único documento determinístico con una huella, para redactar o chequear
+  la ficha de una pantalla. No llama a ningún modelo. Una etiqueta que solo está *cerca* de un campo
+  se informa como tal y nunca se usa como su etiqueta.
 - **Markdown**: un nodo `doc`/`section` por archivo y encabezado, links entre docs, y menciones a
   una clase, ruta, tabla, vista o archivo conocidos - los nombres cortos ambiguos quedan en
   `unresolved`, nunca una adivinanza.

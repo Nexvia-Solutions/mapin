@@ -89,3 +89,19 @@ function mapinCleanupFunctionalFixtures(Application $app): void
     File::deleteDirectory($base.'/resources/views/fx');
     @unlink(config('mapin.storage'));
 }
+
+/** The invented bookshop used by the field and action tests (tests/Fixtures/fields). */
+function mapinCopyFieldFixtures(Application $app): void
+{
+    $base = $app->basePath();
+    File::copyDirectory(__DIR__.'/Fixtures/fields/app', $base.'/app/FieldsFixture');
+    File::copyDirectory(__DIR__.'/Fixtures/fields/resources/views', $base.'/resources/views/fld');
+}
+
+function mapinCleanupFieldFixtures(Application $app): void
+{
+    $base = $app->basePath();
+    File::deleteDirectory($base.'/app/FieldsFixture');
+    File::deleteDirectory($base.'/resources/views/fld');
+    @unlink(config('mapin.storage'));
+}

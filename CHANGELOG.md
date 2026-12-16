@@ -5,6 +5,35 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- The functional layer, stage 2 (SPEC.md sections 3, 4.4, 4.5 and 1.31): the fields and actions of
+  every screen. New node types `field` and `action` and new edges `has_field`, `has_action` and
+  `submits_to`. Read from the Blade source of the screen's view and of every view it includes
+  (`@include` and its variants, with the literals of the data array bound to the included view's
+  variables), without compiling or running anything. Covers native inputs, selects, textareas,
+  radio groups, buttons and button-like links, forms (with a `@method` verb), and Blade components
+  by the name they carry (`<x-input>`, `<x-form.select>`, a `control` inside a `control-group`);
+  more components are declared in `functional.components`.
+- Labels are only what the page ties to the field (`for`, wrapping label, `aria-label`, a component's
+  `label`, a label component in its group, a fieldset's `legend`); a label that is merely nearby is
+  reported as `label_candidate` and never used. Translation keys in labels, placeholders, help and
+  sections are resolved with the host's translator, or from `lang/` when nothing is booted, and
+  kept as a template so they can be shown in another language later. A key that looks like a key
+  and is not found is reported, not shown as a label.
+- `data-help` (and `data-ayuda`, configurable in `functional.help_attributes`) on a control is its
+  help text.
+- `mapin:skeleton` and the MCP tool `skeleton`: everything the graph knows about a screen in one
+  deterministic document (menu paths, access, forms, fields, actions and their routes, neighbouring
+  screens, the limits of what was read) with a fingerprint, for the whole and per section. Takes
+  `--locale` to render translation keys in another language without a build. Calls no model.
+- `mapin:stats` reports screens with fields, fields with a label and actions going to a known route.
+
+### Changed
+
+- `functional.locale`, `functional.components` and `functional.help_attributes` in `config/mapin.php`.
+  No schema change: a graph from 0.3.0 gets the new nodes on the next build, incremental included.
+
 ### Fixed
 
 - A view rendered from PHP lost the file that declares it. Resolving `view('x')` created the view

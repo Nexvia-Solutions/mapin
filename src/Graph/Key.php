@@ -107,4 +107,16 @@ final class Key
     {
         return 'permission:'.$name;
     }
+
+    /** `$screen` is the screen's own id (its key without the `screen:` prefix); `$ident` the field's name, or its id. */
+    public static function field(string $screen, string $ident): string
+    {
+        return 'field:'.$screen.'#'.$ident;
+    }
+
+    /** `$ident` is the action's id, or its label slugged, or its kind and position. */
+    public static function action(string $screen, string $ident): string
+    {
+        return 'action:'.$screen.'#'.$ident;
+    }
 }

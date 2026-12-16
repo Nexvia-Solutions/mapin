@@ -23,4 +23,6 @@ enum NodeType: string
     case MenuItem = 'menu_item';
     case Module = 'module';
     case Permission = 'permission';
+    case Field = 'field';
+    case Action = 'action';
 }

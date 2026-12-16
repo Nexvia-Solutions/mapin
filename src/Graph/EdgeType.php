@@ -39,4 +39,7 @@ enum EdgeType: string
     case ChildOf = 'child_of';
     case BelongsToModule = 'belongs_to_module';
     case RequiresPermission = 'requires_permission';
+    case HasField = 'has_field';
+    case HasAction = 'has_action';
+    case SubmitsTo = 'submits_to';
 }

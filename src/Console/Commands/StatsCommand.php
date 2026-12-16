@@ -59,6 +59,9 @@ final class StatsCommand extends Command
                 ['Menu entries that open no known route', $functional['menu_unresolved']],
                 ['Modules', $functional['nodes']['module']],
                 ['Permissions', $functional['nodes']['permission']],
+                ['Screens with fields', $c['screens_with_fields']],
+                ['Fields', "{$functional['nodes']['field']} ({$c['fields_with_label']} with a label, {$c['fields_with_label_candidate_only']} with only a nearby label)"],
+                ['Actions', "{$functional['nodes']['action']} ({$c['actions_with_route']} going to a known route)"],
             ]);
         }
 

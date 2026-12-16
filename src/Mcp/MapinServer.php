@@ -19,6 +19,7 @@ use Mapin\Mcp\Adapters\NodeToolAdapter;
 use Mapin\Mcp\Adapters\PathToolAdapter;
 use Mapin\Mcp\Adapters\RouteToolAdapter;
 use Mapin\Mcp\Adapters\ScreenToolAdapter;
+use Mapin\Mcp\Adapters\SkeletonToolAdapter;
 use Mapin\Mcp\Adapters\StatsToolAdapter;
 use Mapin\Mcp\Adapters\UnresolvedToolAdapter;
 use Mapin\Mcp\Adapters\ViewToolAdapter;
@@ -53,6 +54,7 @@ final class MapinServer extends Server
         PathToolAdapter::class,
         RouteToolAdapter::class,
         ScreenToolAdapter::class,
+        SkeletonToolAdapter::class,
         ViewToolAdapter::class,
         ModelToolAdapter::class,
         UnresolvedToolAdapter::class,

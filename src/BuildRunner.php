@@ -24,6 +24,7 @@ use Mapin\Functional\Contracts\MenuProvider;
 use Mapin\Functional\DefaultAccessProvider;
 use Mapin\Functional\FunctionalLayer;
 use Mapin\Graph\Edge;
+use Mapin\Graph\NodeType;
 use Mapin\Query\GitStatus;
 use Mapin\Resolve\Resolver;
 use Mapin\Store\BuildReport;
@@ -52,6 +53,7 @@ final class BuildRunner
      *                                        bin/benchmark, with no Laravel application booted)
      * @param  MenuProvider[]  $menuProviders  the host's menu, if it registered any (SPEC.md section 4.3)
      * @param  AccessProvider[]|null  $accessProviders  null means the generic one (middleware `can:` and `permission:`)
+     * @param  array<string,mixed>  $functionalOptions  `locale`, `components` and `help_attributes` of the field reader (SPEC.md 4.4)
      */
     public function run(
         string $root,
@@ -64,8 +66,9 @@ final class BuildRunner
         array $extraExtractors = [],
         array $menuProviders = [],
         ?array $accessProviders = null,
+        array $functionalOptions = [],
     ): BuildReport {
-        $functional = [$menuProviders, $accessProviders ?? [new DefaultAccessProvider]];
+        $functional = [$menuProviders, $accessProviders ?? [new DefaultAccessProvider], $functionalOptions];
         if (! $full) {
             return $this->build($root, new SqliteStore($storagePath), $projectPaths, $vendorPaths, $exclude, false, $ctx, $extraExtractors, null, $functional);
         }
@@ -108,7 +111,7 @@ final class BuildRunner
      * @param  Extractor[]  $extraExtractors
      * @param  ?string  $historyFrom  the graph this build replaces: its history tables (SqliteStore::HISTORY_TABLES)
      *                                are carried into $store before this build is recorded
-     * @param  array{0: MenuProvider[], 1: AccessProvider[]}  $functional  the providers the functional layer runs with
+     * @param  array{0: MenuProvider[], 1: AccessProvider[], 2: array<string,mixed>}  $functional  the providers and options the functional layer runs with
      */
     private function build(
         string $root,
@@ -265,9 +268,16 @@ final class BuildRunner
                     continue;
                 }
                 $fileId = $fileIds[$file->relativePath];
-                $store->pruneStaleNodes($fileId, array_map(static fn ($n) => $n->key, $fragment->nodes));
+                // A component is shared by every view that uses it: it is referenced, not owned.
+                $components = array_values(array_filter($fragment->nodes, static fn ($n): bool => $n->type === NodeType::Component));
+                $owned = array_values(array_filter($fragment->nodes, static fn ($n): bool => $n->type !== NodeType::Component));
+                $store->releaseComponents();
+                $store->pruneStaleNodes($fileId, array_map(static fn ($n) => $n->key, $owned));
                 $store->clearFileOutput($fileId);
-                $nodeIdsByFile[$file->relativePath] = $store->upsertNodes($fragment->nodes, $fileId);
+                $nodeIdsByFile[$file->relativePath] = [
+                    ...$store->upsertNodes($owned, $fileId),
+                    ...$store->upsertReferencedNodes($components),
+                ];
                 $totalNodes += $countNewNodes($nodeIdsByFile[$file->relativePath]);
             }
         });
@@ -374,9 +384,12 @@ final class BuildRunner
             }
         });
 
+        // Every edge of this build is in: a component no edge points at any more can go.
+        $store->deleteOrphanComponents();
+
         // After every route, handler and rendered view of this build is stored, since the layer is
         // derived from them. Not file-bound, so it runs on every build, incremental ones included.
-        $functionalReport = (new FunctionalLayer($store, $root, $functional[0], $functional[1]))->build($ctx);
+        $functionalReport = (new FunctionalLayer($store, $root, $functional[0], $functional[1], options: $functional[2]))->build($ctx);
         $totalNodes += $functionalReport['nodes'];
         $totalEdges += $functionalReport['edges'];
 

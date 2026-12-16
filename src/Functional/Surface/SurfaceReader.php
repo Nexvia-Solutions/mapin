@@ -1,0 +1,288 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mapin\Functional\Surface;
+
+use Mapin\Functional\Slug;
+use Mapin\Functional\Translation\Translations;
+
+/**
+ * Reads what one screen shows its user: its fields, its actions and the forms that tie them
+ * together, from the Blade source of its main view and of every view it includes.
+ *
+ * It is the whole pipeline of this part of the layer in one call: mask the Blade (BladeMasker),
+ * read the markup (HtmlParser), extract (SurfaceExtractor), then turn the marked texts into plain
+ * text in the host's language (Text).
+ */
+final class SurfaceReader
+{
+    private readonly BladeMasker $masker;
+
+    private readonly HtmlParser $parser;
+
+    private readonly SurfaceExtractor $extractor;
+
+    /**
+     * @param  \Closure(string):?string  $loadView  the source of a view by its dotted name
+     * @param  array<string,string>  $componentMap
+     * @param  string[]  $helpAttributes
+     */
+    public function __construct(
+        private readonly \Closure $loadView,
+        private readonly ?Translations $translations,
+        array $componentMap = [],
+        array $helpAttributes = ['data-help', 'data-ayuda'],
+    ) {
+        $this->masker = new BladeMasker($loadView);
+        $this->parser = new HtmlParser;
+        $this->extractor = new SurfaceExtractor($this->masker, $componentMap, $helpAttributes);
+    }
+
+    /**
+     * @return array{fields: array<int, array<string,mixed>>, actions: array<int, array<string,mixed>>, forms: array<int, array<string,mixed>>, limits: array<int, array{kind:string, detail:string}>, unknown_components: array<string,int>, missing_keys: string[]}
+     */
+    public function read(string $viewName): array
+    {
+        $empty = ['fields' => [], 'actions' => [], 'forms' => [], 'limits' => [], 'unknown_components' => [], 'missing_keys' => []];
+        $source = ($this->loadView)($viewName);
+        if ($source === null) {
+            return [...$empty, 'limits' => [['kind' => 'view', 'detail' => "the view {$viewName} could not be read"]]];
+        }
+        if (strlen($source) > 1_500_000) {
+            return [...$empty, 'limits' => [['kind' => 'view', 'detail' => "the view {$viewName} is too large to read"]]];
+        }
+
+        $masked = $this->masker->mask($viewName, $source);
+        $raw = $this->extractor->extract($this->parser->parse($masked, $viewName));
+
+        $missing = [];
+        $fields = [];
+        $used = [];
+        foreach ($raw['fields'] as $field) {
+            $fields[] = $this->field($field, $used, $missing);
+        }
+        $rawActions = $raw['actions'];
+        usort($rawActions, static fn (array $a, array $b): int => $a['order'] <=> $b['order']);
+        $actions = [];
+        $usedActions = [];
+        foreach (array_values($rawActions) as $i => $action) {
+            $actions[] = $this->action([...$action, 'order' => $i], $usedActions, $missing);
+        }
+
+        $forms = array_map(static fn (array $f): array => [
+            'index' => $f['index'],
+            'id' => $f['id'],
+            'method' => $f['method'],
+            'target' => $f['target'],
+            'fields' => $f['fields'],
+        ], $raw['forms']);
+
+        return [
+            'fields' => $fields,
+            'actions' => $actions,
+            'forms' => $forms,
+            'limits' => $this->withScriptDrawn($this->masker->notes(), $source),
+            'unknown_components' => $raw['unknown_components'],
+            'missing_keys' => array_values(array_unique($missing)),
+        ];
+    }
+
+    /**
+     * A view that loads a JSX, TSX or Vue entry point hands part of the screen (often all of it) to
+     * a script, which this reader does not read (SPEC.md section 4.4). Said in the limits so a
+     * screen with no fields is not mistaken for a screen with none.
+     *
+     * @param  array<int, array{kind:string, detail:string}>  $limits
+     * @return array<int, array{kind:string, detail:string}>
+     */
+    private function withScriptDrawn(array $limits, string $source): array
+    {
+        if (preg_match_all('/[\w\/.\-]+\.(?:jsx|tsx|vue)\b/', $source, $m) > 0) {
+            $entries = array_unique($m[0]);
+            // `ListaTalonarios.jsx` in a comment and the full path in the code are one entry point.
+            $entries = array_filter($entries, static fn (string $e): bool => count(array_filter($entries, static fn (string $o): bool => $o !== $e && str_ends_with($o, '/'.$e))) === 0);
+            foreach ($entries as $entry) {
+                $limits[] = ['kind' => 'script', 'detail' => "the view loads {$entry}: what that script draws is not read"];
+            }
+        }
+
+        return $limits;
+    }
+
+    /**
+     * @param  array<string,mixed>  $f
+     * @param  array<string,int>  $used
+     * @param  string[]  $missing
+     * @return array<string,mixed>
+     */
+    private function field(array $f, array &$used, array &$missing): array
+    {
+        $name = $this->plain($f['name'], $missing);
+        $name = $name !== null ? (string) preg_replace('/\[\d+\]/', '[]', $name) : null;
+        $ident = $name !== null ? (string) preg_replace('/\[\]$/', '', $name) : '';
+        if ($ident === '' || $ident === '{}') {
+            $ident = (string) ($f['id'] ?? '');
+        }
+        if ($ident === '') {
+            $ident = 'unnamed-'.($f['order'] + 1);
+        }
+        $ident = $this->unique($ident, $used);
+
+        $label = $this->text($f['label_raw'], $missing);
+        $required = (bool) $f['required'];
+        $requiredSource = $f['required_source'];
+        $labelDynamic = false;
+        if ($label !== null) {
+            $label['text'] = $this->trimLabel($label['text'], $marker);
+            if ($label['i18n'] !== null) {
+                $label['i18n'] = $this->trimLabel($label['i18n']);
+            }
+            if ($marker && ! $required) {
+                $required = true;
+                $requiredSource = 'marker';
+            }
+            if (preg_match('/^\{[^}]*\}$/', $label['text']) === 1 || $label['text'] === '') {
+                $label = null;
+                $labelDynamic = true;
+            }
+        }
+        $candidate = $this->text($f['label_candidate_raw'], $missing);
+        $placeholder = $this->text($f['placeholder_raw'], $missing);
+        $help = $this->text($f['help_raw'], $missing);
+
+        $options = [];
+        foreach ($f['options'] as $o) {
+            $text = $this->text($o['label_raw'], $missing);
+            $options[] = array_filter([
+                'value' => $this->plain($o['value'], $missing) ?? '',
+                'label' => $text['text'] ?? null,
+                'label_i18n' => $text['i18n'] ?? null,
+            ], static fn ($v): bool => $v !== null);
+            if (! isset($options[array_key_last($options)]['label'])) {
+                $options[array_key_last($options)]['label'] = $options[array_key_last($options)]['value'];
+            }
+        }
+
+        $sectionTexts = array_values(array_filter(array_map(fn (string $s): ?array => $this->text($s, $missing), $f['sections'])));
+        $section = $sectionTexts !== [] ? implode(' > ', array_column($sectionTexts, 'text')) : null;
+        $sectionI18n = null;
+        if (array_filter(array_column($sectionTexts, 'i18n')) !== []) {
+            $sectionI18n = implode(' > ', array_map(static fn (array $s): string => $s['i18n'] ?? $s['text'], $sectionTexts));
+        }
+
+        return [
+            'ident' => $ident,
+            'type' => $f['type'],
+            'name' => $name,
+            'id' => $f['id'],
+            'label' => $label['text'] ?? null,
+            'label_i18n' => $label['i18n'] ?? null,
+            'label_source' => $label !== null ? $f['label_source'] : null,
+            'label_dynamic' => $labelDynamic ?: null,
+            'label_candidate' => $label === null ? ($candidate['text'] ?? null) : null,
+            'label_candidate_i18n' => $label === null ? ($candidate['i18n'] ?? null) : null,
+            'required' => $required,
+            'required_source' => $required ? $requiredSource : null,
+            'placeholder' => $placeholder['text'] ?? null,
+            'placeholder_i18n' => $placeholder['i18n'] ?? null,
+            'placeholder_source' => $placeholder !== null ? $f['placeholder_source'] : null,
+            'help' => $help['text'] ?? null,
+            'help_i18n' => $help['i18n'] ?? null,
+            'help_source' => $help !== null ? $f['help_source'] : null,
+            'options' => $options,
+            'options_dynamic' => (bool) $f['options_dynamic'],
+            'multiple' => (bool) $f['multiple'],
+            'grouped' => (bool) ($f['grouped'] ?? false),
+            'section' => $section,
+            'section_i18n' => $sectionI18n,
+            'form' => $f['form'],
+            'view' => $f['view'],
+            'line' => $f['line'],
+            'in_loop' => (bool) $f['in_loop'],
+            'via' => $f['via'],
+            'js' => (bool) $f['js'],
+            'order' => $f['order'],
+        ];
+    }
+
+    /**
+     * @param  array<string,mixed>  $a
+     * @param  array<string,int>  $used
+     * @param  string[]  $missing
+     * @return array<string,mixed>
+     */
+    private function action(array $a, array &$used, array &$missing): array
+    {
+        $label = $this->text($a['label_raw'], $missing);
+        $ident = (string) ($a['id'] ?? '');
+        if ($ident === '' && $a['implicit']) {
+            $ident = 'form-'.$a['form'];
+        }
+        if ($ident === '' && $label !== null) {
+            $ident = Slug::of($label['text']);
+        }
+        if ($ident === '') {
+            $ident = $a['kind'].'-'.($a['order'] + 1);
+        }
+
+        return [
+            'ident' => $this->unique($ident, $used),
+            'kind' => $a['kind'],
+            'id' => $a['id'],
+            'label' => $label['text'] ?? null,
+            'label_i18n' => $label['i18n'] ?? null,
+            'target' => $a['target'],
+            'method' => $a['method'],
+            'form' => $a['form'],
+            'implicit' => (bool) $a['implicit'],
+            'js' => (bool) $a['js'],
+            'section' => ($s = array_values(array_filter(array_map(fn (string $x): ?array => $this->text($x, $missing), $a['sections'])))) !== [] ? implode(' > ', array_column($s, 'text')) : null,
+            'view' => $a['view'],
+            'line' => $a['line'],
+            'order' => $a['order'],
+        ];
+    }
+
+    /**
+     * @param  string[]  $missing
+     * @return array{text:string, i18n:?string}|null null for text that is empty once rendered
+     */
+    private function text(?string $raw, array &$missing): ?array
+    {
+        if ($raw === null || Text::isBlank($raw)) {
+            return null;
+        }
+        $rendered = Text::render($raw, $this->translations !== null ? fn (string $key): ?string => $this->translations->get($key) : null);
+        array_push($missing, ...$rendered['missing']);
+
+        return $rendered['text'] === '' ? null : ['text' => $rendered['text'], 'i18n' => $rendered['i18n']];
+    }
+
+    /** @param string[] $missing */
+    private function plain(?string $raw, array &$missing): ?string
+    {
+        return $this->text($raw, $missing)['text'] ?? null;
+    }
+
+    /** The `*` that marks a required field and the `:` that closes a label are not part of its words. */
+    private function trimLabel(string $text, ?bool &$marker = null): string
+    {
+        $marker = false;
+        $clean = trim($text);
+        if (preg_match('/\s*\*+\s*$/u', $clean) === 1) {
+            $marker = true;
+            $clean = (string) preg_replace('/\s*\*+\s*$/u', '', $clean);
+        }
+
+        return trim((string) preg_replace('/\s*:\s*$/u', '', $clean));
+    }
+
+    /** @param array<string,int> $used */
+    private function unique(string $ident, array &$used): string
+    {
+        $used[$ident] = ($used[$ident] ?? 0) + 1;
+
+        return $used[$ident] === 1 ? $ident : $ident.'~'.$used[$ident];
+    }
+}

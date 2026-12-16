@@ -248,6 +248,27 @@ final class SqliteStore
     }
 
     /**
+     * A Blade component belongs to no file: many views use it. It used to take the file of the last
+     * view that mentioned it, so when that view stopped using it, pruning that file deleted the
+     * component and, by cascade, the `uses_component` edges of every other view. Components are
+     * now referenced nodes (never overwritten, no owner); a graph built before this has its
+     * components released here, and deleteOrphanComponents() removes the ones nobody uses.
+     */
+    public function releaseComponents(): void
+    {
+        $this->pdo->exec("UPDATE nodes SET file_id = NULL WHERE type = 'component' AND file_id IS NOT NULL");
+    }
+
+    /** A component with no edge at all: the last view that used it stopped (or was deleted). */
+    public function deleteOrphanComponents(): int
+    {
+        return (int) $this->pdo->exec(
+            "DELETE FROM nodes WHERE type = 'component' AND file_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM edges WHERE edges.to_id = nodes.id OR edges.from_id = nodes.id)",
+        );
+    }
+
+    /**
      * @param  string[]  $keys
      * @return array<string,int>
      */
@@ -692,7 +713,7 @@ final class SqliteStore
      */
     public function clearFunctionalData(): void
     {
-        $this->pdo->exec("DELETE FROM nodes WHERE type IN ('screen', 'menu_item', 'module', 'permission')");
+        $this->pdo->exec("DELETE FROM nodes WHERE type IN ('screen', 'menu_item', 'module', 'permission', 'field', 'action')");
     }
 
     /** Same reasoning as clearRouteData(): the booted container's binding table is small and cheap to fully re-read every build. */
@@ -727,11 +748,11 @@ final class SqliteStore
     {
         $count = fn (string $sql): int => (int) $this->pdo->query($sql)->fetchColumn();
         $nodes = [];
-        foreach (['screen', 'menu_item', 'module', 'permission'] as $type) {
+        foreach (['screen', 'menu_item', 'module', 'permission', 'field', 'action'] as $type) {
             $nodes[$type] = $count("SELECT COUNT(*) FROM nodes WHERE type = '{$type}'");
         }
         $edges = [];
-        foreach (['served_by', 'displays', 'opens', 'child_of', 'belongs_to_module', 'requires_permission'] as $type) {
+        foreach (['served_by', 'displays', 'opens', 'child_of', 'belongs_to_module', 'requires_permission', 'has_field', 'has_action', 'submits_to'] as $type) {
             $edges[$type] = $count("SELECT COUNT(*) FROM edges WHERE type = '{$type}'");
         }
         $screensWith = fn (string $edgeType): int => $count('SELECT COUNT(DISTINCT e.'.($edgeType === 'opens' ? 'to_id' : 'from_id').") FROM edges e WHERE e.type = '{$edgeType}'");
@@ -749,6 +770,11 @@ final class SqliteStore
                 'screens_in_menu' => $screensWith('opens'),
                 'screens_with_module' => $screensWith('belongs_to_module'),
                 'screens_with_permission' => $screensWith('requires_permission'),
+                'screens_with_fields' => $screensWith('has_field'),
+                'screens_with_actions' => $screensWith('has_action'),
+                'fields_with_label' => $count("SELECT COUNT(*) FROM nodes WHERE type = 'field' AND json_extract(meta, '\$.label') IS NOT NULL"),
+                'fields_with_label_candidate_only' => $count("SELECT COUNT(*) FROM nodes WHERE type = 'field' AND json_extract(meta, '\$.label') IS NULL AND json_extract(meta, '\$.label_candidate') IS NOT NULL"),
+                'actions_with_route' => $count("SELECT COUNT(DISTINCT from_id) FROM edges WHERE type = 'submits_to'"),
             ],
             'menu_unresolved' => $report !== null ? (int) ((json_decode($report, true) ?? [])['menu_unresolved'] ?? 0) : 0,
         ];

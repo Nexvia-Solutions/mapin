@@ -145,8 +145,21 @@ return [
     |   one runs for every screen and the answers are merged. The default reads the route's own
     |   `can:` and Spatie `permission:` middleware; add your own next to it to report modules.
     |
+    | 'locale': the language the field reader resolves translation keys in (labels, placeholders,
+    |   help). Null (the default) is the application's own locale. `mapin:skeleton --locale=` asks
+    |   for another one without a rebuild.
+    |
+    | 'components': Blade components the field reader should know, as `'x-my-select' => 'select'`
+    |   (select, text, textarea, checkbox, radio, date, file, label, button, form or ignore).
+    |
+    | 'help_attributes': attributes whose value is the help text of a field. `data-help` is the
+    |   convention; `data-ayuda` is the same in Spanish.
+    |
     */
     'functional' => [
+        'locale' => null,
+        'components' => [],
+        'help_attributes' => ['data-help', 'data-ayuda'],
         'menu_providers' => [],
         'access_providers' => [
             DefaultAccessProvider::class,

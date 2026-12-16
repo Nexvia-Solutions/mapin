@@ -199,3 +199,49 @@ php artisan mapin:screen 'Sales > Orders'             # menu text, or a menu pat
 
 Each answer says in `matched_by` which rule found it. A name that fits several screens, or none,
 comes back as `found: false`; the candidates are listed as suggestions and never taken as the answer.
+
+## Fields, actions and the skeleton of a screen
+
+Mapin also reads what each screen asks of its user (SPEC.md sections 4.4 and 4.5): fields, buttons
+and forms, from the Blade source of the screen's view and of every view it includes. There is
+nothing to register for the common case; three settings in `config/mapin.php` under `functional`
+change what it reads:
+
+```php
+'functional' => [
+    // Language of the labels, placeholders and help stored in the graph. null = the app's locale.
+    'locale' => null,
+
+    // Blade components Mapin should read as fields or buttons, besides the ones it recognises by
+    // name (<x-input>, <x-form.select>, <x-form.control-group.control>, <x-button> ...).
+    'components' => [
+        'x-fancy-picker' => 'select',   // select, text, textarea, checkbox, radio, date, file, label, button, form, ignore
+        'x-flash'        => 'ignore',
+    ],
+
+    // Attributes whose value is the help text of a field.
+    'help_attributes' => ['data-help', 'data-ayuda'],
+],
+```
+
+A field's label is what the page ties to it: `<label for>`, a wrapping `<label>`, `aria-label`, a
+component's `label="..."` or `:label="__('...')"`. A label that is only close to the field is
+reported as `label_candidate` and not used, so the fix for a screen that reports one is on the
+screen: give the label a `for`.
+
+To give a control an explanation the reader cannot deduce, write it on the control:
+
+```blade
+<input name="cost_mode" data-help="{{ __('stock.cost_mode_help') }}">
+```
+
+```bash
+php artisan mapin:skeleton orders.create                 # a summary
+php artisan mapin:skeleton orders.create --json          # the whole document
+php artisan mapin:skeleton orders.create --json --locale=es
+```
+
+The skeleton is deterministic, so two runs on the same graph give the same bytes, and its
+`fingerprint` changes when, and only when, what a user sees on the screen changes (per section:
+`screen`, `access`, `fields`, `actions`, `connections`). Moving a field into another partial does
+not change it.
