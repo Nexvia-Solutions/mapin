@@ -5,7 +5,58 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- The functional layer, stage 2 (SPEC.md sections 3, 4.4, 4.5 and 1.31): the fields and actions of
+  every screen. New node types `field` and `action` and new edges `has_field`, `has_action` and
+  `submits_to`. Read from the Blade source of the screen's view and of every view it includes
+  (`@include` and its variants, with the literals of the data array bound to the included view's
+  variables), without compiling or running anything. Covers native inputs, selects, textareas,
+  radio groups, buttons and button-like links, forms (with a `@method` verb), and Blade components
+  by the name they carry (`<x-input>`, `<x-form.select>`, a `control` inside a `control-group`);
+  more components are declared in `functional.components`.
+- Labels are only what the page ties to the field (`for`, wrapping label, `aria-label`, a component's
+  `label`, a label component in its group, a fieldset's `legend`); a label that is merely nearby is
+  reported as `label_candidate` and never used. Translation keys in labels, placeholders, help and
+  sections are resolved with the host's translator, or from `lang/` when nothing is booted, and
+  kept as a template so they can be shown in another language later. A key that looks like a key
+  and is not found is reported, not shown as a label.
+- `data-help` (and `data-ayuda`, configurable in `functional.help_attributes`) on a control is its
+  help text.
+- `mapin:skeleton` and the MCP tool `skeleton`: everything the graph knows about a screen in one
+  deterministic document (menu paths, access, forms, fields, actions and their routes, neighbouring
+  screens, the limits of what was read) with a fingerprint, for the whole and per section. Takes
+  `--locale` to render translation keys in another language without a build. Calls no model.
+- `mapin:stats` reports screens with fields, fields with a label and actions going to a known route.
+
+### Changed
+
+- `functional.locale`, `functional.components` and `functional.help_attributes` in `config/mapin.php`.
+  No schema change: a graph from 0.3.0 gets the new nodes on the next build, incremental included.
+
+- `auto_paths` (on by default): `mapin:build` also indexes the code the application declares as its
+  own, the root composer.json `autoload` (psr-4, psr-0, classmap, files; never `autoload-dev`,
+  `vendor/`, `database/` or `tests/`) and every directory inside the project it loads views from.
+  An app with its modules in `packages/` had 37 of its 3,417 files indexed, without a word.
+  `--paths` and `auto_paths => false` keep indexing exactly the configured paths.
+
+### Changed
+
+- A Blade file under a directory registered with `loadViewsFrom($path, 'admin')` is now the view
+  `admin::...`, the name the code renders it by, instead of a name made of its path. Before, a
+  controller rendering `admin::catalog.index` reached a view with no file and the screen had no
+  title or fields. The deepest registered directory decides, so `resources/views/vendor/admin`
+  overrides also get `admin::`. Run `mapin:build --full` after upgrading: an incremental build only
+  renames the files it parses again.
+
 ### Fixed
+
+- A controller whose constructor fails took the whole build down. To read the middleware a
+  constructor declares, Laravel builds the controller, and one that reads a setting from an empty
+  database throws (`php artisan route:list` fails the same way). Each route is now read on its
+  own: a failure keeps the middleware declared on the route, marks the route
+  `middleware_incomplete`, and leaves one warning per controller with the error (database errors
+  without their SQL and bindings) and what to do about it.
 
 - A view rendered from PHP lost the file that declares it. Resolving `view('x')` created the view
   node as a bare reference and overwrote the existing one, file included, so 508 of 927 views of a

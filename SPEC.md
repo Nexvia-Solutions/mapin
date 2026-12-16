@@ -606,6 +606,36 @@ Fixes that came out of the reviews: a title with a PHP variable inside a quoted 
 
 ---
 
+### 1.31 The functional layer, stage 2: fields and actions on a real application (2026-12-16, in Vendor ERP)
+
+First full measurement over a Laravel ERP (6,075 files, 583 screens). The numbers are what the
+reader found, not what it was expected to find.
+
+| Measure | Value |
+|---|---|
+| Screens with at least one field | 439 of 583 |
+| Fields | 3,842; 2,006 with a label the page declares, 1,044 with only a nearby label (`label_candidate`), the rest with neither |
+| Actions | 3,536; 1,657 lead to a known route |
+| Full build, 6,075 files | 807 s on 2 GB; an incremental build, 34 s |
+
+What the pilot of five screens showed, and where the fix belongs:
+
+- **Mapin fixed, because the reader was wrong.** A `title` attribute was taken as the label of a
+  select, and it was a sentence about permissions: now help, never the label. A ternary of two texts
+  in a button (`{{ $edit ? 'Save' : 'Create' }}`) left it unnamed: both branches are kept, as for an
+  `@if`. A field inside a modal had no section: the modal's title is now one. A screen that mounts a
+  script (a `.jsx` entry point) reported no fields and no reason: it now says, in `limits`, which
+  script draws it.
+- **Not fixed in Mapin on purpose, because the page is badly built.** Labels that wrap nothing and
+  point at nothing (`<label>` next to a `<select>` without `for`), toggles whose text sits in a
+  `<div>`, controls without `name` or `id`, buttons whose behaviour is a handler attached from a
+  script, forms whose `action` is a ternary between two routes. Each stays visible as a missing
+  label, a `label_candidate`, an action without `route`, or an unresolved target. Reading them
+  right would make a bad page look good and would hide the fix from whoever owns the page.
+- **Known limits.** Both branches of an `@if` are read (a create screen shows a `PUT` method it never
+  uses). A screen drawn by a script has no fields here. A modal included by a partial that is
+  resolved by a variable is not followed.
+
 ## 2. Architecture
 
 Pipeline, run by `mapin:build`:
@@ -650,6 +680,8 @@ Every node has a unique `key` built from its type and a stable identifier. Keys 
 | `menu_item` | `menu:<slug path>`, e.g. `menu:sales/orders` | `label`, `path` (labels from the root), `order` (position among siblings), `icon` |
 | `module` | `module:<slug>` | `label` when the provider knows one |
 | `permission` | `permission:<name>` | `source`: `can`, `spatie` or `custom` |
+| `field` | `field:<screen id>#<name>`, e.g. `field:orders.create#customer_id`; the screen id is the screen's key without `screen:`, the name falls back to the id and then to `unnamed-<n>`, and a repeat gets `~2`, `~3` | section 4.4. `type`, `name`, `label` (+ `label_i18n`), `label_source`, `label_candidate`, `required` (+ `required_source`), `placeholder`, `help` (+ `help_source`), `options`, `options_dynamic`, `multiple`, `section`, `form`, `order`, `view` and `line` (where it was written), `in_loop`, `via` (the tag or component), `js` |
+| `action` | `action:<screen id>#<id or slugged label>`, or `form-<n>` for the implicit action of a form, or `<kind>-<n>` | section 4.4. `kind` (`submit`, `link`, `button`), `label`, `target_name` or `target_path`, `method`, `form`, `implicit`, `js`, `section`, `order`, `view`, `line` |
 
 Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@database/migrations/2024_01_01_create_orders.php` so their methods hang from a class node, not from the file.
 
@@ -690,6 +722,9 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `child_of` | menu_item -> menu_item | the menu tree |
 | `belongs_to_module` | screen -> module | from an `AccessProvider`; several modules mean any one of them is enough |
 | `requires_permission` | screen -> permission | from an `AccessProvider`; `source` in meta |
+| `has_field` | screen -> field | every field of the screen's main view and of the views it includes |
+| `has_action` | screen -> action | every button, button-like link and form of the screen |
+| `submits_to` | action -> route | when the form's `action`, the button's `formaction` or the link's `href` resolves to a route: by route name, or by URI and HTTP verb (a `@method('PUT')` counts). `method`, `via` (`form` or `link`) and `resolved_by` (`route_name` or `uri`) in meta |
 
 ### 3.3 Resolution kinds and confidence
 
@@ -748,7 +783,7 @@ interface Extractor
 | `MarkdownExtractor` | `*.md` | doc and section nodes, `links_doc`, `documents` (deterministic mentions) | no |
 | `LlmConceptExtractor` | sections | `concept`, `mentions`, `relates_concept` | no, and only with `--with-llm` |
 | `JsExtractor` | `*.js`, `*.jsx`, `*.ts`, `*.tsx` | `requests` edges by matching literal URLs to route URIs | no (phase 7) |
-| `FunctionalLayer` | the stored graph, plus the host's `MenuProvider` and `AccessProvider` classes | `screen`, `menu_item`, `module`, `permission` and their edges (section 4.3) | no |
+| `FunctionalLayer` | the stored graph, plus the host's `MenuProvider` and `AccessProvider` classes, plus the Blade source of each screen's views and the host's language files | `screen`, `menu_item`, `module`, `permission`, `field`, `action` and their edges (sections 4.3 and 4.4) | no |
 
 Extractors are registered through the service provider and can be added by the host app or by third-party packages (Livewire, Inertia, Filament adapters are explicitly out of the core and welcome as plugins).
 
@@ -809,6 +844,67 @@ It is not an `Extractor`: it reads what the build just stored, so it runs once a
 **What a provider may do.** Read files and config; not run business logic or query the host database (section 13, "Never" 3). A menu or an access rule that depends on the logged-in user is returned in full, every possible entry, so the layer describes the application and not one session.
 
 **Cost.** Building the layer is a few queries over the routes and renders edges plus reading one view file per screen to find its title; on a project with a thousand screens it is seconds, and it adds no memory beyond those rows.
+
+### 4.4 Fields and actions (stage 2)
+
+Stage 2 of the functional layer reads what a screen asks of its user: its fields and the buttons that act on them. Like the rest of the layer it runs at the end of every build and rewrites everything, because no field belongs to a file of its own.
+
+**What is read.** For each screen, the Blade source of its main view (`displays`), with every `@include`, `@includeIf`, `@includeWhen`, `@includeUnless`, `@includeFirst` and `@each` followed in place, so a field keeps the tab or card its include sat in. The layout (`@extends`) is not read: its search box and its sign-out form are not part of the screen. The text of the host's own language files is read through the booted application's translator (so a package namespace like `admin::app.x` resolves), or straight from `lang/` when nothing is booted.
+
+**Why not the compiled template.** The first design said "from the compiled view". The compiled PHP of `<x-input name="a" label="b">` is a block of component-resolution code with the attributes already folded into an array, and a translation call is wrapped in `e()` and its key is no longer a literal. The source keeps both. So the reader works on the Blade text, with nothing run or evaluated, in three steps (`src/Functional/Surface/`):
+
+1. `BladeMasker` replaces what is Blade and keeps the markup. `{{ __('k') }}`, `@lang('k')` and string literals become text, with the translation key kept as a mark so it can be resolved in any language later. `{{ route('n') }}` and `{{ url('/p') }}` become marks saying where a link goes. Any other echo becomes a mark naming the variable it reads. `@include` is replaced by the masked text of the included view, binding the literals in its data array (`['name' => 'qty']`) to the variables that view echoes. Loops become markers (an option inside one is dynamic). Other directives are dropped and their body kept, so both branches of an `@if` are read. `@php`, `@error` and comments are removed. Newlines are kept wherever something is replaced, so a line number is the template's.
+2. `HtmlParser` builds the tree: tags, components (`<x-...>`), attributes (a `>` inside a quoted value is fine), the view each node was written in and its line there. `<script>` and `<style>` are skipped whole: a field built by JavaScript is not read.
+3. `SurfaceExtractor` finds fields and actions and ties each to its label, help and section.
+
+**Fields.** `<input>` (hidden inputs are dropped, submit and button inputs are actions), `<select>`, `<textarea>`, and the Blade components whose name says what they are: the last segment of `x-form.select` or `x-admin::form.control-group.control` is matched against `select`, `textarea`, `checkbox`/`switch`, `radio`, `date`, `file`, `input`/`control`/`field`/`text` and so on; a `type` attribute on a generic control refines it (`type="select"`). A component with none of those is not a field and is counted in the report's `unknown_components`. The host adds its own in `config('mapin.functional.components')` (`'x-my-select' => 'select'`, or `'ignore'`). A component is only a field if it has a `name`, an `id` or a model binding.
+
+- `label` comes only from what the page declares, in this order, and `label_source` says which: the component's `label` attribute (`attribute`), `<label for>` (`for`), a wrapping `<label>` (`wrapping`), `aria-label` or `aria-labelledby` (`aria`), a label component inside the group component that holds the field (`group`, only when the group holds one field), the `<legend> of a radio group's fieldset (`legend`). A trailing `*` is dropped from the label and read as required (`required_source: marker`); a trailing `:` is dropped.
+- A `<label>` that is merely near the field and tied to it by none of those is never used as the label. It is reported as `label_candidate` (a container with exactly one field and a label that wraps nothing), so a reader can see it and a count can show how often a screen is written that way. This is deliberate: guessing would make a badly built page look well built, and the fix belongs in the page (`<label for>`), not in the reader.
+- `required`: the `required` attribute, `aria-required`, a `rules` attribute with `required` in it (`attribute`, `rules`), a conditional (`@required(...)`, `{{ $x ? 'required' : '' }}`, `conditional`) or the `*` marker.
+- `placeholder`, and for a `<select>` the text of its empty-valued option when it has no placeholder of its own (`placeholder_source: empty_option`).
+- `help`: the attribute named in `config('mapin.functional.help_attributes')` (default `data-help` and `data-ayuda`, `help_source: data`), a component's `help`, `hint` or `description`, the element `aria-describedby` points at, or a `<small>` or `.form-text`/`.help-block`/`.hint` right after the field, or last the control's `title` (`help_source: title`). A `title` is a tooltip, often a whole sentence, so it is help and never the label.
+- `options` of a `<select>`: its fixed `<option>`s (value and text), with `options_dynamic: true` when others come from a loop or a bound `:options`. Radio buttons, and checkboxes that share a name, are one field whose options are the buttons.
+- `section`: the tab (a `tab-pane` whose id a tab trigger points at), `<fieldset><legend>`, `<details><summary>` or card/panel/box header the field sits in, nested ones joined by ` > `.
+- A field name is normalized: `items[3][qty]` is `items[][qty]`, and a runtime part is `{name}`.
+
+**The help convention.** A host that wants a field to carry its own explanation writes `data-help="..."` on the control (or `data-ayuda`, the same in Spanish; both are read by default and the list is `help_attributes`). The text may be a `{{ __('key') }}`, which stays translatable. This is the one place where the page can say what an option means that no reader could deduce.
+
+**Translations.** A text that came from a translation key is stored twice: `label` in the build's language (`config('mapin.functional.locale')`, or the application's) and `label_i18n` with each key kept as `{{t:key}}`, which `mapin:skeleton --locale=` renders again in another language without a build. A key that looks like a key (`group.key`) and is not found is not shown as if it were a label: it is listed in the report under `missing_translation_keys`. A phrase used as its own key (`__('Save')`) that has no translation is simply the phrase.
+
+**Actions.** `<button>` (submit inside a form unless `type="button"`), `<input type=submit|button|image>`, a link that looks like a button (`class="btn"`, `btn-*`, `role="button"`) and a button component. A button that only drives the page (closing a modal, switching a tab, opening a dropdown) is left out. A form with fields and no submit control gets an implicit `submit` action (`implicit: true`), because it still submits (Enter, or a script). `js: true` marks an element with `onclick`, `@click`, `wire:click` and the like: what it does is in a script Mapin does not read. A plain link is not an action; where the screen leads comes from the `links_route` edges of its views.
+
+**Where an action goes (`submits_to`).** A form's `action`, a submit button's `formaction` or a link's `href` is resolved to a route: a `route('name')` by name, a path (a literal one or `url('/p')`) by URI and HTTP verb, with a `{param}` and a runtime part matching alike. The verb of a form is its `method`, or the one a `@method('PUT')` says. A button of `type="button"` goes nowhere on its own and gets no target.
+
+**What is not read.** JSX and Vue single-file components (the React POS of one host is the case that matters: stage 2 does not read it); fields written by a script; a view whose name is computed at runtime or that belongs to a package Mapin has no file for (each is a `limit` of the screen, see 4.5); a controller that renders one of several views by a condition (only the first is read); the layout. A tag opened in both branches of an `@if` leaves the tree one level deeper than the page, so the card or label around a field can be off; the field itself is still found.
+
+**Cost.** String work over each screen's view files: no compile, no PHP evaluated. A language file is an `include` of a plain PHP array, done by the host's own translator.
+
+### 4.5 The skeleton of a screen (stage 2)
+
+`mapin:skeleton <screen>` (and the `skeleton` tool) answers, for one screen, everything the graph knows about it, in one document. It is what a person or a model writes the screen's sheet from, and what a sheet is checked against later. It calls no model.
+
+```
+schema_version, locale
+screen        key, title, uri, route_name, view, layout, controller, method, source, menu_paths
+access        modules, permissions
+forms         index, id, method, route / route_name / path, fields (count)
+fields        key, name, type, label, label_source, label_candidate, required, placeholder, help, options, section, form ...
+actions       key, kind, label, route, route_name, path, method, form, section, implicit, by_script
+connections   links_to, reached_from (screens, up to 50 each, and the totals)
+limits        what could not be read: a view not found, an include with a computed name, a locale note
+fingerprint   skeleton, sections {screen, access, fields, actions, connections}
+```
+
+**Deterministic.** The same graph gives the same bytes. Fields and actions are in page order, everything else is sorted by key, and the document holds no id, time, file path or line number. Where in the code a field was found (which partial, which line) is in the field's node, for whoever asks with `node`, and is not in the skeleton: moving a field into another partial must not make its sheet stale.
+
+**Fingerprint.** `sha256`, first 16 hex digits, of the skeleton without the fingerprint block, with the keys of every object sorted (lists keep their order, because order is part of a screen). One hash for the whole and one per section, so a stale sheet can say which part changed: "the fields changed, the actions did not". The language is in the skeleton, so the same screen has a fingerprint per language.
+
+**Neighbours.** `links_to` are the screens whose route a link in the screen's views points at (`links_route`, through every view it includes, the layout excluded) or one of its actions goes to. `reached_from` is the same read the other way. A menu entry is in `screen.menu_paths`.
+
+**Locale.** `--locale=es` (or the tool's `locale`) renders every text written as a translation key in that language with the application's translator, without a build. Words written literally in a view stay as written, and the skeleton says so in `limits`.
+
+**What a consumer must not do with it.** `label_candidate` and an absent `label` are information, not an invitation to guess. A field with `label_source: group` or `attribute` was declared by the page; a field with only a candidate was not.
 
 ---
 
@@ -883,13 +979,14 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 | `path` | `from`, `to`, `max_depth=6` | shortest edge path |
 | `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions |
 | `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
+| `skeleton` | `screen`, `locale?` | everything the graph knows about one screen in one deterministic document: title, menu paths, module, permissions, forms, fields (label, help, options, section), actions and the route each goes to, neighbouring screens, the limits of what was read, and a fingerprint (section 4.5). Same lookup and ambiguity rules as `screen` |
 | `view` | `name` | who renders it, what it includes, components, routes it links to |
 | `model` | `name` | table, relations, migrations, observers, usages |
 | `unresolved` | `file?`, `member?`, `limit` | unresolved references, for improving code or the resolver |
 | `hubs` | `limit`, `types?` | highest degree nodes, facades excluded |
 | `communities` | `resolution?` | community membership summary; requires `mapin:communities` to have run |
 | `docs` | `key` | sections that document the node, and nodes documented by a section |
-| `stats` | | counts, build history, staleness, and the functional layer with its coverage (GET routes, screens, screens in the menu, with a module, with a permission) |
+| `stats` | | counts, build history, staleness, and the functional layer with its coverage (GET routes, screens, screens in the menu, with a module, with a permission, with fields, fields with a label) |
 
 The MCP server is exposed through `laravel/mcp` as a local (stdio) server: `php artisan mapin:mcp`. Tools are defined against Mapin's own `ToolSpec` interface and adapted to `laravel/mcp` in `src/Mcp/Adapters/`. Swapping the MCP library must not touch `src/Query` or `src/Mcp/Tools`.
 
@@ -973,7 +1070,7 @@ mapin/
 │   │   ├── Schedule/             # ScheduleExtractor
 │   │   ├── Markdown/             # MarkdownExtractor, Semantic/{LlmClient, NullClient, LlmConceptExtractor, LlmClientFactory, Drivers/OllamaClient}
 │   │   └── Js/                   # JsExtractor (phase 7)
-│   ├── Functional/               # FunctionalLayer, TitleResolver, Contracts/{MenuProvider, AccessProvider}, DefaultAccessProvider, value objects (section 4.3)
+│   ├── Functional/               # FunctionalLayer, TitleResolver, Contracts/{MenuProvider, AccessProvider}, DefaultAccessProvider, value objects (section 4.3), Surface/ (fields and actions, 4.4), Translation/
 │   ├── Resolve/                  # Resolver (second pass), Candidates
 │   ├── Query/                    # Query, Finder, Traversal, Impact, Response
 │   ├── Analysis/                 # Louvain, Hubs, Staleness

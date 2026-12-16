@@ -6,6 +6,7 @@ namespace Mapin\Query;
 
 use Mapin\Analysis\GraphProjection;
 use Mapin\Analysis\Hubs;
+use Mapin\Functional\Translation\Translations;
 use Mapin\Graph\NodeType;
 use Mapin\Store\SqliteStore;
 
@@ -422,6 +423,20 @@ final class Query
     public function access(array $args): QueryResult
     {
         return (new AccessLookup($this->store))->lookup($args);
+    }
+
+    /**
+     * The skeleton of a screen's sheet (SPEC.md 4.5): the screen's sheet plus its fields, actions,
+     * neighbours and a fingerprint. `$translations` asks for another language than the build's.
+     */
+    public function skeleton(string $input, ?Translations $translations = null): QueryResult
+    {
+        $found = (new ScreenLookup($this->store))->lookup($input);
+        if (! $found->found) {
+            return $found;
+        }
+
+        return QueryResult::found((new ScreenSkeleton($this->store, $translations))->build((array) $found->result), confidence: 1.0);
     }
 
     public function view(string $name): QueryResult

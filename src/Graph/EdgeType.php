@@ -43,4 +43,7 @@ enum EdgeType: string
     case ChecksRole = 'checks_role';
     case RequiresRole = 'requires_role';
     case DefinesPermission = 'defines_permission';
+    case HasField = 'has_field';
+    case HasAction = 'has_action';
+    case SubmitsTo = 'submits_to';
 }

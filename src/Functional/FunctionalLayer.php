@@ -4,9 +4,16 @@ declare(strict_types=1);
 
 namespace Mapin\Functional;
 
+use Illuminate\Contracts\Translation\Translator;
+use Illuminate\Support\Arr;
 use Mapin\Extract\Contracts\ExtractionContext;
 use Mapin\Functional\Contracts\AccessProvider;
 use Mapin\Functional\Contracts\MenuProvider;
+use Mapin\Functional\Surface\RouteIndex;
+use Mapin\Functional\Surface\SurfaceReader;
+use Mapin\Functional\Translation\ContainerTranslations;
+use Mapin\Functional\Translation\FileTranslations;
+use Mapin\Functional\Translation\Translations;
 use Mapin\Graph\Edge;
 use Mapin\Graph\EdgeType;
 use Mapin\Graph\Key;
@@ -23,6 +30,10 @@ use Mapin\Store\SqliteStore;
  *
  * A screen is a GET route whose handler renders a view, directly or through one method it calls.
  * Menu entries, modules and permissions come only from the providers the host registered.
+ *
+ * Each screen also gets the fields and actions of its view (SPEC.md 4.4), read from the Blade
+ * source and the views it includes: no field of a screen is stored by any file, so they too are
+ * rebuilt whole on every build.
  */
 final class FunctionalLayer
 {
@@ -42,15 +53,15 @@ final class FunctionalLayer
     /**
      * @param  MenuProvider[]  $menuProviders
      * @param  AccessProvider[]  $accessProviders
-     * @param  array<string,mixed>  $settings  `config('mapin.authorization')` (SPEC.md section 4.4)
+     * @param  array<string,mixed>  $options  `authorization` (SPEC.md section 4.4), `locale`, `components` and `help_attributes`, see config/mapin.php
      */
     public function __construct(
         private readonly SqliteStore $store,
         private readonly string $root,
         private readonly array $menuProviders,
         private readonly array $accessProviders,
-        private readonly array $settings = [],
         private readonly TitleResolver $titles = new TitleResolver,
+        private readonly array $options = [],
     ) {
         $this->pdo = $store->pdo();
     }
@@ -74,7 +85,7 @@ final class FunctionalLayer
         foreach ($screens as $screen) {
             $viewsByRoute[$screen['route_key']] = array_values(array_unique(array_map(static fn (array $v): string => $v['name'], $screen['views'])));
         }
-        $analysis = (new RouteAccessAnalyzer($this->store, $this->accessProviders, $this->settings))->analyze($this->getRoutes(false), $viewsByRoute);
+        $analysis = (new RouteAccessAnalyzer($this->store, $this->accessProviders, (array) ($this->options['authorization'] ?? [])))->analyze($this->getRoutes(false), $viewsByRoute);
         foreach ($analysis['provider_errors'] as $error) {
             $report['provider_errors'][] = $error;
         }
@@ -84,11 +95,12 @@ final class FunctionalLayer
             }
         }
         $report['access'] = $this->accessSummary($analysis['routes']);
+        $surfaces = $this->readSurfaces($screens, $ctx, $report);
 
-        [$report['nodes'], $report['edges']] = $this->store->transaction(function () use ($screens, $menu, $analysis): array {
+        [$report['nodes'], $report['edges']] = $this->store->transaction(function () use ($screens, $menu, $analysis, $surfaces): array {
             $this->store->clearFunctionalData();
 
-            return $this->write($screens, $menu['items'], $analysis['routes']);
+            return $this->write($screens, $menu['items'], $analysis['routes'], $surfaces);
         });
 
         $this->store->setMeta(self::REPORT_META_KEY, (string) json_encode($report));
@@ -414,12 +426,151 @@ final class FunctionalLayer
     }
 
     /**
+     * What each screen's main view shows: fields, actions and the forms that tie them together.
+     *
+     * @param  array<string, array<string,mixed>>  $screens
+     * @param  array<string,mixed>  $report
+     * @return array<string, array<string,mixed>> screen key => the reader's answer, with every target resolved against the routes
+     */
+    private function readSurfaces(array $screens, ExtractionContext $ctx, array &$report): array
+    {
+        $translations = $this->translations($ctx);
+        $report['locale'] = $translations->locale();
+        $report += ['fields' => 0, 'actions' => 0, 'screens_with_fields' => 0, 'fields_with_label' => 0, 'fields_with_label_candidate' => 0, 'forms' => 0, 'forms_without_target' => 0, 'actions_to_route' => 0, 'missing_translation_keys' => 0, 'missing_translation_keys_sample' => [], 'unknown_components' => [], 'view_limits' => []];
+
+        /** @var array<string,string|null> $sources */
+        $sources = [];
+        $reader = new SurfaceReader(
+            function (string $name) use (&$sources): ?string {
+                if (! array_key_exists($name, $sources)) {
+                    $path = $this->viewFile($name);
+                    $contents = $path !== null ? @file_get_contents($this->root.'/'.$path) : false;
+                    $sources[$name] = $contents === false ? null : $contents;
+                }
+
+                return $sources[$name];
+            },
+            $translations,
+            array_map('strval', (array) ($this->options['components'] ?? [])),
+            array_values(array_map('strval', (array) ($this->options['help_attributes'] ?? ['data-help', 'data-ayuda']))),
+        );
+        $routes = new RouteIndex($this->store);
+
+        $surfaces = [];
+        $byView = [];
+        $missing = [];
+        ksort($screens);
+        foreach ($screens as $key => $screen) {
+            if ($screen['view'] === null) {
+                continue;
+            }
+            $read = $byView[$screen['view']] ??= $reader->read($screen['view']);
+
+            foreach ($read['actions'] as &$action) {
+                $found = $routes->resolve($action['target'], $action['kind'] === 'link' ? 'GET' : $action['method']);
+                $action['target_route'] = $found['key'] ?? null;
+                $action['target_via'] = $found['via'] ?? null;
+            }
+            unset($action);
+            foreach ($read['forms'] as &$form) {
+                $found = $routes->resolve($form['target'], $form['method']);
+                $form['target_route'] = $found['key'] ?? null;
+                $form['target_name'] = $form['target']['route'] ?? null;
+                $form['target_path'] = $form['target']['path'] ?? null;
+                unset($form['target']);
+            }
+            unset($form);
+
+            $surfaces[$key] = [...$read, 'locale' => $translations->locale()];
+
+            $report['fields'] += count($read['fields']);
+            $report['actions'] += count($read['actions']);
+            $report['screens_with_fields'] += $read['fields'] !== [] ? 1 : 0;
+            $report['fields_with_label'] += count(array_filter($read['fields'], static fn (array $f): bool => $f['label'] !== null));
+            $report['fields_with_label_candidate'] += count(array_filter($read['fields'], static fn (array $f): bool => $f['label'] === null && $f['label_candidate'] !== null));
+            $report['forms'] += count($read['forms']);
+            $report['forms_without_target'] += count(array_filter($read['forms'], static fn (array $f): bool => $f['target_route'] === null && $f['target_name'] === null && $f['target_path'] === null));
+            $report['actions_to_route'] += count(array_filter($read['actions'], static fn (array $a): bool => $a['target_route'] !== null));
+            foreach ($read['unknown_components'] as $tag => $n) {
+                $report['unknown_components'][$tag] = ($report['unknown_components'][$tag] ?? 0) + $n;
+            }
+            foreach ($read['limits'] as $limit) {
+                $report['view_limits'][$limit['kind']] = ($report['view_limits'][$limit['kind']] ?? 0) + 1;
+            }
+            foreach ($read['missing_keys'] as $k) {
+                $missing[$k] = true;
+            }
+        }
+        arsort($report['unknown_components']);
+        $report['unknown_components'] = array_slice($report['unknown_components'], 0, 40, true);
+        ksort($missing);
+        $report['missing_translation_keys'] = count($missing);
+        $report['missing_translation_keys_sample'] = array_slice(array_keys($missing), 0, self::REPORT_SAMPLE);
+
+        return $surfaces;
+    }
+
+    /**
+     * @param  array<string,Node>  $nodes
+     * @param  Edge[]  $edges
+     * @param  array<string,mixed>|null  $surface
+     */
+    private function writeSurface(string $screenKey, ?array $surface, array &$nodes, array &$edges): void
+    {
+        if ($surface === null) {
+            return;
+        }
+        $screenId = substr($screenKey, strlen('screen:'));
+
+        foreach ($surface['fields'] as $field) {
+            $key = Key::field($screenId, $field['ident']);
+            $meta = array_filter(Arr::except($field, ['ident']), static fn ($v): bool => $v !== null && $v !== [] && $v !== false);
+            // A field is required or it is not: false is an answer, not an absence.
+            $meta['required'] = (bool) $field['required'];
+            $nodes[$key] = new Node(NodeType::Field, $field['label'] ?? $field['name'] ?? $field['ident'], $key, meta: $meta);
+            $edges[] = new Edge(EdgeType::HasField, $screenKey, $key);
+        }
+        foreach ($surface['actions'] as $action) {
+            $key = Key::action($screenId, $action['ident']);
+            $meta = array_filter(Arr::except($action, ['ident', 'target']), static fn ($v): bool => $v !== null && $v !== [] && $v !== false);
+            if (is_array($action['target'])) {
+                $meta['target_name'] = $action['target']['route'];
+                $meta['target_path'] = $action['target']['path'];
+                $meta = array_filter($meta, static fn ($v): bool => $v !== null);
+            }
+            $nodes[$key] = new Node(NodeType::Action, $action['label'] ?? $action['ident'], $key, meta: $meta);
+            $edges[] = new Edge(EdgeType::HasAction, $screenKey, $key);
+            if ($action['target_route'] !== null) {
+                $edges[] = new Edge(EdgeType::SubmitsTo, $key, $action['target_route'], meta: array_filter(['method' => $action['method'], 'via' => $action['kind'] === 'link' ? 'link' : 'form', 'resolved_by' => $action['target_via']]));
+            }
+        }
+    }
+
+    private function translations(ExtractionContext $ctx): Translations
+    {
+        $locale = isset($this->options['locale']) ? (string) $this->options['locale'] : null;
+        if ($ctx->container !== null) {
+            try {
+                /** @var Translator $translator */
+                $translator = $ctx->container->make('translator');
+
+                return new ContainerTranslations($translator, $locale ?? $translator->getLocale());
+            } catch (\Throwable) {
+                // No translator in this container: the language files on disk are what is left.
+            }
+        }
+
+        return new FileTranslations($this->root, $locale ?? 'en', 'en');
+    }
+
+    /**
      * @param  array<string, array<string,mixed>>  $screens
      * @param  array<string, array<string,mixed>>  $menuItems
      * @param  array<string, array<string,mixed>>  $analysis  route key => RouteAccessAnalyzer record
+     * @param  array<string, array<string,mixed>>  $surfaces  screen key => what the screen's view shows (see readSurfaces)
      * @return array{0: int, 1: int} nodes and edges written
      */
-    private function write(array $screens, array $menuItems, array $analysis): array
+    private function write(array $screens, array $menuItems, array $analysis, array $surfaces = []): array
     {
         $nodes = [];
         $edges = [];
@@ -439,8 +590,12 @@ final class FunctionalLayer
                 'layout' => $screen['layout'],
                 'handler' => $screen['handler'],
                 'source' => $screen['source'],
+                'forms' => $surfaces[$key]['forms'] ?? [],
+                'limits' => $surfaces[$key]['limits'] ?? [],
+                'surface_locale' => $surfaces[$key]['locale'] ?? null,
             ]);
             $edges[] = new Edge(EdgeType::ServedBy, $key, $screen['route_key']);
+            $this->writeSurface($key, $surfaces[$key] ?? null, $nodes, $edges);
             if ($screen['view'] !== null) {
                 $edges[] = new Edge(EdgeType::Displays, $key, Key::view($screen['view']));
             }

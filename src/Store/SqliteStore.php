@@ -248,6 +248,27 @@ final class SqliteStore
     }
 
     /**
+     * A Blade component belongs to no file: many views use it. It used to take the file of the last
+     * view that mentioned it, so when that view stopped using it, pruning that file deleted the
+     * component and, by cascade, the `uses_component` edges of every other view. Components are
+     * now referenced nodes (never overwritten, no owner); a graph built before this has its
+     * components released here, and deleteOrphanComponents() removes the ones nobody uses.
+     */
+    public function releaseComponents(): void
+    {
+        $this->pdo->exec("UPDATE nodes SET file_id = NULL WHERE type = 'component' AND file_id IS NOT NULL");
+    }
+
+    /** A component with no edge at all: the last view that used it stopped (or was deleted). */
+    public function deleteOrphanComponents(): int
+    {
+        return (int) $this->pdo->exec(
+            "DELETE FROM nodes WHERE type = 'component' AND file_id IS NULL
+             AND NOT EXISTS (SELECT 1 FROM edges WHERE edges.to_id = nodes.id OR edges.from_id = nodes.id)",
+        );
+    }
+
+    /**
      * @param  string[]  $keys
      * @return array<string,int>
      */
@@ -593,12 +614,16 @@ final class SqliteStore
      * apart would need a column of its own, and it only matters if a compile failure was Mapin's
      * limitation and the author rewrote the template to get around it.
      *
+     * A warning that starts "routes: " comes from reading the router, which every booted build
+     * does in full: it goes as soon as a build that read the router no longer produces it.
+     *
      * @param  string[]  $current  warnings this build produced
      * @param  string[]  $discoveredPaths  every file this build saw
      * @param  string[]  $reparsedPaths  files parsed again in this build (changed and affected)
+     * @param  bool  $routesRead  whether this build read the booted router
      * @return int rows removed
      */
-    public function pruneResolvedBuildWarnings(array $current, array $discoveredPaths, array $reparsedPaths): int
+    public function pruneResolvedBuildWarnings(array $current, array $discoveredPaths, array $reparsedPaths, bool $routesRead = false): int
     {
         $discovered = array_flip($discoveredPaths);
         $reparsed = array_flip($reparsedPaths);
@@ -607,6 +632,13 @@ final class SqliteStore
         $stale = [];
         $rows = $this->pdo->query('SELECT id, warning FROM build_warnings');
         foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_ASSOC) : [] as $row) {
+            if (str_starts_with((string) $row['warning'], 'routes: ')) {
+                if ($routesRead && ! isset($stillTrue[$row['warning']])) {
+                    $stale[] = (int) $row['id'];
+                }
+
+                continue;
+            }
             if (preg_match('/^([^:]+\.php): /', (string) $row['warning'], $m) !== 1) {
                 continue;
             }
@@ -695,7 +727,7 @@ final class SqliteStore
         // The route-level access edges belong to routes, which survive the build, so they have to
         // go explicitly; screens and menu items take their own edges with them.
         $this->pdo->exec("DELETE FROM edges WHERE type IN ('requires_permission', 'belongs_to_module', 'requires_role')");
-        $this->pdo->exec("DELETE FROM nodes WHERE type IN ('screen', 'menu_item')");
+        $this->pdo->exec("DELETE FROM nodes WHERE type IN ('screen', 'menu_item', 'field', 'action')");
     }
 
     /**
@@ -742,11 +774,11 @@ final class SqliteStore
     {
         $count = fn (string $sql): int => (int) $this->pdo->query($sql)->fetchColumn();
         $nodes = [];
-        foreach (['screen', 'menu_item', 'module', 'permission', 'role'] as $type) {
+        foreach (['screen', 'menu_item', 'module', 'permission', 'role', 'field', 'action'] as $type) {
             $nodes[$type] = $count("SELECT COUNT(*) FROM nodes WHERE type = '{$type}'");
         }
         $edges = [];
-        foreach (['served_by', 'displays', 'opens', 'child_of', 'belongs_to_module', 'requires_permission', 'requires_role', 'checks_permission', 'checks_role', 'defines_permission'] as $type) {
+        foreach (['served_by', 'displays', 'opens', 'child_of', 'belongs_to_module', 'requires_permission', 'requires_role', 'checks_permission', 'checks_role', 'defines_permission', 'has_field', 'has_action', 'submits_to'] as $type) {
             $edges[$type] = $count("SELECT COUNT(*) FROM edges WHERE type = '{$type}'");
         }
         // Access edges now start at routes as well as screens: only the screens' count here. A
@@ -774,6 +806,11 @@ final class SqliteStore
                 'screens_with_module' => $screensWith('belongs_to_module'),
                 'screens_with_permission' => $screensWith('requires_permission'),
                 'screens_with_role' => $screensWith('requires_role'),
+                'screens_with_fields' => $screensWith('has_field'),
+                'screens_with_actions' => $screensWith('has_action'),
+                'fields_with_label' => $count("SELECT COUNT(*) FROM nodes WHERE type = 'field' AND json_extract(meta, '\$.label') IS NOT NULL"),
+                'fields_with_label_candidate_only' => $count("SELECT COUNT(*) FROM nodes WHERE type = 'field' AND json_extract(meta, '\$.label') IS NULL AND json_extract(meta, '\$.label_candidate') IS NOT NULL"),
+                'actions_with_route' => $count("SELECT COUNT(DISTINCT from_id) FROM edges WHERE type = 'submits_to'"),
             ],
             'menu_unresolved' => $report !== null ? (int) ((json_decode($report, true) ?? [])['menu_unresolved'] ?? 0) : 0,
         ];

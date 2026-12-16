@@ -24,4 +24,6 @@ enum NodeType: string
     case Module = 'module';
     case Permission = 'permission';
     case Role = 'role';
+    case Field = 'field';
+    case Action = 'action';
 }

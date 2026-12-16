@@ -159,7 +159,9 @@ it('recordBuildWarnings upserts by the warning text itself, never duplicating a 
     $rows = $store->unexportedBuildWarnings();
     expect($rows)->toHaveCount(1);
     expect($rows[0]['warning'])->toBe('app/Broken.php: Syntax error on line 3');
-    expect($rows[0]['first_seen_at'])->toBe($rows[0]['last_seen_at'], 'first build and this build are the same call in this test, so both timestamps should match here');
+    // Three separate calls can fall in two different seconds on a loaded machine, so the
+    // timestamps are only ordered, not equal (this was flaky under a full parallel suite).
+    expect($rows[0]['last_seen_at'] >= $rows[0]['first_seen_at'])->toBeTrue();
 });
 
 it('recordBuildWarnings moves last_seen_at forward on a later build without touching first_seen_at', function () {

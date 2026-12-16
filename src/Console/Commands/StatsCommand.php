@@ -60,6 +60,9 @@ final class StatsCommand extends Command
                 ['Modules', $functional['nodes']['module']],
                 ['Permissions', $functional['nodes']['permission']],
                 ['Roles', $functional['nodes']['role']],
+                ['Screens with fields', $c['screens_with_fields']],
+                ['Fields', "{$functional['nodes']['field']} ({$c['fields_with_label']} with a label, {$c['fields_with_label_candidate_only']} with only a nearby label)"],
+                ['Actions', "{$functional['nodes']['action']} ({$c['actions_with_route']} going to a known route)"],
             ]);
             if (is_array($functional['access'])) {
                 $a = $functional['access'];

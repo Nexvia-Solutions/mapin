@@ -25,6 +25,7 @@ use Mapin\Functional\Contracts\MenuProvider;
 use Mapin\Functional\DefaultAccessProvider;
 use Mapin\Functional\FunctionalLayer;
 use Mapin\Graph\Edge;
+use Mapin\Graph\NodeType;
 use Mapin\Query\GitStatus;
 use Mapin\Resolve\Resolver;
 use Mapin\Store\BuildReport;
@@ -53,7 +54,7 @@ final class BuildRunner
      *                                        bin/benchmark, with no Laravel application booted)
      * @param  MenuProvider[]  $menuProviders  the host's menu, if it registered any (SPEC.md section 4.3)
      * @param  AccessProvider[]|null  $accessProviders  null means the generic one (middleware `can:` and `permission:`)
-     * @param  array<string,mixed>  $authorization  `config('mapin.authorization')` (SPEC.md section 4.4): the calls a host declares as access checks, its middleware classification and the handler depth
+     * @param  array<string,mixed>  $functionalOptions  `authorization` (SPEC.md section 4.4: the calls a host declares as access checks, its middleware classification and the handler depth), plus `locale`, `components` and `help_attributes` of the field reader (SPEC.md 4.4)
      */
     public function run(
         string $root,
@@ -66,9 +67,9 @@ final class BuildRunner
         array $extraExtractors = [],
         array $menuProviders = [],
         ?array $accessProviders = null,
-        array $authorization = [],
+        array $functionalOptions = [],
     ): BuildReport {
-        $functional = [$menuProviders, $accessProviders ?? [new DefaultAccessProvider], $authorization];
+        $functional = [$menuProviders, $accessProviders ?? [new DefaultAccessProvider], $functionalOptions];
         if (! $full) {
             return $this->build($root, new SqliteStore($storagePath), $projectPaths, $vendorPaths, $exclude, false, $ctx, $extraExtractors, null, $functional);
         }
@@ -111,7 +112,7 @@ final class BuildRunner
      * @param  Extractor[]  $extraExtractors
      * @param  ?string  $historyFrom  the graph this build replaces: its history tables (SqliteStore::HISTORY_TABLES)
      *                                are carried into $store before this build is recorded
-     * @param  array{0: MenuProvider[], 1: AccessProvider[], 2: array<string,mixed>}  $functional  the providers the functional layer runs with, and the authorization settings
+     * @param  array{0: MenuProvider[], 1: AccessProvider[], 2: array<string,mixed>}  $functional  the providers and options the functional layer runs with
      */
     private function build(
         string $root,
@@ -268,9 +269,16 @@ final class BuildRunner
                     continue;
                 }
                 $fileId = $fileIds[$file->relativePath];
-                $store->pruneStaleNodes($fileId, array_map(static fn ($n) => $n->key, $fragment->nodes));
+                // A component is shared by every view that uses it: it is referenced, not owned.
+                $components = array_values(array_filter($fragment->nodes, static fn ($n): bool => $n->type === NodeType::Component));
+                $owned = array_values(array_filter($fragment->nodes, static fn ($n): bool => $n->type !== NodeType::Component));
+                $store->releaseComponents();
+                $store->pruneStaleNodes($fileId, array_map(static fn ($n) => $n->key, $owned));
                 $store->clearFileOutput($fileId);
-                $nodeIdsByFile[$file->relativePath] = $store->upsertNodes($fragment->nodes, $fileId);
+                $nodeIdsByFile[$file->relativePath] = [
+                    ...$store->upsertNodes($owned, $fileId),
+                    ...$store->upsertReferencedNodes($components),
+                ];
                 $totalNodes += $countNewNodes($nodeIdsByFile[$file->relativePath]);
             }
         });
@@ -279,13 +287,14 @@ final class BuildRunner
         // extractor table: their input is "booted router"/"booted container", not a file set), so
         // they run once per build here - now that every project class/method node exists, their
         // own edges (routes_to, uses_middleware, binds) can resolve their target IDs too.
-        [$routeNodeCount, $routeEdgeCount] = $this->extractRoutes($ctx, $index, $store, $countNewNodes);
+        [$routeNodeCount, $routeEdgeCount, $routeWarnings] = $this->extractRoutes($ctx, $index, $store, $countNewNodes);
+        $warnings = array_merge($warnings, $routeWarnings);
         $totalNodes += $routeNodeCount;
         $totalEdges += $routeEdgeCount;
         $totalEdges += $this->extractBindings($ctx, $index, $store);
         $routeKeysByName = $store->routeKeysByName();
 
-        $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['calls'] ?? [])));
+        $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['authorization']['calls'] ?? [])));
 
         $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved): void {
             // Pass 2: resolve each file's calls/instantiates/etc, but still don't look up target
@@ -377,9 +386,12 @@ final class BuildRunner
             }
         });
 
+        // Every edge of this build is in: a component no edge points at any more can go.
+        $store->deleteOrphanComponents();
+
         // After every route, handler and rendered view of this build is stored, since the layer is
         // derived from them. Not file-bound, so it runs on every build, incremental ones included.
-        $functionalReport = (new FunctionalLayer($store, $root, $functional[0], $functional[1], $functional[2]))->build($ctx);
+        $functionalReport = (new FunctionalLayer($store, $root, $functional[0], $functional[1], options: $functional[2]))->build($ctx);
         $totalNodes += $functionalReport['nodes'];
         $totalEdges += $functionalReport['edges'];
 
@@ -420,6 +432,7 @@ final class BuildRunner
             $report->warnings,
             $discoveredPaths,
             array_map(static fn (SourceFile $f) => $f->relativePath, [...$changedFiles, ...$affectedFiles]),
+            routesRead: $ctx->router !== null,
         );
 
         return $report;
@@ -476,14 +489,14 @@ final class BuildRunner
 
     /**
      * @param  callable(array<string,int>):int  $countNewNodes
-     * @return array{0: int, 1: int} [nodes persisted, edges persisted]
+     * @return array{0: int, 1: int, 2: string[]} [nodes persisted, edges persisted, warnings]
      */
     private function extractRoutes(ExtractionContext $ctx, SymbolIndex $index, SqliteStore $store, callable $countNewNodes): array
     {
         $extractor = new RouteExtractor;
         $fragment = $extractor->extract($ctx, $index);
         if ($fragment->nodes === [] && $fragment->edges === []) {
-            return [0, 0];
+            return [0, 0, $fragment->warnings];
         }
 
         $nodeCount = 0;
@@ -500,7 +513,7 @@ final class BuildRunner
             return $store->insertEdges($fragment->edges, $nodeIds, null);
         });
 
-        return [$nodeCount, $edgeCount];
+        return [$nodeCount, $edgeCount, $fragment->warnings];
     }
 
     private function extractBindings(ExtractionContext $ctx, SymbolIndex $index, SqliteStore $store): int

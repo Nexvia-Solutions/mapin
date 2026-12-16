@@ -20,6 +20,7 @@ use Mapin\Console\Commands\ModelCommand;
 use Mapin\Console\Commands\QueryCommand;
 use Mapin\Console\Commands\RouteCommand;
 use Mapin\Console\Commands\ScreenCommand;
+use Mapin\Console\Commands\SkeletonCommand;
 use Mapin\Console\Commands\StatsCommand;
 use Mapin\Console\Commands\UnresolvedCommand;
 use Mapin\Console\Commands\ViewCommand;
@@ -60,6 +61,7 @@ final class MapinServiceProvider extends ServiceProvider
             RouteCommand::class,
             ScreenCommand::class,
             AccessCommand::class,
+            SkeletonCommand::class,
             ViewCommand::class,
             ModelCommand::class,
             ImpactCommand::class,

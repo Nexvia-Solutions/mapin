@@ -56,6 +56,7 @@ php artisan mapin:find BookController
 php artisan mapin:find 'BookController::store'
 php artisan mapin:route books.store
 php artisan mapin:screen 'Sales > Orders'      # what the user sees: menu path, module, permissions, view, controller
+php artisan mapin:skeleton 'Sales > Orders'    # the same, plus every field and button, where they lead, and a fingerprint
 php artisan mapin:impact 'method:App\Services\Billing::charge'
 
 # Any tool from the full list, JSON always
@@ -144,6 +145,15 @@ Boost registers its own MCP server. Mapin's is a second one, added the usual way
   a view becomes a `screen` with a title deduced from its view. The host application plugs in its
   navigation menu (`MenuProvider`) and its modules (`AccessProvider`); `can:` and Spatie
   `permission:` middleware are read out of the box. See [docs/EXTENDING.md](docs/EXTENDING.md).
+- **Fields and actions of each screen**: the inputs, selects, checkboxes, Blade components
+  (`<x-input>`, `<x-form.select>`), buttons and forms of a screen's view and of every view it
+  includes, each with the label the page ties to it (`for`, a wrapping `<label>`, `aria-label`, a
+  component's `label`), whether it is required, placeholder, help (`data-help`), options and the
+  tab or card it sits in, and the route each button or form goes to. Labels written as translation
+  keys are resolved against your language files, in the language you choose. `mapin:skeleton` puts
+  all of it, plus the screen's menu path, access and neighbouring screens, in one deterministic
+  document with a fingerprint, to write or check a screen's sheet from. No model is called. A label
+  that is only *near* a field is reported as such and never used as its label.
 - **Markdown**: a `doc`/`section` node per file and heading, links between docs, and mentions of a
   known class, route, table, view or file - ambiguous short names land in `unresolved`, never a
   guess.

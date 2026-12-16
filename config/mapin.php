@@ -46,6 +46,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Add the application's other code to the paths above
+    |--------------------------------------------------------------------------
+    |
+    | When true, mapin:build also indexes what the application itself declares
+    | as its code: the root composer.json `autoload` (psr-4, psr-0, classmap,
+    | files; not autoload-dev, and never vendor/, database/ or tests/) and every
+    | directory inside the project it loads views from (`loadViewsFrom()`).
+    | That is where an app keeps `packages/` or `Modules/`. Set it to false to
+    | index exactly `paths`. `--paths` on the command line always means exactly.
+    |
+    */
+    'auto_paths' => true,
+
+    /*
+    |--------------------------------------------------------------------------
     | Vendor paths indexed for type resolution only
     |--------------------------------------------------------------------------
     |
@@ -145,8 +160,21 @@ return [
     |   one runs for every screen and the answers are merged. The default reads the route's own
     |   `can:` and Spatie `permission:` middleware; add your own next to it to report modules.
     |
+    | 'locale': the language the field reader resolves translation keys in (labels, placeholders,
+    |   help). Null (the default) is the application's own locale. `mapin:skeleton --locale=` asks
+    |   for another one without a rebuild.
+    |
+    | 'components': Blade components the field reader should know, as `'x-my-select' => 'select'`
+    |   (select, text, textarea, checkbox, radio, date, file, label, button, form or ignore).
+    |
+    | 'help_attributes': attributes whose value is the help text of a field. `data-help` is the
+    |   convention; `data-ayuda` is the same in Spanish.
+    |
     */
     'functional' => [
+        'locale' => null,
+        'components' => [],
+        'help_attributes' => ['data-help', 'data-ayuda'],
         'menu_providers' => [],
         'access_providers' => [
             DefaultAccessProvider::class,
