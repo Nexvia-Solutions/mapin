@@ -70,7 +70,7 @@ final class TitleResolver
         $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $text = trim((string) preg_replace('/\s+/u', ' ', $text));
         // Punctuation left behind by a removed value ("Order # -") is not a title.
-        $text = trim($text, " \t-:|#·");
+        $text = trim($text, " \t-:|#·\u{2013}\u{2014}");
 
         return preg_match('/\p{L}/u', $text) === 1 ? $text : null;
     }

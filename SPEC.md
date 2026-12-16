@@ -578,29 +578,31 @@ Both build times were within 4% of each other. `tests/Unit/ExtractorMemoryTest.p
 
 **What it does not cover.** The runs had no booted application: routes and container bindings were not extracted, and Blade went through a bare container holding a `BladeCompiler`. Both are small next to the ASTs. The 236 MB that remains is the fragments, the per-file edges held for the last pass and the symbol index, and it grows with the project; it was not worked on. The full build still takes minutes (about 400 seconds in the lab container), and parsing is a few seconds of that. Where the rest goes is open.
 
-### 1.30 The functional layer, stage 1: first measurement on a real application (2026-12-15, in Vendor ERP)
+### 1.30 The functional layer, stage 1: first measurement on a real application (2026-12-16, in Vendor ERP)
 
 **What was asked.** Of the GET routes of a large admin panel, how many become a `screen`, and for how many the layer knows a menu path, a module and a permission; whether the menu path and the module that come out are the real ones; and why the others did not become a screen.
 
-**How it was measured.** A full build of the application (6,047 files, 951 GET routes under its admin prefix, a menu of 216 entries read by a project `MenuProvider` and a module map read by a project `AccessProvider`), then a count over the graph and a manual review of 30 screens drawn at random (fixed seed) against the menu source and the access middleware.
+**How it was measured.** A full build of the application (6,047 files, 951 GET routes under its admin prefix, a menu of 220 entries read by a project `MenuProvider` and a module map read by a project `AccessProvider`), then a count over the graph and two manual reviews of 30 screens drawn at random, plus the screens that exist only because of the menu. All numbers below are over the admin GET routes unless they say otherwise.
 
 | Measure | Result |
 |---|---|
 | Admin GET routes | 951 |
-| Became a `screen` | 502 (53%), all of them from a rendered view; none was promoted from the menu alone |
-| With a title read from the view | 444 |
-| Inside the menu | 163 of the 502 (the rest are the create, edit and detail pages, which a menu does not list) |
-| With a module | 344 |
+| Became a `screen` | 506 (53%): 502 from a rendered view, 4 promoted from the menu alone |
+| With a title | 387 of 506 (119 without; over every screen, admin or not: 448 of 583) |
+| Inside the menu | 167 (the rest are create, edit and detail pages, which a menu does not list, and the report catalog, which this project builds outside the menu) |
+| With a module | 348 |
 | With a permission | 14 |
-| Menu entries that open no known route | 0, after fixing the two problems below (6 before) |
+| Menu entries that open no known route | 0 (6 before the fixes below) |
 
-**The 449 routes that are not a screen**, by reason: 388 whose handler is a project method that renders no view (JSON for a select or a table, exports, downloads, redirects: not pages), and 61 whose handler is not a method of the project (package controllers, or classes the graph does not hold). There are no closures among them. A sample of 25 of the first group, read one by one, were all lookups, exports or status calls; none was a page.
+**The 445 routes that are not a screen**, by reason. 61 have a handler that is not a method of the project (package controllers, or classes the graph does not hold). 384 have a project handler that renders no view; reading each method body, 248 answer JSON (selects, tables, status), 88 are exports, downloads or PDF, 25 redirect, 22 are empty resource stubs or helpers with no view, and 1 renders a view through a variable. None is a page, with one kind of exception: pages that reach their view through a helper with a variable view name, which the menu promotion recovered (the 4 promoted screens).
 
-**The manual review.** Of 30 random screens, the menu path was correct in every one that had a path (12 of 30) and the module was correct in every one that had a module (18 of 30). Three problems came out of the review and were fixed in the same stage, and a fourth came from the research notes: a title with a PHP variable inside a quoted literal was kept as text (`"Transfer #$transfer->number"`); the menu left 6 entries without a target, because a ternary on the current route evaluated to an empty string and hid the fixed route name beside it; a translation key used as a label was shown as a title; and a view whose title is a concatenation (`'Edit ' . $x->name`) has no title (135 screens), which is a limit, not a bug: the layer does not evaluate expressions. The 12 screens of the sample without a module are real: the access middleware of that project only enforces the routes its map names, so the layer reports exactly what the application enforces.
+**The manual reviews.** First pass, 30 screens: the menu path was right in the 12 that had one and the module in the 18 that had one. Second pass (after the fixes), 30 other screens drawn with another seed: 6 with a menu path, each leaf label present in the menu source and the parents the real ones; 17 with a module, each equal to the module the access middleware or its path map names; the 13 without a module are routes that middleware does not enforce. The 4 promoted screens: each one is a real page whose handler calls a helper (`mostrar($request, 'name')`) that renders the view by a variable, the menu path is the real one, and the title is the menu label.
 
-**What this says about the numbers.** 14 permissions out of 502 is low because that application authorizes through its module map and through checks inside the controllers, not through route middleware; the layer reads route middleware only. Controller-level checks (`authorize()`, policies, `Gate::define`, `@can`) are not read yet.
+Fixes that came out of the reviews: a title with a PHP variable inside a quoted literal was kept as text; 6 menu entries had no target because a ternary on the current route evaluated to an empty string and hid the fixed route name beside it; a destructuring `foreach` in the menu source was not followed (4 entries and 4 screens recovered); a dash left behind by a removed value stayed in a title; a translation key used as a label was shown as a title.
 
-**What stage 1 does not do.** No fields, options, effects or messages (stage 2). No translation lookup: a label that is a translation key is dropped, not resolved. No React screens, no Livewire page components. A menu that is built by running application code (a package that contributes entries at boot) is read as far as the source shows and the rest is noted in the provider's `notes`.
+**Limits that remain.** 119 screens have no title: the view builds it with a concatenation or a ternary (`'Edit ' . $x->name`) and the layer does not evaluate expressions. 14 permissions is low because the project authorizes through its module map and checks inside controllers, and the layer reads route middleware only; `authorize()`, policies, `Gate::define` and `@can` are not read yet. Only the pages of a catalog that the project builds outside the menu (its report list) have no menu path.
+
+**What stage 1 does not do.** No fields, options, effects or messages (stage 2). No translation lookup: a label that is a translation key is dropped, not resolved. No React screens, no Livewire page components. A menu built by running application code (a package that contributes entries at boot) is read as far as the source shows and the rest is noted in the provider's `notes`.
 
 ---
 
