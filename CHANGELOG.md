@@ -5,6 +5,17 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A view rendered from PHP lost the file that declares it. Resolving `view('x')` created the view
+  node as a bare reference and overwrote the existing one, file included, so 508 of 927 views of a
+  real app had no file and the functional layer could not read their titles. Referenced nodes
+  (views, tables, external classes) are now only created when missing and never overwrite one.
+- An incremental build deleted every link to a route from the files it did not touch. Route nodes
+  were dropped and recreated on each booted build, and the cascade took `links_route` (from
+  `route()`), `requests` (from JS) and route mentions from Markdown with them. Routes still
+  registered now keep their node and its id; only the ones that are gone are removed.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

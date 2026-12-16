@@ -202,3 +202,30 @@ it('unexportedBuildWarnings only returns rows markBuildWarningsExported has not 
     expect($remaining)->toHaveCount(1)
         ->and($remaining[0]['id'])->toBe($firstBatch[1]['id']);
 });
+
+it('clearRouteData only clears what the router owns', function () {
+    $store = sqliteStoreTestStore();
+    $store->upsertNodes([
+        new Node(NodeType::Route, 'GET /gone', 'route:GET /gone'),
+        new Node(NodeType::Route, 'GET /kept', 'route:GET /kept'),
+        new Node(NodeType::Middleware, 'auth', 'middleware:auth'),
+        new Node(NodeType::Middleware, 'old.route.only', 'middleware:old.route.only'),
+        new Node(NodeType::Middleware, 'can:edit', 'middleware:can:edit'),
+        new Node(NodeType::Method, 'Ctl::__construct', 'method:App\Ctl::__construct'),
+    ], null);
+    $ids = $store->nodeIds(['route:GET /gone', 'route:GET /kept', 'middleware:auth', 'middleware:old.route.only', 'middleware:can:edit', 'method:App\Ctl::__construct']);
+    $store->insertEdges([
+        new Edge(EdgeType::UsesMiddleware, 'route:GET /kept', 'middleware:auth'),
+        new Edge(EdgeType::UsesMiddleware, 'route:GET /gone', 'middleware:old.route.only'),
+        new Edge(EdgeType::UsesMiddleware, 'method:App\Ctl::__construct', 'middleware:can:edit', line: 12),
+    ], $ids, null);
+
+    $store->clearRouteData(['route:GET /kept', 'middleware:auth']);
+
+    $keys = $store->pdo()->query('SELECT key FROM nodes ORDER BY key')->fetchAll(PDO::FETCH_COLUMN);
+    expect($keys)->toBe(['method:App\Ctl::__construct', 'middleware:auth', 'middleware:can:edit', 'route:GET /kept'])
+        ->and($store->nodeIds(['route:GET /kept'])['route:GET /kept'])->toBe($ids['route:GET /kept']);
+
+    $edges = $store->pdo()->query("SELECT f.key || ' > ' || t.key FROM edges JOIN nodes f ON f.id = from_id JOIN nodes t ON t.id = to_id")->fetchAll(PDO::FETCH_COLUMN);
+    expect($edges)->toBe(['method:App\Ctl::__construct > middleware:can:edit']);
+});

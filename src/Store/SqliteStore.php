@@ -225,6 +225,29 @@ final class SqliteStore
     }
 
     /**
+     * For nodes a file only refers to (a view it renders, a table it writes, a class it imports
+     * from outside the project): creates the ones that do not exist yet and leaves the rest alone.
+     * upsertNodes() would overwrite the existing row with this reference's empty file, line and
+     * meta, and a rendered view would lose the file that declares it (508 of 927 views did on a
+     * real app, found 2026-12-15 with the functional layer).
+     *
+     * @param  Node[]  $nodes
+     * @return array<string,int> key => id
+     */
+    public function upsertReferencedNodes(array $nodes): array
+    {
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO nodes (type, name, key, file_id, line, meta) VALUES (?, ?, ?, NULL, ?, ?)
+             ON CONFLICT(key) DO NOTHING',
+        );
+        foreach ($nodes as $node) {
+            $stmt->execute([$node->type->value, $node->name, $node->key, $node->line, $node->meta === [] ? null : json_encode($node->meta)]);
+        }
+
+        return $this->nodeIds(array_map(static fn (Node $n) => $n->key, $nodes));
+    }
+
+    /**
      * @param  string[]  $keys
      * @return array<string,int>
      */
@@ -626,11 +649,40 @@ final class SqliteStore
      * router as a whole, SPEC.md 4), so incremental hash-diffing does not apply to them: every
      * booted build re-extracts the complete route table and this clears the previous one first,
      * rather than diffing which routes changed.
+     *
+     * Only the routes and middleware that are gone lose their node. The ones still registered keep
+     * it, and its id: other files point at them (links_route from route(), requests from JS,
+     * mentions from Markdown), and an incremental build does not resolve those files again. Deleting
+     * every route node here, as this did until 2026-12-16, let the cascade take every one of those
+     * edges on each incremental build.
+     *
+     * Only edges that leave a route are the router's to clear. A middleware can also be used from
+     * code (a controller constructor, an authorization check), and that edge belongs to the file
+     * it came from; so does a middleware node something still points at.
+     *
+     * @param  string[]  $currentKeys  route and middleware keys the router reports now
      */
-    public function clearRouteData(): void
+    public function clearRouteData(array $currentKeys = []): void
     {
-        $this->pdo->exec("DELETE FROM edges WHERE type IN ('routes_to', 'uses_middleware')");
-        $this->pdo->exec("DELETE FROM nodes WHERE type IN ('route', 'middleware')");
+        $this->pdo->exec(
+            "DELETE FROM edges WHERE type IN ('routes_to', 'uses_middleware')
+             AND from_id IN (SELECT id FROM nodes WHERE type = 'route')",
+        );
+        $current = array_flip($currentKeys);
+        $stale = [];
+        $rows = $this->pdo->query(
+            "SELECT id, key FROM nodes WHERE type = 'route'
+             OR (type = 'middleware' AND NOT EXISTS (SELECT 1 FROM edges WHERE edges.to_id = nodes.id))",
+        );
+        foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_KEY_PAIR) : [] as $id => $key) {
+            if (! isset($current[$key])) {
+                $stale[] = (int) $id;
+            }
+        }
+        foreach (array_chunk($stale, 500) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+            $this->pdo->prepare("DELETE FROM nodes WHERE id IN ($placeholders)")->execute($chunk);
+        }
     }
 
     /**
