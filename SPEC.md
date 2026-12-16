@@ -665,8 +665,8 @@ Every node has a unique `key` built from its type and a stable identifier. Keys 
 |---|---|---|
 | `file` | `file:app/Services/Billing.php` | path relative to project root; `lang` in meta: php, blade, md, js |
 | `class` | `class:App\Services\Billing` | kind in meta: class, interface, trait, enum, anonymous; `category` derived (see 3.4) |
-| `method` | `method:App\Services\Billing::charge` | visibility, static, return type, line in meta |
-| `function` | `function:money` | global functions |
+| `method` | `method:App\Services\Billing::charge` | `name` (as declared), `return`, `static`, `params` in meta; the node's `line` is where it is declared (its first attribute's line when it has one, as for a class) |
+| `function` | `function:money` | global and namespaced functions, key in lowercase; `return` in meta; the node's `line` is where it is declared |
 | `route` | `route:GET /admin/orders/{id}` | name, action, middleware, domain in meta; searchable by name |
 | `view` | `view:admin.orders.show` | Blade views; file linked via `declares` |
 | `component` | `component:alert` | Blade class or anonymous component |

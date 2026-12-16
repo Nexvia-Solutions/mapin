@@ -18,6 +18,15 @@ final class ClassMeta
     /** @var array<string, array{name: string, return: ?string, static: bool, params: array<string, ?string>}> */
     public array $methods = [];
 
+    /**
+     * Lowercase method name => line where it is declared (where its first attribute is, when it has
+     * one, the same rule as the class's own line). Kept out of `methods` and of toMeta(): it only
+     * becomes the method node's line, and a stored class does not need it.
+     *
+     * @var array<string, int>
+     */
+    public array $methodLines = [];
+
     /** @var array<string, string> lowercase facade method name => return type */
     public array $facadeMethods = [];
 
@@ -106,8 +115,11 @@ final class ClassMeta
      *
      * @param  array{name?: string, return: ?string, static: bool, params?: array<string,?string>}  $meta
      */
-    public function addMethod(string $name, array $meta): void
+    public function addMethod(string $name, array $meta, ?int $line = null): void
     {
+        if ($line !== null) {
+            $this->methodLines[strtolower($name)] = $line;
+        }
         $this->methods[strtolower($name)] = [
             'name' => $meta['name'] ?? $name,
             'return' => $meta['return'],

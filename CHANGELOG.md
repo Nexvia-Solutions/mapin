@@ -94,6 +94,10 @@ All notable changes to this project are documented here. Format loosely follows
   were dropped and recreated on each booted build, and the cascade took `links_route` (from
   `route()`), `requests` (from JS) and route mentions from Markdown with them. Routes still
   registered now keep their node and its id; only the ones that are gone are removed.
+- Method and function nodes had no line: only classes kept the line they are declared on, so a
+  lookup of a method answered the file and nothing else. They now carry it, with the same rule as a
+  class (the line of the first attribute when there is one), and an incremental build moves it when
+  the method moves.
 
 ## [0.3.0] - 2026-12-16
 
