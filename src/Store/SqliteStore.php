@@ -656,14 +656,24 @@ final class SqliteStore
      * every route node here, as this did until 2026-12-16, let the cascade take every one of those
      * edges on each incremental build.
      *
+     * Only edges that leave a route are the router's to clear. A middleware can also be used from
+     * code (a controller constructor, an authorization check), and that edge belongs to the file
+     * it came from; so does a middleware node something still points at.
+     *
      * @param  string[]  $currentKeys  route and middleware keys the router reports now
      */
     public function clearRouteData(array $currentKeys = []): void
     {
-        $this->pdo->exec("DELETE FROM edges WHERE type IN ('routes_to', 'uses_middleware')");
+        $this->pdo->exec(
+            "DELETE FROM edges WHERE type IN ('routes_to', 'uses_middleware')
+             AND from_id IN (SELECT id FROM nodes WHERE type = 'route')",
+        );
         $current = array_flip($currentKeys);
         $stale = [];
-        $rows = $this->pdo->query("SELECT id, key FROM nodes WHERE type IN ('route', 'middleware')");
+        $rows = $this->pdo->query(
+            "SELECT id, key FROM nodes WHERE type = 'route'
+             OR (type = 'middleware' AND NOT EXISTS (SELECT 1 FROM edges WHERE edges.to_id = nodes.id))",
+        );
         foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_KEY_PAIR) : [] as $id => $key) {
             if (! isset($current[$key])) {
                 $stale[] = (int) $id;
