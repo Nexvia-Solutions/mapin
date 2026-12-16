@@ -680,6 +680,7 @@ Every node has a unique `key` built from its type and a stable identifier. Keys 
 | `menu_item` | `menu:<slug path>`, e.g. `menu:sales/orders` | `label`, `path` (labels from the root), `order` (position among siblings), `icon` |
 | `module` | `module:<slug>` | `label` when the provider knows one |
 | `permission` | `permission:<name>` | `source`: `can`, `spatie` or `custom` |
+| `role` | `role:<name>` | section 4.6. A role a route or a check asks for, as the code names it (`admin`, `role:admin` middleware, `hasRole('admin')`). Not an ability: kept apart from `permission` so a role is never reported as a missing permission |
 | `field` | `field:<screen id>#<name>`, e.g. `field:orders.create#customer_id`; the screen id is the screen's key without `screen:`, the name falls back to the id and then to `unnamed-<n>`, and a repeat gets `~2`, `~3` | section 4.4. `type`, `name`, `label` (+ `label_i18n`), `label_source`, `label_candidate`, `required` (+ `required_source`), `placeholder`, `help` (+ `help_source`), `options`, `options_dynamic`, `multiple`, `section`, `form`, `order`, `view` and `line` (where it was written), `in_loop`, `via` (the tag or component), `js` |
 | `action` | `action:<screen id>#<id or slugged label>`, or `form-<n>` for the implicit action of a form, or `<kind>-<n>` | section 4.4. `kind` (`submit`, `link`, `button`), `label`, `target_name` or `target_path`, `method`, `form`, `implicit`, `js`, `section`, `order`, `view`, `line` |
 
@@ -698,6 +699,10 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `injects` | class -> class (constructor); method -> class (method injection) | `param` |
 | `binds` | class (abstract) -> class (concrete) | from container; `singleton` |
 | `resolves` | method -> class | `app(X::class)`, `resolve()`, `App::make()` |
+| `checks_permission` | method or view -> permission or module | an access check written in code (section 4.6). Meta: `mechanism` (`authorize`, `gate`, `can`, `spatie_permission`, `controller_middleware`, `custom:<call>`), `action`, `model`, `only`, `except`, `ui` (a Blade `@can`), `expr` (dynamic ability), `guard` (`strict`, `branch`, `value`) |
+| `checks_role` | method or view -> role | same, for role checks (`hasRole`, `@role`) |
+| `requires_role` | route or screen -> role | what the route's middleware or handler asks for; one edge per target, with the ways in meta (`mechanisms`, `via`) |
+| `defines_permission` | method -> permission | `Gate::define('name', ...)` |
 | `routes_to` | route -> method or class (invokable) | |
 | `uses_middleware` | route -> middleware | |
 | `renders` | method -> view | `view()`, `View::make()`, `response()->view()` |
@@ -908,6 +913,50 @@ fingerprint   skeleton, sections {screen, access, fields, actions, connections}
 
 ---
 
+### 4.6 Access controls (authorization)
+
+What protects each route, read from the code without running it. The functional layer (4.3) already
+gave a screen its module and permission from the middleware; this section adds every other way an
+application decides who may do what, and does it for every route, not only for GET screens.
+
+**What is read.** In controllers and in the Blade views a route renders:
+`$this->authorize()` and `authorizeForUser`, the `Gate` facade (`allows`, `denies`, `check`,
+`authorize`, `inspect`, `any`, `none`, and `Gate::define`), `->can()`, `->cannot()`, `->canany()`,
+Spatie `hasPermissionTo`, `hasAnyPermission`, `hasAllPermissions`, `hasRole`, `hasAnyRole`,
+`hasAllRoles`, `@can`, `@cannot`, `@canany`, `@role`, middleware `can:`, `role:`, `permission:` and
+`role_or_permission:`, and `$this->middleware()` in a controller constructor with `only` and
+`except`. A host declares its own helpers in `mapin.authorization.calls` (name, optional class, and
+which argument is the module, the action, the permission or the role).
+
+**Model.** An access check is an edge `checks_permission` or `checks_role` from the method (or the
+view) where it appears. For each route, the analysis follows the handler and `handler_depth` hops of
+`calls` edges (default 1, only confidence 0.8 or more), plus the controller's own middleware and
+that of its ancestors, plus the middleware of the route. The result per route is stored in meta
+(`access_report`) and written as edges `requires_permission`, `belongs_to_module` and
+`requires_role` from the route (and mirrored on its screen), one per target.
+
+**Guard.** A check in the handler is `strict` when it stops the request (a statement, `abort_if`,
+`authorize`), `branch` when it decides an `if` or a ternary, `value` when its result is only
+returned or stored. A `value` check is reported as weak and does not count as protection.
+
+**Middleware.** Classified by config: `authentication_middleware` (only identifies the user),
+`access_middleware` (decides access) and the providers' own `handledMiddleware`. Anything else is
+reported as unclassified, never assumed to protect.
+
+**Decisions.** Roles are a separate node type, so that a role check never looks like a permission
+that does not exist. A dynamic ability (a variable, a concatenation) points at the single node
+`permission:(dynamic)` with the expression in the edge meta, and does not count as "has a
+permission" in the stats. Checks in Blade are recorded with `ui: true` and are not route protection:
+hiding a button does not protect the route behind it.
+
+**Queries.** `mapin:access` (and the MCP tool `access`): one route, or the list of routes without
+protection, writes only, by prefix, as table, JSON or CSV.
+
+**Limits.** A check whose ability is computed, a role compared by constant, a helper that wraps a
+boolean, a check deeper than `handler_depth`, and anything done in JavaScript are not read; they show
+up as dynamic, weak or absent, and the first two are the diagnosis's list of what the host should
+change to be readable.
+
 ## 5. Storage
 
 SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild. `builds`, `query_misses` and `build_warnings` are the history that rebuild carries across instead of dropping (section 1.28).
@@ -980,6 +1029,7 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 | `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions |
 | `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
 | `skeleton` | `screen`, `locale?` | everything the graph knows about one screen in one deterministic document: title, menu paths, module, permissions, forms, fields (label, help, options, section), actions and the route each goes to, neighbouring screens, the limits of what was read, and a fingerprint (section 4.5). Same lookup and ambiguity rules as `screen` |
+| `access` | `route?`, `only?` (`unprotected`/`protected`), `writes?`, `prefix?`, `limit` | what protects each route: controls (kind, name, mechanism, guard, file:line, how it was reached), weak checks, unclassified middleware, and the summary of the last build |
 | `view` | `name` | who renders it, what it includes, components, routes it links to |
 | `model` | `name` | table, relations, migrations, observers, usages |
 | `unresolved` | `file?`, `member?`, `limit` | unresolved references, for improving code or the resolver |

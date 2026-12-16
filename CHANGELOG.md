@@ -7,6 +7,21 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Added
 
+- Access controls (SPEC.md sections 3, 4.6 and 6.1): every way a Laravel application decides who may
+  do what, read for every route and not only for GET screens. New node type `role` and new edges
+  `checks_permission`, `checks_role`, `requires_role` and `defines_permission`. Reads `authorize()`,
+  `Gate::*`, `Gate::define`, `->can()` and `->cannot()`, Spatie permission and role methods, `@can`,
+  `@cannot`, `@canany` and `@role` in Blade, `can:`, `role:` and `permission:` middleware, and
+  `$this->middleware()` in controller constructors. A host declares its own helpers in
+  `mapin.authorization.calls`.
+- Per route analysis: the handler plus `handler_depth` hops, the controller's middleware (with `only`
+  and `except`) and the route's middleware, each control with its mechanism, how strict it is
+  (`strict`, `branch`, `value`) and where it is. A check that only returns a value is reported as
+  weak and not counted as protection. Middleware is classified by `authentication_middleware` and
+  `access_middleware`; the rest is reported as unclassified.
+- `mapin:access` and the MCP tool `access`: one route, or the routes without protection, writes only,
+  by prefix, as table, JSON or CSV. `mapin:stats` reports roles and the access summary.
+
 - The functional layer, stage 2 (SPEC.md sections 3, 4.4, 4.5 and 1.31): the fields and actions of
   every screen. New node types `field` and `action` and new edges `has_field`, `has_action` and
   `submits_to`. Read from the Blade source of the screen's view and of every view it includes
@@ -30,6 +45,8 @@ All notable changes to this project are documented here. Format loosely follows
 - `mapin:stats` reports screens with fields, fields with a label and actions going to a known route.
 
 ### Changed
+
+- `clearFunctionalData()` no longer deletes `module`, `permission` and `role` nodes, which also come from code; it deletes screens, menu items, fields and actions and the route-level access edges, and unused access nodes are dropped after the layer writes.
 
 - `functional.locale`, `functional.components` and `functional.help_attributes` in `config/mapin.php`.
   No schema change: a graph from 0.3.0 gets the new nodes on the next build, incremental included.
