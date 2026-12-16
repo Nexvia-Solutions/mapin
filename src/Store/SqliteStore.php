@@ -393,6 +393,8 @@ final class SqliteStore
                 $classKey = str_replace('method:', 'class:', $classKey);
                 if (isset($metaByKey[$classKey])) {
                     $meta = json_decode($row['meta'] ?? '{}', true) ?? [];
+                    // What a method tells the user is not part of what resolving a call needs.
+                    unset($meta['messages'], $meta['redirects']);
                     $metaByKey[$classKey]->addMethod($row['name'], $meta);
                 }
             }

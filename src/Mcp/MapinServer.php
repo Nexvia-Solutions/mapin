@@ -12,6 +12,7 @@ use Mapin\Mcp\Adapters\CalleesToolAdapter;
 use Mapin\Mcp\Adapters\CallersToolAdapter;
 use Mapin\Mcp\Adapters\CommunitiesToolAdapter;
 use Mapin\Mcp\Adapters\DocsToolAdapter;
+use Mapin\Mcp\Adapters\EffectsToolAdapter;
 use Mapin\Mcp\Adapters\FindToolAdapter;
 use Mapin\Mcp\Adapters\HubsToolAdapter;
 use Mapin\Mcp\Adapters\ImpactToolAdapter;
@@ -56,6 +57,7 @@ final class MapinServer extends Server
         RouteToolAdapter::class,
         ScreenToolAdapter::class,
         AccessToolAdapter::class,
+        EffectsToolAdapter::class,
         SkeletonToolAdapter::class,
         ViewToolAdapter::class,
         ModelToolAdapter::class,

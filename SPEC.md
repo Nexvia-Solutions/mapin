@@ -679,6 +679,58 @@ What the reading turned up, and where the fix belongs:
   any other; a project that does not want them in `impact` can list them in `exclude`. URLs that
   arrive by props or `data-*` attributes (7 places) are state flow and stay out.
 
+### 1.33 What happens when you save: first measurement (2026-12-16, in Vendor ERP and Bagisto)
+
+Section 4.8 on the same Laravel ERP as 1.31 (6,277 files) and on Bagisto (5,437 files), comparing a
+`--full` build of this version against one of the version before.
+
+| Measure | ERP | Bagisto |
+|---|---|---|
+| Edges lost, nodes added or lost | 0 | 0 |
+| New `links_route` edges (a redirect to a named route) | 645 | 179 |
+| `calls` edges that kept more than one member of their line | 14,085 | 4,652 |
+| `DB::table()` edges that now say the write they end in | 328 of 958 | 143 of 264 that are not a schema operation |
+| Methods with messages or redirects in their meta | 1,266 | 170 |
+| New unresolved | 3 (below) | 0 |
+| Full build | 77.4 s to 78.9 s, 518 MB peak | 40.9 s to 44.5 s |
+| Graph file | 66.6 MB to 72.3 MB | |
+
+`mapin:effects` over every route that changes data, at the default depth of 3:
+
+| Measure | ERP | Bagisto |
+|---|---|---|
+| Routes that change data, with a handler | 1,149 | 259 |
+| With a write, event, job, mail or HTTP call | 1,027 (89%) | 50 (19%) |
+| With anything, messages and redirects included | 1,127 (98%) | 139 (54%) |
+| Effects per route after grouping, p50 / p90 | 5 / 14 | 1 / 4 |
+| The same without messages and redirects, p90 | 8 | 1 |
+| Time per route, p90 / slowest; every route | 1.8 ms / 21 ms; 1.1 s | 0.7 ms / 2.4 ms; 0.1 s |
+
+Depth: at 2 the ERP shows writes on 1,016 routes, at 3 on 1,027, at 4 on 1,031, while the p90 of
+effects without messages goes 6, 8, 12. Three is the default.
+
+What it showed, and where the fix belongs:
+
+- **Mapin fixed, because it read the code wrong.** A chain on one line (`X::where()->update()`) was
+  stored as its last call written to the store, a `where`: the write was lost, on 14,085 edges of the
+  ERP. `members` keeps the whole line. `DB::table()` was always a `query`. `redirect()->route()`
+  was a call to the redirector and not a link to the route, so a save did not say where it leaves
+  the user (645 places in the ERP).
+- **The biggest flow.** The ERP's sale reaches 397 methods at depth 3 and writes 56 things after
+  grouping, most of them under one or more conditions that depend on what is sold and how it is
+  paid. Eight always run and go first. All 56 are real: the noise
+  is not removed by hiding effects but by the order (always first, then fewer conditions, then
+  closer to the handler) and, in a skeleton, by listing 8 of each kind with the total.
+- **Not fixed in Mapin on purpose.** 858 of the ERP's 3,105 messages are a variable
+  (`->with('error', $msg)`): they are listed by their source. Three redirects point at a route name
+  the application does not have, in a controller no route reaches: they stay unresolved, and the
+  dead controller is the application's to remove.
+- **Known limits, Bagisto.** Most of its saves go through repositories whose `create()` and
+  `update()` are inherited from a vendor base class, dispatch events named by strings, and build the
+  product type from config. None of that is in the graph, so 19% of its routes show a write.
+  Reading a repository's writes as writes on its `model()` would be a rule for one library
+  (`prettus/l5-repository`), and is left as a proposal.
+
 ## 2. Architecture
 
 Pipeline, run by `mapin:build`:
@@ -955,8 +1007,11 @@ forms         index, id, method, route / route_name / path, fields (count)
 fields        key, name, type, label, label_source, label_candidate, required, placeholder, help, options, section, form ...
 actions       key, kind, label, route, route_name, path, method, form, section, implicit, by_script
 connections   links_to, reached_from (screens, up to 50 each, and the totals)
+on_save       per route that changes data and that an action goes to: route, actions, and what it
+              does (writes, tables, events, jobs, observers, mails, notifications, http, redirects,
+              messages), each with its conditions, without file, line or method (section 4.8)
 limits        what could not be read: a view not found, an include with a computed name, a locale note
-fingerprint   skeleton, sections {screen, access, fields, actions, connections}
+fingerprint   skeleton, sections {screen, access, fields, actions, connections, on_save}
 ```
 
 **Deterministic.** The same graph gives the same bytes. Fields and actions are in page order, everything else is sorted by key, and the document holds no id, time, file path or line number. Where in the code a field was found (which partial, which line) is in the field's node, for whoever asks with `node`, and is not in the skeleton: moving a field into another partial must not make its sheet stale.
@@ -1106,6 +1161,86 @@ parameter, a value from the server) is state flow and is not followed. A module 
 client is read when the importing file is; changing only the client's module needs `--full` for
 the files that import it. `.vue` files and scripts inside Blade views are not read.
 
+---
+
+### 4.8 What happens when a route runs (effects)
+
+`mapin:effects <route>` (and the `effects` tool) answers what a route does when it runs: what it
+writes, what it wakes, what it sends outside, where it leaves the user and what it tells them. It is
+what the "what happens when you save" part of a screen's sheet is written from, and the skeleton's
+`on_save` (4.5) is the same answer for each route that changes data and that one of the screen's
+actions goes to. It reads the graph, never the code, and calls no model.
+
+**The walk.** From the route's handler, `depth` hops of `calls` edges into project methods (default
+3, `mapin.effects.depth`), only at confidence 0.8 or more, the access analysis's bar (4.6). A sync
+listener of an event it dispatches and the observer methods a write wakes are followed too, one hop
+further, like a call. A queued listener and a queued job are listed and not followed: they run
+later, somewhere else. Vendor methods are not walked.
+
+**What it lists.**
+
+| Kind | What it is |
+|---|---|
+| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`RouteEffects::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), which fires no model event and wakes no observer. `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true` |
+| `tables` | `DB::table('x')` ending in a write (`op`: `insert`, `update`, `delete`, `upsert`, `increment` ...). One that only reads is no effect |
+| `events` | A dispatched event with its listeners (`queued: true` for a `ShouldQueue` one) |
+| `jobs` | A dispatched class with no listener that implements `ShouldQueue` (`queued: true`) or uses the bus `Dispatchable` |
+| `observers` | The observer of a model written one by one, with the methods the write wakes (`created`, `updated`, `saved`, `deleted` ...) |
+| `mails`, `notifications` | A class built with `new` whose parent chain reaches `Illuminate\Mail\Mailable` or `Illuminate\Notifications\Notification` |
+| `http` | A call to the `Http` facade, its factory or pending request, or Guzzle: one per line, with the verb when the line names one |
+| `redirects` | `redirect()->route()`, `Redirect::route()`, `to_route()`, `redirect(route())` and `->to(route())` (a route, and the screen it serves in the skeleton), `back()`, `redirect()->back()` and `redirect('/path')` |
+| `messages` | What the user reads after it: `->with()` on a redirect with a `success`, `error`, `errors`, `warning`, `info`, `status`, `message`, `danger` or `alert` key, `->withErrors()`, `session()->flash()`, `Session::flash()`, `ValidationException::withMessages()`, the `message`/`error` of a `response()->json()` (an error when the status is 400 or more, when `success` or `ok` is false, or when the key is `error`; the status is kept), and `abort()` with a message |
+
+A message keeps its literal text; a translation key (`__()`, `trans()`, `trans_choice()`, `@lang`)
+is rendered with the application's translator in the language asked for (`--locale`, the
+application's own by default); a computed part is `…`. A message with nothing literal keeps the code
+that builds it as `source`.
+
+**Conditions.** Every effect has `when`: the conditions it runs under, outermost first, those of
+each call on the way to it and those where it is written. `ControlFlow` reads them from the nodes
+above the code in its method: `if` (the body of an `if` or `elseif`, the true side of a ternary,
+the right side of `&&`, the right side of `??` as "left === null", a closure given to `->when()`),
+`else` (an `else`, the false side of a ternary, the right side of `||`, a closure given to
+`->unless()`), `case` (a `match` arm or a `switch` case), `catch` (the exception types) and `loop`
+(a loop body, or a closure given to a method that calls it once per item: `each`, `map`, `filter`,
+`chunk`, `array_map` ...). A `try`, a `finally` and a closure given to anything else
+(`DB::transaction()`, a lock) are transparent. At most 3 conditions per edge and 4 per effect
+(`when_more` counts the rest), each printed on one line and cut at 80 characters. No `when` means it
+runs whenever the route does, as far as a static reading tells: an early `return`, an exception
+thrown before it or a loop over nothing is not seen.
+
+**Grouping and order.** One entry per model and write, table and write, event, job, observer, class,
+client and verb, redirect target, and message. The one kept is the one reached under the fewest
+conditions; `places` counts how many places reach it, and `in`, `line` and `depth` say where the
+kept one is written and how many calls away from the handler. Each list goes from what always runs
+to what runs under more conditions, and then from the closest to the handler: on a big flow the
+first lines are what happens on every save, and the rest is what happens in some cases. The skeleton
+lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and leaves out `in`,
+`line`, `depth` and `places`, so moving code around does not make a sheet stale. The skeleton's
+`schema_version` is 2.
+
+**What the build stores for it.** A `--full` build once to have it everywhere:
+
+- `when` on `calls`, `instantiates`, `resolves`, `dispatches`, `touches_table` and `links_route`
+  edges that run under a condition.
+- `members`, on a `calls` edge, every member called on one line from one place to one class, in
+  order. The store keeps one edge per type, ends, file and line, so before only the last member
+  written survived and `X::where()->update()` read as a `where`. `on` says the receiver was a query
+  (`builder`), a collection, or a relation (`relation:hasMany` ...).
+- The `op` of a `DB::table()` write, which was always `query`.
+- `redirect()->route('x')`, `Redirect::route('x')` and `->to(route('x'))` on a redirector are
+  `links_route` edges with `redirect: true`, like `to_route()`; `dispatch()` and `dispatch_sync()`
+  are read as dispatches, like `event()`.
+- On a project method's node, `messages` and `redirects` (back, a path), each with its line and
+  conditions. They are not loaded into the symbol index the resolver uses.
+
+**Limits.** A write on a variable whose type the graph does not know is not seen (it is in
+`unresolved`). A write a vendor base class does for the project (a repository's `create()` that
+calls `$this->model->create()` in a package), an event named by a string, a listener the graph does
+not know, a class built from a config value, a model event fired by hand, and a call below 0.8 are
+not effects here. A message held in a variable is listed by its source. Both sides of a condition
+are listed, each with its condition; nothing says that two of them exclude each other.
+
 ## 5. Storage
 
 SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild. `builds`, `query_misses` and `build_warnings` are the history that rebuild carries across instead of dropping (section 1.28).
@@ -1178,6 +1313,7 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 | `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions |
 | `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
 | `skeleton` | `screen`, `locale?` | everything the graph knows about one screen in one deterministic document: title, menu paths, module, permissions, forms, fields (label, help, options, section), actions and the route each goes to, neighbouring screens, the limits of what was read, and a fingerprint (section 4.5). Same lookup and ambiguity rules as `screen` |
+| `effects` | `route`, `depth?`, `locale?` | what happens when the route runs: the models and tables it writes, the events, jobs, listeners and observers it wakes, the mails, notifications and outbound HTTP calls, where it redirects and what it tells the user, each with the conditions it runs under and where it is written (section 4.8) |
 | `access` | `route?`, `only?` (`unprotected`/`protected`), `writes?`, `prefix?`, `limit` | what protects each route: controls (kind, name, mechanism, guard, file:line, how it was reached), weak checks, unclassified middleware, and the summary of the last build |
 | `view` | `name` | who renders it, what it includes, components, routes it links to |
 | `model` | `name` | table, relations, migrations, observers, usages |

@@ -59,6 +59,7 @@ php artisan mapin:find 'BookController::store'
 php artisan mapin:route books.store
 php artisan mapin:screen 'Ventas > Pedidos'      # lo que ve el usuario: camino del menú, módulo, permisos, vista, controller
 php artisan mapin:skeleton 'Ventas > Pedidos'    # lo mismo, más cada campo y botón, a dónde llevan, y una huella
+php artisan mapin:effects orders.store            # qué hace guardar: escrituras, eventos, mails, redirects, mensajes, y cuándo
 php artisan mapin:impact 'method:App\Services\Billing::charge'
 
 # Cualquier tool de la lista completa, siempre en JSON
@@ -161,6 +162,12 @@ forma habitual (ver arriba y [docs/MCP.md](docs/MCP.md)).
   pantallas vecinas, en un único documento determinístico con una huella, para redactar o chequear
   la ficha de una pantalla. No llama a ningún modelo. Una etiqueta que solo está *cerca* de un campo
   se informa como tal y nunca se usa como su etiqueta.
+- **Qué pasa al guardar**: `mapin:effects` dice qué hace una ruta cuando corre: los modelos y
+  tablas que escribe, los eventos, jobs, listeners y observers que despierta, los mails,
+  notificaciones y llamadas HTTP salientes, a dónde redirige y los mensajes que lee el usuario
+  después, cada uno con las condiciones bajo las que corre (`if`, `else`, `catch`, un loop) y
+  primero lo que pasa siempre. El esqueleto de una pantalla trae la misma respuesta para cada botón
+  que guarda (`on_save`).
 - **Markdown**: un nodo `doc`/`section` por archivo y encabezado, links entre docs, y menciones a
   una clase, ruta, tabla, vista o archivo conocidos - los nombres cortos ambiguos quedan en
   `unresolved`, nunca una adivinanza.

@@ -38,9 +38,65 @@ final class Resolver
         $traverser->traverse($stmts);
 
         return [
-            'edges' => $visitor->edges,
+            'edges' => self::merged($visitor->edges),
             'unresolved' => $visitor->unresolved,
             'extraNodes' => array_values($visitor->extraNodes),
         ];
+    }
+
+    /**
+     * Two references on one line to the same target are one edge in the store (its unique key is
+     * type, from, to, file and line), and the store keeps the last one's meta. That lost the write
+     * of `Order::where(...)->update(...)`: the `update` and the `where` reach the same class on the
+     * same line, and only `where` was kept. The edges are merged here instead: the last one's meta,
+     * as before, plus `members`, every member named on that line in the order they were met, plus
+     * the first `on` any of them had (a call on a query builder or a relation).
+     *
+     * @param  Edge[]  $edges
+     * @return Edge[]
+     */
+    private static function merged(array $edges): array
+    {
+        $at = [];
+        $out = [];
+        foreach ($edges as $edge) {
+            if ($edge->line === null) {
+                $out[] = $edge;
+
+                continue;
+            }
+            $key = $edge->type->value."\0".$edge->fromKey."\0".$edge->toKey."\0".$edge->line;
+            if (! isset($at[$key])) {
+                $at[$key] = count($out);
+                $out[] = $edge;
+
+                continue;
+            }
+            $previous = $out[$at[$key]];
+            $members = $previous->meta['members'] ?? (isset($previous->meta['member']) ? [$previous->meta['member']] : []);
+            if (isset($edge->meta['member']) && ! in_array($edge->meta['member'], $members, true)) {
+                $members[] = $edge->meta['member'];
+            }
+            $meta = $edge->meta;
+            if (count($members) > 1) {
+                $meta['members'] = $members;
+            }
+            if (! isset($meta['on']) && isset($previous->meta['on'])) {
+                $meta['on'] = $previous->meta['on'];
+            }
+            $out[$at[$key]] = new Edge(
+                $edge->type,
+                $edge->fromKey,
+                $edge->toKey,
+                $edge->file,
+                $edge->line,
+                $edge->resolution,
+                $edge->confidence,
+                $meta,
+                array_values(array_unique([...$previous->dependsOn, ...$edge->dependsOn])),
+            );
+        }
+
+        return $out;
     }
 }

@@ -24,12 +24,26 @@ use Mapin\Store\SqliteStore;
  */
 final class ScreenSkeleton
 {
-    public const SCHEMA_VERSION = 1;
+    public const SCHEMA_VERSION = 2;
 
     /** A list of neighbours longer than this is cut; the total is always reported. */
     private const MAX_NEIGHBOURS = 50;
 
-    public function __construct(private readonly SqliteStore $store, private readonly ?Translations $translations = null) {}
+    /** Effect kinds `on_save` lists, in this order. */
+    private const EFFECT_KINDS = ['writes', 'tables', 'events', 'jobs', 'observers', 'mails', 'notifications', 'http', 'redirects', 'messages'];
+
+    /**
+     * @param  int  $effectsDepth  how far `on_save` walks from a route's handler (mapin.effects.depth)
+     * @param  int  $effectsListed  how many effects of each kind `on_save` lists (mapin.effects.listed)
+     * @param  ?Translations  $messages  the language of the messages `on_save` shows, when no other was asked for
+     */
+    public function __construct(
+        private readonly SqliteStore $store,
+        private readonly ?Translations $translations = null,
+        private readonly int $effectsDepth = 3,
+        private readonly int $effectsListed = 8,
+        private readonly ?Translations $messages = null,
+    ) {}
 
     /**
      * @param  array<string,mixed>  $sheet  the answer of ScreenLookup for the screen
@@ -98,6 +112,7 @@ final class ScreenSkeleton
             'permissions' => array_map(static fn (array $p): array => array_filter(['name' => $p['name'], 'source' => $p['source'] ?? null], static fn ($v): bool => $v !== null), (array) ($sheet['permissions'] ?? [])),
         ];
         $connections = $this->connections($screenKey, $screenId, $meta);
+        $onSave = $this->onSave($actions);
 
         $skeleton = [
             'schema_version' => self::SCHEMA_VERSION,
@@ -108,6 +123,7 @@ final class ScreenSkeleton
             'fields' => $fields,
             'actions' => $actions,
             'connections' => $connections,
+            'on_save' => $onSave,
             'limits' => $limits,
         ];
 
@@ -117,6 +133,7 @@ final class ScreenSkeleton
             'fields' => ['forms' => $forms, 'fields' => $fields, 'limits' => $limits],
             'actions' => $actions,
             'connections' => $connections,
+            'on_save' => $onSave,
         ];
         $skeleton['fingerprint'] = [
             'algorithm' => 'sha256, first 16 hex digits, of the skeleton without this block and with keys sorted',
@@ -194,6 +211,82 @@ final class ScreenSkeleton
             'implicit' => ($m['implicit'] ?? false) ? true : null,
             'by_script' => ($m['js'] ?? false) ? true : null,
         ]);
+    }
+
+    /**
+     * What happens when the screen's buttons and forms send their request (SPEC.md section 4.8):
+     * one entry per route that changes data, in the order its first action is on the page, with
+     * the actions that send it and what it does. Where in the code each effect is written is left
+     * out, like everything else in the skeleton; `mapin:effects` has it.
+     *
+     * @param  array<int, array<string,mixed>>  $actions
+     * @return array<int, array<string,mixed>>
+     */
+    private function onSave(array $actions): array
+    {
+        $byRoute = [];
+        foreach ($actions as $action) {
+            $route = $action['route'] ?? null;
+            if (! is_string($route) || preg_match('/^route:([A-Z|]+) /', $route, $m) !== 1 || array_diff(explode('|', $m[1]), ['GET', 'HEAD']) === []) {
+                continue;
+            }
+            $byRoute[$route][] = $action['key'];
+        }
+        if ($byRoute === []) {
+            return [];
+        }
+
+        $effects = new RouteEffects($this->store, $this->effectsDepth, $this->translations ?? $this->messages);
+        $screens = $this->screensByRoute();
+        $entries = [];
+        foreach ($byRoute as $route => $actionKeys) {
+            $found = $effects->forRoute($route);
+            $entry = ['route' => $route, 'actions' => array_values(array_unique($actionKeys))];
+            foreach (self::EFFECT_KINDS as $kind) {
+                $list = array_map(fn (array $e): array => $this->effect($kind, $e, $screens), $found[$kind] ?? []);
+                $list = array_values(array_unique($list, SORT_REGULAR));
+                $entry[$kind] = array_slice($list, 0, $this->effectsListed);
+                if (count($list) > $this->effectsListed) {
+                    $entry[$kind.'_total'] = count($list);
+                }
+            }
+            $entries[] = $entry;
+        }
+
+        return $entries;
+    }
+
+    /**
+     * One effect as the skeleton shows it: what it is and when, without where it is written.
+     *
+     * @param  array<string,mixed>  $effect
+     * @param  array<string, array{key: string, title: ?string}>  $screens
+     * @return array<string,mixed>
+     */
+    private function effect(string $kind, array $effect, array $screens): array
+    {
+        unset($effect['in'], $effect['line'], $effect['places'], $effect['depth']);
+        if ($kind === 'redirects' && isset($screens[$effect['to']])) {
+            $effect['screen'] = $screens[$effect['to']]['key'];
+            $effect['screen_title'] = $screens[$effect['to']]['title'];
+        }
+        if ($effect['when'] === []) {
+            unset($effect['when']);
+        }
+
+        return $this->nonNull($effect);
+    }
+
+    /** @return array<string, array{key: string, title: ?string}> route key => the screen it serves */
+    private function screensByRoute(): array
+    {
+        $screens = [];
+        foreach ($this->store->pdo()->query("SELECT r.key AS route, s.key, s.meta FROM edges e JOIN nodes s ON s.id = e.from_id JOIN nodes r ON r.id = e.to_id WHERE e.type = 'served_by' ORDER BY s.key") ?: [] as $row) {
+            $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
+            $screens[$row['route']] ??= ['key' => (string) $row['key'], 'title' => $meta['title'] ?? null];
+        }
+
+        return $screens;
     }
 
     /**

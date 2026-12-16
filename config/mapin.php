@@ -224,4 +224,24 @@ return [
         'handler_depth' => 1,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | What happens when a route runs
+    |--------------------------------------------------------------------------
+    |
+    | `mapin:effects` (and a screen skeleton's `on_save`) walks from a route's handler into the
+    | methods it calls and collects what they write, dispatch, send and answer (SPEC.md section 4.8).
+    |
+    | 'depth': how many calls away from the handler it looks. 3 reaches a service a controller calls
+    |   and what that service delegates to; a big flow (a sale) reaches hundreds of methods at 4.
+    |
+    | 'listed': how many effects of each kind a skeleton's `on_save` lists for a route; the rest is
+    |   counted. `mapin:effects` lists them all.
+    |
+    */
+    'effects' => [
+        'depth' => 3,
+        'listed' => 8,
+    ],
+
 ];

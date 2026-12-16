@@ -5,7 +5,11 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
-Upgrading: run `mapin:build --full` once, so every JS file is read again with the new rules.
+Upgrading: run `mapin:build --full` once, so every JS file is read again with the new rules,
+every edge stores the conditions it runs under and the whole chain of its line, every
+`DB::table()` write says what it writes, every redirect to a named route is a link, and every
+project method stores the messages and redirects it answers with; an incremental build only does
+this for the files it parses again.
 
 ### Added
 
@@ -24,6 +28,25 @@ Upgrading: run `mapin:build --full` once, so every JS file is read again with th
 
   On a real app, the JS calls linked to a route went from 73 to 197, in 41 files instead of 21,
   none lost; a screen drawn by one React component went from 2 of its 11 calls to all 11.
+- `mapin:effects <route>` and the MCP tool `effects` (SPEC.md section 4.8): what a route does when it
+  runs. The models and tables it writes (through a query or one by one, through a relation, on a
+  pivot), the events it dispatches with their listeners (a sync one is followed), the jobs, the
+  observers its writes wake (followed), the mails, notifications and outbound HTTP calls, where it
+  redirects, and the messages the user reads after it (flash messages, `withErrors()`, the message
+  and status of a JSON answer, `abort()`), translated with the application's translator. Each one
+  says the conditions it runs under (`if`, `else`, `case`, `catch`, `loop`), outermost first, where
+  it is written and how many calls away from the handler. It walks 3 calls deep by default
+  (`mapin.effects.depth`); what always runs comes first. On a real ERP, 89% of the 1,149 routes that
+  change data show a write, an event, a job, a mail or an HTTP call, and a route takes 1.8 ms at the
+  p90.
+- A screen's skeleton has an `on_save` section (SPEC.md section 4.5): for each route that changes
+  data and that one of its actions goes to, what that route does, without file, line or method, at
+  most `mapin.effects.listed` (8) of each kind with the total. The skeleton's `schema_version` is 2
+  and its fingerprint has an `on_save` section.
+- Edges that run under a condition carry it in `when` (`calls`, `instantiates`, `resolves`,
+  `dispatches`, `touches_table`, `links_route`). A `calls` edge says, in `on`, when its receiver was
+  a query, a collection or a relation.
+- `dispatch()` and `dispatch_sync()` are read as dispatches, like `event()`.
 
 ### Fixed
 
@@ -34,6 +57,14 @@ Upgrading: run `mapin:build --full` once, so every JS file is read again with th
   spell out made the call a GET, which could link a PUT to the GET route of the same URL. The verb
   is now read from a constant of the file when there is one, and is unknown otherwise: the call
   matches by URL alone, or is listed as unresolved with every candidate.
+- A chain on one line, such as `X::where()->update()`, kept only the last call the store received,
+  so the write was lost. A `calls` edge now keeps every member of its line in `members`, in order.
+  On a real ERP, 14,085 edges.
+- `DB::table('x')->update()` (and `insert`, `delete`, `upsert`, `increment` ...) was recorded as a
+  `query`: `touches_table` now says the write in `op`.
+- `redirect()->route('x')`, `Redirect::route('x')` and `->to(route('x'))` on a redirector were a call
+  to the redirector and not a link to the route: they are `links_route` edges now, with
+  `redirect: true`, like `to_route()`. On a real ERP, 645 new links.
 
 ## [0.5.0] - 2026-12-16
 

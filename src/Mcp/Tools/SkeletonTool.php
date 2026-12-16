@@ -38,6 +38,14 @@ final class SkeletonTool implements ToolSpec
             $translations = new ContainerTranslations(app('translator'), $locale);
         }
 
-        return $this->query->envelope('skeleton', $arguments, $this->query->skeleton((string) $arguments['screen'], $translations));
+        $config = function_exists('config') ? (array) config('mapin.effects', []) : [];
+
+        return $this->query->envelope('skeleton', $arguments, $this->query->skeleton(
+            (string) $arguments['screen'],
+            $translations,
+            (int) ($config['depth'] ?? 3),
+            (int) ($config['listed'] ?? 8),
+            $translations === null ? EffectsTool::translations(null) : null,
+        ));
     }
 }

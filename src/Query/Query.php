@@ -426,17 +426,37 @@ final class Query
     }
 
     /**
+     * What happens when a route runs (SPEC.md 4.8): the models and tables it writes, what it
+     * dispatches, sends and calls outside, where it redirects and what it tells the user.
+     * `$route` is a name, a URL, "METHOD /uri" or a route key.
+     */
+    public function effects(string $route, int $depth = 3, ?Translations $translations = null): QueryResult
+    {
+        $route = trim($route);
+        if (str_starts_with($route, 'route:')) {
+            $route = substr($route, 6);
+        }
+        $found = $this->route($route);
+        if (! $found->found) {
+            return $found;
+        }
+        $effects = (new RouteEffects($this->store, max(0, $depth), $translations))->forRoute((string) $found->result['key']);
+
+        return $effects === null ? QueryResult::notFound() : QueryResult::found($effects, confidence: 1.0);
+    }
+
+    /**
      * The skeleton of a screen's sheet (SPEC.md 4.5): the screen's sheet plus its fields, actions,
      * neighbours and a fingerprint. `$translations` asks for another language than the build's.
      */
-    public function skeleton(string $input, ?Translations $translations = null): QueryResult
+    public function skeleton(string $input, ?Translations $translations = null, int $effectsDepth = 3, int $effectsListed = 8, ?Translations $messages = null): QueryResult
     {
         $found = (new ScreenLookup($this->store))->lookup($input);
         if (! $found->found) {
             return $found;
         }
 
-        return QueryResult::found((new ScreenSkeleton($this->store, $translations))->build((array) $found->result), confidence: 1.0);
+        return QueryResult::found((new ScreenSkeleton($this->store, $translations, $effectsDepth, $effectsListed, $messages))->build((array) $found->result), confidence: 1.0);
     }
 
     public function view(string $name): QueryResult

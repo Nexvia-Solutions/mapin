@@ -10,6 +10,7 @@ use Mapin\Mcp\Tools\CalleesTool;
 use Mapin\Mcp\Tools\CallersTool;
 use Mapin\Mcp\Tools\CommunitiesTool;
 use Mapin\Mcp\Tools\DocsTool;
+use Mapin\Mcp\Tools\EffectsTool;
 use Mapin\Mcp\Tools\FindTool;
 use Mapin\Mcp\Tools\HubsTool;
 use Mapin\Mcp\Tools\ImpactTool;
@@ -37,7 +38,7 @@ use Mapin\Store\SqliteStore;
 final class QueryCommand extends Command
 {
     /** @var string */
-    protected $signature = 'mapin:query {tool : find|node|callers|callees|impact|path|route|screen|access|skeleton|view|model|unresolved|stats|docs|hubs|communities}
+    protected $signature = 'mapin:query {tool : find|node|callers|callees|impact|path|route|screen|access|effects|skeleton|view|model|unresolved|stats|docs|hubs|communities}
         {--arg=* : key=value, repeatable}
         {--json : Accepted so the same flags work on every mapin command; the output here is always JSON}';
 
@@ -55,6 +56,7 @@ final class QueryCommand extends Command
         'route' => RouteTool::class,
         'screen' => ScreenTool::class,
         'access' => AccessTool::class,
+        'effects' => EffectsTool::class,
         'skeleton' => SkeletonTool::class,
         'view' => ViewTool::class,
         'model' => ModelTool::class,

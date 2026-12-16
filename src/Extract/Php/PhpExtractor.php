@@ -10,6 +10,7 @@ use Mapin\Extract\Contracts\Extractor;
 use Mapin\Extract\Contracts\Fragment;
 use Mapin\Extract\Contracts\SourceFile;
 use Mapin\Extract\Php\Visitors\DeclarationVisitor;
+use Mapin\Extract\Php\Visitors\MethodFactsVisitor;
 use Mapin\Graph\Edge;
 use Mapin\Graph\EdgeType;
 use Mapin\Graph\Key;
@@ -66,15 +67,19 @@ final class PhpExtractor implements Extractor
         }
 
         $declarations = new DeclarationVisitor($file->relativePath, $file->isProject);
+        $facts = new MethodFactsVisitor;
         $traverser = new NodeTraverser;
         $traverser->addVisitor(new NameResolver);
         $traverser->addVisitor($declarations);
+        if ($file->isProject) {
+            $traverser->addVisitor($facts);
+        }
         $traverser->traverse($stmts);
 
         $this->classMetas[$file->relativePath] = $declarations->classes;
         $this->functionMetas[$file->relativePath] = $declarations->functions;
 
-        return $this->buildFragment($file, $declarations);
+        return $this->buildFragment($file, $declarations, $facts->facts);
     }
 
     /**
@@ -116,14 +121,15 @@ final class PhpExtractor implements Extractor
         return $this->functionMetas[$relativePath] ?? [];
     }
 
-    private function buildFragment(SourceFile $file, DeclarationVisitor $declarations): Fragment
+    /** @param array<string, array<string, array<string, mixed>>> $facts MethodFactsVisitor::$facts */
+    private function buildFragment(SourceFile $file, DeclarationVisitor $declarations, array $facts = []): Fragment
     {
         $fileKey = Key::file($file->relativePath);
         $nodes = [new GraphNode(NodeType::File, $file->relativePath, $fileKey, $file->relativePath)];
         $edges = [];
 
         foreach ($declarations->classes as $class) {
-            [$classNode, $classEdges, $methodNodes] = $this->buildClass($file, $fileKey, $class);
+            [$classNode, $classEdges, $methodNodes] = $this->buildClass($file, $fileKey, $class, $facts[$class->fqcn] ?? []);
             $nodes[] = $classNode;
             $edges = [...$edges, ...$classEdges];
             $nodes = [...$nodes, ...$methodNodes];
@@ -138,8 +144,11 @@ final class PhpExtractor implements Extractor
         return new Fragment($nodes, $edges);
     }
 
-    /** @return array{0: GraphNode, 1: Edge[], 2: GraphNode[]} */
-    private function buildClass(SourceFile $file, string $fileKey, ClassMeta $class): array
+    /**
+     * @param  array<string, array<string, mixed>>  $facts  lowercase method name => what it answers the user with (MethodFactsVisitor)
+     * @return array{0: GraphNode, 1: Edge[], 2: GraphNode[]}
+     */
+    private function buildClass(SourceFile $file, string $fileKey, ClassMeta $class, array $facts = []): array
     {
         $classKey = Key::classLike($class->fqcn);
         $classNode = new GraphNode(NodeType::ClassLike, $class->fqcn, $classKey, $file->relativePath, $class->line, $class->toMeta());
@@ -160,7 +169,7 @@ final class PhpExtractor implements Extractor
             foreach ($class->methods as $info) {
                 $name = $info['name'];
                 $methodKey = Key::method($class->fqcn, $name);
-                $methodNodes[] = new GraphNode(NodeType::Method, $name, $methodKey, $file->relativePath, $class->methodLines[strtolower($name)] ?? null, $info);
+                $methodNodes[] = new GraphNode(NodeType::Method, $name, $methodKey, $file->relativePath, $class->methodLines[strtolower($name)] ?? null, [...$info, ...($facts[strtolower($name)] ?? [])]);
                 $edges[] = new Edge(EdgeType::Declares, $classKey, $methodKey);
 
                 // The method body already told DeclarationVisitor which model an Eloquent relation

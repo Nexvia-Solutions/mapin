@@ -179,7 +179,9 @@ final class ReferenceVisitor extends NodeVisitorAbstract
 
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             $this->visitMemberCall($node);
+            $this->detectRedirectRoute($node);
         } elseif ($node instanceof Node\Expr\StaticCall) {
+            $this->detectRedirectRoute($node);
             $this->visitStaticCall($node);
             $this->detectTableSideEffect($node);
             $this->detectDispatch($node);
@@ -805,10 +807,15 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         }
 
         $base = $type;
+        $on = null;
         if (str_starts_with($type, 'builder<') || str_starts_with($type, 'collection<')) {
+            // A write on a query builder or a collection is not a write on one model: say so.
+            $on = substr($type, 0, (int) strpos($type, '<'));
             $base = substr($type, strpos($type, '<') + 1, -1);
         } elseif (str_starts_with($type, 'relation<')) {
-            $base = self::parseRelationMarker($type)[2];
+            // `$order->items()->create()` writes an item of the order, through the relation.
+            [, $relationType, $base] = self::parseRelationMarker($type);
+            $on = 'relation:'.$relationType;
         }
 
         $this->index->startTracking();
@@ -852,6 +859,8 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 ...($member !== null ? ['member' => $member] : []),
                 ...($edgeType === EdgeType::Calls && $this->callGate() !== null ? ['gate' => $this->callGate()] : []),
                 ...($edgeType === EdgeType::Calls ? $this->middlewareScope() : []),
+                ...($on !== null ? ['on' => $on] : []),
+                ...$this->when(),
             ],
             array_values(array_unique($reads)),
         );
@@ -988,7 +997,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $op = $member === 'dropifexists' ? 'drop' : $member;
             $this->edges[] = new Edge(EdgeType::TouchesTable, $this->currentTargetKey(), $this->ensureTableNode($table), $this->file, $node->getStartLine(), meta: ['op' => $op]);
         } elseif ($facade === 'Illuminate\Support\Facades\DB' && $member === 'table') {
-            $this->edges[] = new Edge(EdgeType::TouchesTable, $this->currentTargetKey(), $this->ensureTableNode($table), $this->file, $node->getStartLine(), meta: ['op' => 'query']);
+            $this->edges[] = new Edge(EdgeType::TouchesTable, $this->currentTargetKey(), $this->ensureTableNode($table), $this->file, $node->getStartLine(), meta: ['op' => $this->tableWrite() ?? 'query', ...$this->when()]);
         }
     }
 
@@ -1025,13 +1034,14 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         if ($targetKey === null) {
             return;
         }
-        $this->edges[] = new Edge(EdgeType::Dispatches, $this->currentTargetKey(), $targetKey, $this->file, $node->getStartLine(), meta: ['via' => $member]);
+        $this->edges[] = new Edge(EdgeType::Dispatches, $this->currentTargetKey(), $targetKey, $this->file, $node->getStartLine(), meta: ['via' => $member, ...$this->when()]);
     }
 
-    /** event(new X()) - the Event facade's function-helper form. */
+    /** event(new X()), dispatch(new X()) and dispatch_sync(new X()): the helper forms of the Event facade and the bus. */
     private function detectEventDispatch(Node\Expr\FuncCall $node): void
     {
-        if (! ($node->name instanceof Node\Name && strtolower($node->name->toString()) === 'event')) {
+        $name = $node->name instanceof Node\Name ? strtolower($node->name->toString()) : null;
+        if (! in_array($name, ['event', 'dispatch', 'dispatch_sync'], true)) {
             return;
         }
         $arg = $node->args[0] ?? null;
@@ -1043,7 +1053,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         if ($targetKey === null) {
             return;
         }
-        $this->edges[] = new Edge(EdgeType::Dispatches, $this->currentTargetKey(), $targetKey, $this->file, $node->getStartLine(), meta: ['via' => 'event']);
+        $this->edges[] = new Edge(EdgeType::Dispatches, $this->currentTargetKey(), $targetKey, $this->file, $node->getStartLine(), meta: ['via' => $name, ...$this->when()]);
     }
 
     /** view('name', ...), route('name', ...) and to_route('name', ...). */
@@ -1067,7 +1077,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         if ($fn === 'view') {
             $this->edges[] = new Edge(EdgeType::Renders, $this->currentTargetKey(), $this->ensureViewNode($literal), $this->file, $node->getStartLine());
         } else {
-            $this->emitLinksRoute($literal, $node->getStartLine());
+            $this->emitLinksRoute($literal, $node->getStartLine(), $fn === 'to_route');
         }
     }
 
@@ -1325,7 +1335,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         return 'value';
     }
 
-    private function emitLinksRoute(string $name, int $line): void
+    private function emitLinksRoute(string $name, int $line, bool $redirect = false): void
     {
         $routeKey = $this->routeKeysByName[$name] ?? null;
         if ($routeKey === null) {
@@ -1333,7 +1343,90 @@ final class ReferenceVisitor extends NodeVisitorAbstract
 
             return;
         }
-        $this->edges[] = new Edge(EdgeType::LinksRoute, $this->currentTargetKey(), $routeKey, $this->file, $line);
+        $this->edges[] = new Edge(EdgeType::LinksRoute, $this->currentTargetKey(), $routeKey, $this->file, $line, meta: [
+            ...($redirect || $this->insideRedirect() ? ['redirect' => true] : []),
+            ...$this->when(),
+        ]);
+    }
+
+    /**
+     * The conditions this node runs under inside its method (ControlFlow), as edge meta: nothing
+     * when it always runs.
+     *
+     * @return array{when?: array<int, array{kind: string, cond: string}>}
+     */
+    private function when(): array
+    {
+        $conditions = ControlFlow::conditions($this->stack);
+
+        return $conditions === [] ? [] : ['when' => $conditions];
+    }
+
+    private const TABLE_WRITES = ['insert', 'insertgetid', 'insertorignore', 'insertusing', 'update', 'updateorinsert', 'upsert', 'delete', 'truncate', 'increment', 'decrement', 'incrementeach', 'decrementeach', 'forcedelete'];
+
+    /**
+     * The write a `DB::table('x')` chain ends in (`DB::table('x')->where(...)->update(...)`), read
+     * from the calls above it; null when the chain only reads.
+     */
+    private function tableWrite(): ?string
+    {
+        $write = null;
+        for ($i = count($this->stack) - 2; $i >= 0; $i--) {
+            $ancestor = $this->stack[$i];
+            if (! ($ancestor instanceof Node\Expr\MethodCall || $ancestor instanceof Node\Expr\NullsafeMethodCall) || $ancestor->var !== $this->stack[$i + 1]) {
+                break;
+            }
+            $name = $ancestor->name instanceof Node\Identifier ? strtolower($ancestor->name->toString()) : null;
+            if ($name !== null && in_array($name, self::TABLE_WRITES, true)) {
+                $write = $ancestor->name->toString();
+            }
+        }
+
+        return $write;
+    }
+
+    /**
+     * Whether a `route()` call is where a redirect goes: `redirect(route('x'))`,
+     * `redirect()->to(route('x'))`, `Redirect::to(route('x'))`.
+     */
+    private function insideRedirect(): bool
+    {
+        $arg = $this->stack[count($this->stack) - 2] ?? null;
+        $call = $this->stack[count($this->stack) - 3] ?? null;
+        if (! $arg instanceof Node\Arg) {
+            return false;
+        }
+
+        return ($call instanceof Node\Expr\FuncCall && $call->name instanceof Node\Name && strtolower($call->name->toString()) === 'redirect')
+            || (($call instanceof Node\Expr\MethodCall || $call instanceof Node\Expr\StaticCall) && $call->name instanceof Node\Identifier
+                && strtolower($call->name->toString()) === 'to' && $this->isRedirector($call));
+    }
+
+    /** `redirect()->route('x')` and `Redirect::route('x')`: a redirect to a named route. */
+    private function detectRedirectRoute(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|Node\Expr\StaticCall $node): void
+    {
+        if ($node instanceof Node\Expr\NullsafeMethodCall || ! $node->name instanceof Node\Identifier || strtolower($node->name->toString()) !== 'route' || ! $this->isRedirector($node)) {
+            return;
+        }
+        $literal = $this->firstStringArg($node->args);
+        if ($literal !== null) {
+            $this->emitLinksRoute($literal, $node->getStartLine(), true);
+        }
+    }
+
+    /** `redirect()`, `redirect()->...`, `back()` or the `Redirect` facade, as the receiver of a call. */
+    private function isRedirector(Node\Expr\MethodCall|Node\Expr\StaticCall $call): bool
+    {
+        if ($call instanceof Node\Expr\StaticCall) {
+            return $call->class instanceof Node\Name && $this->resolveClassName($call->class->toString()) === 'Illuminate\Support\Facades\Redirect';
+        }
+        $receiver = $call->var;
+        while ($receiver instanceof Node\Expr\MethodCall) {
+            $receiver = $receiver->var;
+        }
+
+        return ($receiver instanceof Node\Expr\FuncCall && $receiver->name instanceof Node\Name && in_array(strtolower($receiver->name->toString()), ['redirect', 'back'], true))
+            || ($receiver instanceof Node\Expr\StaticCall && $receiver->class instanceof Node\Name && $this->resolveClassName($receiver->class->toString()) === 'Illuminate\Support\Facades\Redirect');
     }
 
     /**

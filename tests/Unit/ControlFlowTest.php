@@ -1,0 +1,136 @@
+<?php
+
+declare(strict_types=1);
+
+use Mapin\Resolve\ControlFlow;
+use PhpParser\Node;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitorAbstract;
+use PhpParser\ParserFactory;
+
+/**
+ * The conditions each `mark()` call in a snippet runs under (SPEC.md section 4.8), as
+ * "kind cond > kind cond", keyed by the call's first argument.
+ *
+ * @return array<string, string>
+ */
+function conditionsIn(string $body): array
+{
+    $stmts = (new ParserFactory)->createForNewestSupportedVersion()->parse("<?php\nclass C {\n    public function m(\$a, \$b, \$items) {\n".$body."\n    }\n}\n");
+    $visitor = new class extends NodeVisitorAbstract
+    {
+        /** @var Node[] */
+        public array $stack = [];
+
+        /** @var array<string, string> */
+        public array $found = [];
+
+        public function enterNode(Node $node)
+        {
+            $this->stack[] = $node;
+            if ($node instanceof Node\Expr\FuncCall && $node->name instanceof Node\Name && $node->name->toString() === 'mark') {
+                $label = $node->getArgs()[0]->value;
+                $this->found[$label instanceof Node\Scalar\String_ ? $label->value : '?'] = implode(' > ', array_map(
+                    static fn (array $c): string => $c['kind'].' '.$c['cond'],
+                    ControlFlow::conditions($this->stack),
+                ));
+            }
+
+            return null;
+        }
+
+        public function leaveNode(Node $node)
+        {
+            array_pop($this->stack);
+
+            return null;
+        }
+    };
+    $traverser = new NodeTraverser;
+    $traverser->addVisitor($visitor);
+    $traverser->traverse($stmts);
+
+    return $visitor->found;
+}
+
+it('reads if, elseif and else, and nothing for the condition itself', function () {
+    expect(conditionsIn(<<<'PHP'
+        mark('before');
+        if (mark('in-cond') && $a > 1) {
+            mark('then');
+        } elseif ($b) {
+            mark('elseif');
+        } else {
+            mark('else');
+        }
+        PHP))->toBe([
+        'before' => '',
+        'in-cond' => '',
+        'then' => 'if mark(\'in-cond\') && $a > 1',
+        'elseif' => 'if $b',
+        'else' => 'else mark(\'in-cond\') && $a > 1',
+    ]);
+});
+
+it('reads ternaries, short-circuits and the null coalescing operator', function () {
+    expect(conditionsIn(<<<'PHP'
+        $x = $a ? mark('yes') : mark('no');
+        $a && mark('and');
+        $b || mark('or');
+        $c = $a ?? mark('default');
+        PHP))->toBe([
+        'yes' => 'if $a',
+        'no' => 'else $a',
+        'and' => 'if $a',
+        'or' => 'else $b',
+        'default' => 'if $a === null',
+    ]);
+});
+
+it('reads match arms, switch cases, catch blocks and loops', function () {
+    expect(conditionsIn(<<<'PHP'
+        $x = match ($a) { 1, 2 => mark('arm'), default => mark('arm-default') };
+        switch ($b) { case 'x': mark('case'); break; default: mark('case-default'); }
+        try { mark('try'); } catch (\RuntimeException|\LogicException $e) { mark('catch'); } finally { mark('finally'); }
+        foreach ($items as $item) { mark('foreach'); }
+        while ($a) { mark('while'); }
+        PHP))->toBe([
+        'arm' => 'case 1, 2',
+        'arm-default' => 'case default',
+        'case' => "case 'x'",
+        'case-default' => 'case default',
+        'try' => '',
+        'catch' => 'catch RuntimeException|LogicException',
+        'finally' => '',
+        'foreach' => 'loop $items',
+        'while' => 'loop $a',
+    ]);
+});
+
+it('reads a closure as the call it is given to', function () {
+    expect(conditionsIn(<<<'PHP'
+        $items->each(function ($i) { mark('each'); });
+        array_map(fn ($i) => mark('array_map'), $items);
+        $query->when($a, fn ($q) => mark('when'));
+        $query->unless($b, fn ($q) => mark('unless'));
+        DB::transaction(function () { mark('transaction'); });
+        PHP))->toBe([
+        'each' => 'loop $items',
+        'array_map' => 'loop $items',
+        'when' => 'if $a',
+        'unless' => 'else $b',
+        'transaction' => '',
+    ]);
+});
+
+it('keeps the innermost conditions, outermost first, and cuts long ones', function () {
+    $long = str_repeat('$a->veryLongPropertyName && ', 5).'$b';
+    $found = conditionsIn(<<<PHP
+        if (\$a) { foreach (\$items as \$i) { if (\$b) { try { x(); } catch (\\Exception \$e) { mark('deep'); } } } }
+        if ({$long}) { mark('long'); }
+        PHP);
+
+    expect($found['deep'])->toBe('loop $items > if $b > catch Exception')
+        ->and(mb_strlen(substr($found['long'], 3)))->toBe(ControlFlow::MAX_TEXT)
+        ->and($found['long'])->toEndWith('…');
+});
