@@ -1090,11 +1090,24 @@ final class SqliteStore
      */
     public function findRoutesByUri(string $uri): array
     {
+        if (self::startsLikeUrlAuthority($uri)) {
+            return [];
+        }
         $uri = '/'.ltrim($uri, '/');
         $stmt = $this->pdo->prepare("SELECT * FROM nodes WHERE type = 'route' AND key LIKE 'route:% ' || ? ESCAPE '\\'");
         $stmt->execute([str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $uri)]);
 
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * `//` is never a path of this application: alone it is a code comment quoted in prose, and
+     * followed by a name it is the host part of a URL (`http://login.example`, `//cdn.example/x`).
+     * Trimming it to `/` turned both into the home route.
+     */
+    public static function startsLikeUrlAuthority(string $text): bool
+    {
+        return str_starts_with($text, '//');
     }
 
     /** @return array<string,mixed>[] every `doc` node with its file path joined in - LlmConceptExtractor's own entry point into what Markdown files exist to re-read. */

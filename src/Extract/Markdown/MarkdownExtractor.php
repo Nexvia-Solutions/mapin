@@ -330,8 +330,8 @@ final class MarkdownExtractor
             }
         }
 
-        if (str_starts_with($text, '/')) {
-            // Normalised the way SqliteStore::findRoutesByUri() does (`//login` is `/login`).
+        if (str_starts_with($text, '/') && ! SqliteStore::startsLikeUrlAuthority($text)) {
+            // Normalised the way SqliteStore::findRoutesByUri() does.
             foreach ($this->lookup($store)['routeUri']['/'.ltrim(strtolower($text), '/')] ?? [] as $routeKey) {
                 $candidates[] = ['key' => $routeKey, 'match' => 'route_uri'];
             }
