@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin\Functional\Surface;
 
+use Mapin\Graph\RouteShape;
 use Mapin\Store\SqliteStore;
 
 /** The stored routes, indexed by name and by URI shape, to work out where a form or a link goes. */
@@ -55,6 +56,6 @@ final class RouteIndex
 
     private static function shape(string $uri): string
     {
-        return (string) preg_replace('/\{[^}]*\}/', '{}', trim($uri, '/'));
+        return RouteShape::of($uri);
     }
 }

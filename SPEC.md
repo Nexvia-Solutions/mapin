@@ -43,7 +43,7 @@ Mapin is static analysis with a read-only peek at the booted container. It does 
 - Eloquent magic by property access (`$order->customer`) unless the receiver type is known; accessors, casts and dynamic scopes.
 - Anything stored in the database: enabled modules per tenant, permissions, feature flags, menu tables.
 - Raw SQL at column level. `DB::table('x')` and `Schema::create('x')` yield table names only.
-- JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL; component trees and state flow are out of scope.
+- JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL, also a URL the file builds itself (section 4.7); component trees, props, `data-*` attributes and state flow are out of scope.
 - Runtime behaviour: real dead code, executed paths, performance. "No callers found" is never proof that something can be deleted.
 - Third-party code in `vendor/`. References to it become `external` nodes without content.
 - Business meaning. The Markdown module links docs to code; it does not infer intent from code.
@@ -636,6 +636,49 @@ What the pilot of five screens showed, and where the fix belongs:
   uses). A screen drawn by a script has no fields here. A modal included by a partial that is
   resolved by a variable is not followed.
 
+### 1.32 JS calls whose URL the file builds (2026-12-16, in Vendor ERP)
+
+Measured on the same Laravel ERP as 1.30 and 1.31 (6,277 files, 303 of them JS), a full build
+before and after section 4.7.
+
+| Measure | Before | After |
+|---|---|---|
+| Calls with a URL read (starting with `/`) | 77 | 212 |
+| `requests` edges | 73 | 197 (none lost) |
+| JS files with at least one edge | 21 | 41 |
+| `requests` rows in `unresolved` | 0 | 1 (a test file) |
+| Full build | 80.7 s | the same (69 to 81 s over two builds) |
+
+Of the 212 calls, 115 are literal (38 of them on a client made with `axios.create()`, unread
+before), 76 are template literals or `+` chains, and 21 a constant of the file. No edge was left
+with an unknown verb. Every node, every other edge and every other unresolved row came out
+identical to the build before. On Bagisto, whose `.js` files send no request (its pages do it from
+Blade), the graph is identical too.
+
+A screen drawn by one React component reached 2 of its 11 calls before and 11 of 11 now, the
+create and update of its one save call included. The point-of-sale components went from 19 edges
+to 69, and the request that records a sale went from one caller to the four components that send
+it.
+
+What the reading turned up, and where the fix belongs:
+
+- **Mapin fixed, because the reader was wrong.** Two screens save with a POST that carries
+  `_method: 'PUT'`. Read as a POST, one edit landed on another route of the same URL (one that
+  toggles the record) and the other was left ambiguous. The body is read now (Laravel's method
+  spoofing). A body field whose name
+  only contains `_method` (`payment_method_id`) is not a spoofed verb.
+- **Not fixed in Mapin on purpose, because the page is wrong.** Four calls go to a URL no route
+  has: a toggle that adds a segment its route does not have, a list that asks for the user's
+  receipt books under the wrong prefix and hides the 404 with a `catch`, a create call to a path
+  that was never registered, and a call in a component no screen mounts. A URL that matches nothing is not an edge, and nothing guesses the route it meant.
+- **Known limits.** 14 calls reach no route: those four, five in test files, two to a static file,
+  a probe with a made-up id where the route has a parameter, and two that glue a parameter of
+  their function to the end of a known path (`BASE + path`). A literal segment is not matched to
+  a route parameter on purpose: a static file or a catch-all route would turn every unknown
+  literal URL into an edge. Calls in test files are read like
+  any other; a project that does not want them in `impact` can list them in `exclude`. URLs that
+  arrive by props or `data-*` attributes (7 places) are state flow and stay out.
+
 ## 2. Architecture
 
 Pipeline, run by `mapin:build`:
@@ -800,7 +843,7 @@ interface Extractor
 | `ScheduleExtractor` | `Console/Kernel.php`, `routes/console.php` | `schedules` | no |
 | `MarkdownExtractor` | `*.md` | doc and section nodes, `links_doc`, `documents` (deterministic mentions) | no |
 | `LlmConceptExtractor` | sections | `concept`, `mentions`, `relates_concept` | no, and only with `--with-llm` |
-| `JsExtractor` | `*.js`, `*.jsx`, `*.ts`, `*.tsx` | `requests` edges by matching literal URLs to route URIs | no (phase 7) |
+| `JsExtractor` | `*.js`, `*.jsx`, `*.ts`, `*.tsx` | `requests` edges from HTTP calls to routes, by URL and verb (section 4.7) | no (phase 7) |
 | `FunctionalLayer` | the stored graph, plus the host's `MenuProvider` and `AccessProvider` classes, plus the Blade source of each screen's views and the host's language files | `screen`, `menu_item`, `module`, `permission`, `field`, `action` and their edges (sections 4.3 and 4.4) | no |
 
 Extractors are registered through the service provider and can be added by the host app or by third-party packages (Livewire, Inertia, Filament adapters are explicitly out of the core and welcome as plugins).
@@ -1003,6 +1046,65 @@ protection, writes only, by prefix, as table, JSON or CSV.
 boolean, a check deeper than `handler_depth`, and anything done in JavaScript are not read; they show
 up as dynamic, weak or absent, and the first two are the diagnosis's list of what the host should
 change to be readable.
+
+### 4.7 HTTP calls in JavaScript
+
+`JsExtractor` links a JS file to each route it calls (`requests` edges). It is not a JS parser:
+it finds calls by name and reads their arguments with `JsReader`, which only knows where a string,
+a template literal, a regex literal or a comment ends.
+
+**Calls read.** `fetch(url, options)`; `axios.<verb>(url)`, `axios(url, config)`,
+`axios({ url, method })` and `axios.request({...})`, and the same calls on a client made with
+`axios.create()` (declared in the file, or imported by name from a project file that declares
+and exports it, also through `export { x as y } from`); `$.ajax({ url, type })`,
+`$.ajax(url, settings)`, `$.get`, `$.post` and `$.getJSON`. Only relative imports inside the
+project are followed; a package or a bundler alias is not.
+
+**URL.** Read when the file spells it out:
+
+| Written as | Read as |
+|---|---|
+| `'/admin/books'` | `/admin/books` |
+| `` `/admin/books/${id}/cover` `` | `/admin/books/{}/cover` |
+| `'/admin/books/' + id` | `/admin/books/{}` |
+| `` `${BASE}/books` `` with `const BASE = '/admin'` in the file | `/admin/books` |
+| `LIST_URL`, a constant of the file holding any of the above | its value |
+| `` id ? `/admin/books/${id}` : '/admin/books' `` | both URLs |
+| `` `${base}/books` `` with `base` a parameter, a prop or a property | nothing |
+
+A constant is a name the file declares once with a value and never assigns again, and that is
+never a parameter, a destructured name, a loop variable or an import anywhere in the file. Scope
+is not tracked, so a name used both ways is not read. The query string and the fragment are left
+out. A URL must start with `/` (not `//`); anything else is not this application's.
+
+**Verb.** The call's own name (`axios.put`), else the `method` (or jQuery's `type`) of the options,
+also when the options object is a constant of the file. No options, or options without that key,
+mean GET, each library's default. Options the file does not spell out (a variable, a spread), or
+a method that is not a literal or a constant, give an unknown verb. A POST whose body (`body`,
+`data`, or axios's second argument) sets `_method: 'PUT'` takes that verb, as Laravel's method
+spoofing does; a body that mentions `_method` without a literal value gives an unknown verb.
+
+**Ternaries.** When the URL and the verb (or the `_method` of the body) are each a ternary on the
+same condition, each branch keeps its own verb. Conditions compare after reading a constant of
+the file and dropping `!!` and `Boolean()`, so `isUpdate` (`const isUpdate = !!current`) and
+`current` are the same test. A ternary on one side only gives every combination; on different
+conditions the verb is unknown.
+
+**Matching.** A URL without runtime parts matches the route with that verb and URI, else the only
+route with that URI whatever the verb. A URL with runtime parts matches by shape: every route
+parameter and every runtime part are written `{}` (`RouteShape`), the verb first, then the only
+route of that shape. A runtime part never stands for a literal segment, so
+`` `/settings/${tab}` `` matches neither `/settings/general` nor `/settings/billing`; nor does a
+literal segment stand for a parameter, so `/books/5` does not match `/books/{book}` (a static file
+or a catch-all route would otherwise catch every unknown URL). More than one
+candidate is an `unresolved` row of kind `requests` with every candidate; no candidate is nothing.
+The edge meta keeps `verb` (when known), `url` as matched, and `source`, the argument as written,
+when it was not a plain literal.
+
+**Limits.** A URL that arrives from outside the file (a prop, a `data-*` attribute, a function
+parameter, a value from the server) is state flow and is not followed. A module re-exporting a
+client is read when the importing file is; changing only the client's module needs `--full` for
+the files that import it. `.vue` files and scripts inside Blade views are not read.
 
 ## 5. Storage
 

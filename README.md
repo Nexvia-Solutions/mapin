@@ -157,8 +157,10 @@ Boost registers its own MCP server. Mapin's is a second one, added the usual way
 - **Markdown**: a `doc`/`section` node per file and heading, links between docs, and mentions of a
   known class, route, table, view or file - ambiguous short names land in `unresolved`, never a
   guess.
-- **JavaScript**: `fetch`/`axios`/jQuery `$.ajax` calls with a literal URL, matched to the route
-  they request.
+- **JavaScript**: `fetch`/`axios`/jQuery `$.ajax` calls (and clients made with `axios.create()`),
+  matched to the route they request by URL and verb. The URL can be literal or built in the file
+  (`` `/books/${id}` ``, a constant of the file); a part known only at runtime matches a route
+  parameter.
 - **Analysis**: Louvain community detection and hub/bridge degree over the call and injection
   graph, run on demand (`mapin:communities`), never during a plain build.
 - **Semantic docs** (opt-in, `mapin:docs --with-llm`): concepts and relations between them,

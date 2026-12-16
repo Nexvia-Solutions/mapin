@@ -244,7 +244,7 @@ final class BuildRunner
         $jsExtractor = new JsExtractor;
         /** @var array<string, array<int, array{level: int, title: string, anchor: string, line: int, text: string}>> $markdownSectionsByFile */
         $markdownSectionsByFile = [];
-        /** @var array<string, array<int, array{verb: ?string, url: string, line: int}>> $jsCallsByFile */
+        /** @var array<string, array<int, array{verb: ?string, url: string, runtime: int, line: int, source: ?string}>> $jsCallsByFile */
         $jsCallsByFile = [];
         /** @var array<string, array<string,int>> $nodeIdsByFile */
         $nodeIdsByFile = [];

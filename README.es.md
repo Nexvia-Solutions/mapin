@@ -164,8 +164,10 @@ forma habitual (ver arriba y [docs/MCP.md](docs/MCP.md)).
 - **Markdown**: un nodo `doc`/`section` por archivo y encabezado, links entre docs, y menciones a
   una clase, ruta, tabla, vista o archivo conocidos - los nombres cortos ambiguos quedan en
   `unresolved`, nunca una adivinanza.
-- **JavaScript**: llamadas `fetch`/`axios`/`$.ajax` de jQuery con una URL literal, matcheadas
-  contra la ruta que solicitan.
+- **JavaScript**: llamadas `fetch`/`axios`/`$.ajax` de jQuery (y clientes hechos con
+  `axios.create()`), unidas a la ruta que piden por URL y verbo. La URL puede ser literal o armada
+  en el archivo (`` `/books/${id}` ``, una constante del archivo); lo que solo se sabe en tiempo de
+  ejecución se une a un parámetro de la ruta.
 - **Análisis**: detección de comunidades con Louvain y grado de hub/bridge sobre el grafo de
   llamadas e inyecciones, corrido a demanda (`mapin:communities`), nunca durante un build normal.
 - **Documentación semántica** (opcional, `mapin:docs --with-llm`): conceptos y relaciones entre

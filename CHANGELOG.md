@@ -5,6 +5,36 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+Upgrading: run `mapin:build --full` once, so every JS file is read again with the new rules.
+
+### Added
+
+- A JS call whose URL the file builds itself reaches its route (SPEC.md section 4.7): a template
+  literal (`` `/admin/books/${id}` ``), a `+` chain, and a constant of the same file, alone or at
+  the start of either (`` `${BASE}/books` ``). Each runtime part is matched as a route parameter,
+  by the route's shape and the verb, and never stands for a literal segment. The query string is
+  left out, also from a literal URL, which matched nothing before when it had one.
+- Calls on a client made with `axios.create()` are read like `axios` itself: one declared in the
+  file, or imported by name from a project file that exports it, also through a re-export.
+- When the URL and the verb are each a ternary on the same condition (create or update in one
+  call), each branch keeps its own verb. A POST whose body sets `_method` takes that verb, as
+  Laravel's method spoofing does.
+- The `requests` edge meta keeps `source`, the URL argument as written, when it was not a plain
+  literal.
+
+  On a real app, the JS calls linked to a route went from 73 to 197, in 41 files instead of 21,
+  none lost; a screen drawn by one React component went from 2 of its 11 calls to all 11.
+
+### Fixed
+
+- A `fetch` whose options held a call inside a call (`body: JSON.stringify(f(x))`) was not found at
+  all: the arguments are now read with strings, template literals, regex literals and comments
+  skipped, instead of a pattern that allowed one level of parentheses.
+- A `method` that is not a literal (`{ method }`, `{ method: verb }`) or options the file does not
+  spell out made the call a GET, which could link a PUT to the GET route of the same URL. The verb
+  is now read from a constant of the file when there is one, and is unknown otherwise: the call
+  matches by URL alone, or is listed as unresolved with every candidate.
+
 ## [0.5.0] - 2026-12-16
 
 Upgrading: run `mapin:build --full` once, so every project class stores its constants and the
