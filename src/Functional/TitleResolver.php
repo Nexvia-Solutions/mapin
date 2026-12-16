@@ -38,12 +38,22 @@ final class TitleResolver
 
         foreach ($candidates as $candidate) {
             $clean = $this->clean($candidate);
-            if ($clean !== null) {
+            // A PHP variable left inside a quoted literal ("Order #$order->number") is a runtime value.
+            if ($clean !== null && ! str_contains($clean, '$') && ! $this->isTranslationKey($clean)) {
                 return $clean;
             }
         }
 
         return null;
+    }
+
+    /**
+     * `admin::app.catalog.create.title` is a translation key, not words a person reads. Resolving it against
+     * the language files is a later step; until then it is no title, and the next candidate gets a turn.
+     */
+    private function isTranslationKey(string $text): bool
+    {
+        return preg_match('/^[\w-]+(?:::[\w-]+)?(?:\.[\w-]+)+$/', $text) === 1;
     }
 
     private function clean(string $text): ?string

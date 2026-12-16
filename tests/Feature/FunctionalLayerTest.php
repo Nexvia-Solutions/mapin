@@ -182,6 +182,21 @@ it('does not duplicate or lose anything when the build runs again incrementally'
     expect($count())->toBe($nodesBefore);
 });
 
+it('gives the same functional graph, in the same order and by key, on every full build', function () {
+    $dump = function () {
+        $pdo = (new SqliteStore(config('mapin.storage')))->pdo();
+        $nodes = $pdo->query("SELECT type, key, meta FROM nodes WHERE type IN ('screen','menu_item','module','permission') ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
+        $edges = $pdo->query("SELECT e.type, f.key AS from_key, t.key AS to_key FROM edges e JOIN nodes f ON f.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.type IN ('served_by','displays','opens','child_of','belongs_to_module','requires_permission') ORDER BY e.id")->fetchAll(PDO::FETCH_ASSOC);
+
+        return json_encode([$nodes, $edges]);
+    };
+    Artisan::call('mapin:build', ['--full' => true]);
+    $first = $dump();
+    Artisan::call('mapin:build', ['--full' => true]);
+
+    expect($dump())->toBe($first)->and($first)->toContain('screen:orders.index');
+});
+
 it('lists the functional layer and its coverage in mapin:stats', function () {
     Artisan::call('mapin:build', ['--full' => true]);
     Artisan::call('mapin:stats', ['--json' => true]);

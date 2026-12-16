@@ -41,6 +41,8 @@ it('resolves a title from the places a person would look, in order', function (s
     'echo literal' => ['<h1>{{ "Taxes" }}</h1>', 'Taxes'],
     'literal plus runtime value' => ['<h1>Order {{ $order->number }}</h1>', 'Order'],
     'only a runtime value falls to the next candidate' => ['<h1>{{ $title }}</h1><title>Fallback</title>', 'Fallback'],
+    'interpolated variable in a literal' => ['@section("title", "Transfer #$transfer->number")'."\n<h1>Transfer detail</h1>", 'Transfer detail'],
+    'translation key is not a title' => ["@section('title', __('admin::app.catalog.create.title'))\n<h1>Create</h1>", 'Create'],
     'nothing literal' => ['<h1>{{ $title }}</h1>', null],
     'only punctuation' => ['<h1> # - </h1>', null],
     'no candidates' => ['<p>hello</p>', null],
