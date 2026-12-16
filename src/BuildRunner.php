@@ -342,7 +342,7 @@ final class BuildRunner
                         // key, in two separate upsertNodes() calls here. $countNewNodes (not a plain
                         // count()) is what makes that collapse in the total too, the same way it
                         // already collapses in the row this actually becomes.
-                        $extraNodeIds = $store->upsertNodes($resolved['extraNodes'], null);
+                        $extraNodeIds = $store->upsertReferencedNodes($resolved['extraNodes']);
                         $totalNodes += $countNewNodes($extraNodeIds);
                         $nodeIds = array_merge($nodeIds, $extraNodeIds);
                     }
@@ -485,7 +485,7 @@ final class BuildRunner
 
         $nodeCount = 0;
         $edgeCount = $store->transaction(function () use ($store, $fragment, $countNewNodes, &$nodeCount): int {
-            $store->clearRouteData();
+            $store->clearRouteData(array_map(static fn ($n) => $n->key, $fragment->nodes));
             $routeNodeIds = $store->upsertNodes($fragment->nodes, null);
             $nodeCount = $countNewNodes($routeNodeIds);
             $targetKeys = array_merge(
