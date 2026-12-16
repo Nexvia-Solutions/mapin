@@ -103,6 +103,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         private readonly string $file,
         private readonly array $routeKeysByName = [],
         private readonly AccessCheckDetector $access = new AccessCheckDetector,
+        private readonly AuthUsers $authUsers = new AuthUsers(null, [], 0.0),
     ) {
         $this->printer = new PrettyPrinter;
         // The detector is shared by every file of a build: this file's lookup replaces the last one's.
@@ -136,6 +137,12 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         }
         if (($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction)) {
             $this->bindParams($node->params);
+            // A closure middleware is called with the request, typed or not.
+            $first = $node->params[0] ?? null;
+            if ($first !== null && $first->type === null && $first->var instanceof Node\Expr\Variable && is_string($first->var->name)
+                && isset($this->middlewareClosures[spl_object_id($node)])) {
+                $this->scope[$first->var->name] = ['Illuminate\Http\Request', 'param', 1.0];
+            }
         }
         if ($node instanceof Node\Stmt\Foreach_ && $node->valueVar instanceof Node\Expr\Variable && is_string($node->valueVar->name)) {
             [$type] = $this->typeOf($node->expr);
@@ -398,15 +405,22 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 return [null, 'unresolved', 0.0];
             }
 
-            return $this->returnOf($this->resolveClassName($expr->class->toString()), $expr->name->toString(), 1.0, true);
+            $class = $this->resolveClassName($expr->class->toString());
+            $result = $this->returnOf($class, $expr->name->toString(), 1.0, true);
+
+            return ($class !== null ? $this->authUser($expr, $class, 1.0, $result) : null) ?? $result;
         }
         if ($expr instanceof Node\Expr\MethodCall || $expr instanceof Node\Expr\NullsafeMethodCall) {
             if (! $expr->name instanceof Node\Identifier) {
                 return [null, 'unresolved', 0.0];
             }
             [$receiverType, , $receiverConf] = $this->typeOf($expr->var, $depth + 1);
+            if ($receiverType === null) {
+                return [null, 'unresolved', 0.0];
+            }
+            $result = $this->returnOf($receiverType, $expr->name->toString(), $receiverConf, false);
 
-            return $receiverType === null ? [null, 'unresolved', 0.0] : $this->returnOf($receiverType, $expr->name->toString(), $receiverConf, false);
+            return $this->authUser($expr, $receiverType, $receiverConf, $result) ?? $result;
         }
         if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name) {
             return $this->typeOfFuncCall($expr, $depth);
@@ -467,6 +481,68 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         };
 
         return [$this->selfish($prop['type']), $prop['source'], min($confidence, $ownerConf)];
+    }
+
+    private const AUTHENTICATABLE = 'illuminate\contracts\auth\authenticatable';
+
+    /**
+     * `auth()->user()`, `Auth::user()`, `$request->user()`: the framework returns the logged-in user
+     * as the `Authenticatable` contract (a guard) or untyped (the request), and the app calls its own
+     * user model's methods on it. Typed as the user model of the guard the code names (none: the
+     * default one), from AuthUsers, at its confidence. Null when it does not apply: another method,
+     * a guard named by a variable or unknown, or no user model.
+     *
+     * @param  array{0:?string,1:string,2:float}  $result  what the call resolves to without this
+     * @return array{0:?string,1:string,2:float}|null
+     */
+    private function authUser(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|Node\Expr\StaticCall $expr, string $receiverType, float $receiverConfidence, array $result): ?array
+    {
+        if (! $expr->name instanceof Node\Identifier || strtolower($expr->name->toString()) !== 'user'
+            || ($this->authUsers->default === null && $this->authUsers->guards === [])) {
+            return null;
+        }
+        if ($result[0] === null) {
+            $found = $this->index->findMethod($receiverType, 'user');
+            if ($found === null || strtolower($found[0]) !== 'illuminate\http\request') {
+                return null;
+            }
+        } elseif (strtolower(ltrim($result[0], '\\')) !== self::AUTHENTICATABLE) {
+            return null;
+        }
+        $guard = $this->guardNamed($expr);
+        $model = $guard === false ? null : $this->authUsers->modelFor($guard);
+        if ($model === null || $this->index->get($model) === null) {
+            return null;
+        }
+
+        return [$model, 'auth_user', min($receiverConfidence, $this->authUsers->confidence)];
+    }
+
+    /**
+     * The guard a `user()` call names: `$request->user('admin')`, `auth('admin')->user()`,
+     * `Auth::guard('admin')->user()`. Null when it names none (the default guard), false when it is
+     * not a literal.
+     */
+    private function guardNamed(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|Node\Expr\StaticCall $userCall): string|false|null
+    {
+        $literal = static function (Node\Arg|Node\VariadicPlaceholder $arg): string|false {
+            return $arg instanceof Node\Arg && $arg->value instanceof Node\Scalar\String_ ? $arg->value->value : false;
+        };
+        if (isset($userCall->args[0])) {
+            return $literal($userCall->args[0]);
+        }
+        $receiver = $userCall instanceof Node\Expr\StaticCall ? null : $userCall->var;
+        $named = match (true) {
+            $receiver instanceof Node\Expr\FuncCall && $receiver->name instanceof Node\Name => strtolower($receiver->name->toString()) === 'auth',
+            ($receiver instanceof Node\Expr\MethodCall || $receiver instanceof Node\Expr\NullsafeMethodCall || $receiver instanceof Node\Expr\StaticCall)
+                && $receiver->name instanceof Node\Identifier => strtolower($receiver->name->toString()) === 'guard',
+            default => false,
+        };
+        if (! $named || ! isset($receiver->args[0])) {
+            return null;
+        }
+
+        return $literal($receiver->args[0]);
     }
 
     /** @return array{0:?string,1:string,2:float} */
@@ -1042,6 +1118,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
 
         $isView = str_ends_with($this->file, '.blade.php');
         $guard = $checks === [] ? null : $this->guardKind();
+        $answers = $guard === 'branch' && ! $this->decidingIfStops() && $this->inFunctionThatAnswers();
         $inMiddleware = $checks === [] ? null : $this->enclosingMiddlewareClosure();
         foreach ($checks as $check) {
             $from = $this->currentTargetKey();
@@ -1056,6 +1133,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 'ui' => $isView ? true : null,
                 'expr' => $check->kind === AccessCheck::KIND_DYNAMIC ? $check->name : null,
                 'scope' => $check->kind === AccessCheck::KIND_MIDDLEWARE || $inMiddleware !== null ? 'controller' : null,
+                'answers' => $answers && $check->mechanism !== 'authorize' ? true : null,
                 'guard' => match (true) {
                     $check->kind === AccessCheck::KIND_MIDDLEWARE, $check->kind === AccessCheck::KIND_DEFINE => null,
                     $check->mechanism === 'authorize' => 'strict',
@@ -1074,6 +1152,97 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $this->extraNodes[$key] ??= new GraphNode($type, $nodeName, $key);
             $this->edges[] = new Edge($edgeType, $from, $key, $this->file, $check->line, meta: $meta, dependsOn: $check->reads);
         }
+    }
+
+    /**
+     * Whether the `if` a branch check decides stops the request in one of its own bodies:
+     * `if (! $user->can('x')) { abort(403); }`. Such a check guards wherever it is written, not only
+     * through what its function answers.
+     */
+    private function decidingIfStops(): bool
+    {
+        for ($i = count($this->stack) - 2; $i >= 0; $i--) {
+            $node = $this->stack[$i];
+            if ($node instanceof Node\FunctionLike) {
+                return false;
+            }
+            if ($node instanceof Node\Stmt\If_ || $node instanceof Node\Stmt\ElseIf_) {
+                $bodies = [$node->stmts];
+                if ($node instanceof Node\Stmt\If_ && $node->else !== null) {
+                    $bodies[] = $node->else->stmts;
+                }
+                foreach ($bodies as $body) {
+                    foreach ($body as $stmt) {
+                        if ($stmt instanceof Node\Stmt\Expression && self::stops($stmt->expr)) {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static function stops(Node\Expr $expr): bool
+    {
+        return $expr instanceof Node\Expr\Throw_
+            || ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name
+                && in_array(strtolower($expr->name->toString()), ['abort', ...self::GUARD_FUNCTIONS], true));
+    }
+
+    /** @var array<int, bool> function-like node (by object id) => whether it returns a value */
+    private array $answering = [];
+
+    /**
+     * Whether the function the node being visited is written in returns a value: a declared return
+     * type other than `void` and `never`, or a `return` with a value. A `branch` check there may
+     * only decide what it answers (`if ($user->hasRole('admin')) { return true; }`), which the
+     * access analysis reads like a returned value (SPEC.md section 4.6).
+     */
+    private function inFunctionThatAnswers(): bool
+    {
+        for ($i = count($this->stack) - 1; $i >= 0; $i--) {
+            $node = $this->stack[$i];
+            if ($node instanceof Node\FunctionLike) {
+                return $this->answering[spl_object_id($node)] ??= self::answers($node);
+            }
+        }
+
+        return false;
+    }
+
+    private static function answers(Node\FunctionLike $function): bool
+    {
+        if ($function instanceof Node\Expr\ArrowFunction) {
+            return true;
+        }
+        $type = $function->getReturnType();
+        if ($type !== null) {
+            return ! ($type instanceof Node\Identifier && in_array($type->toLowerString(), ['void', 'never'], true));
+        }
+        $pending = $function->getStmts() ?? [];
+        while ($pending !== []) {
+            $node = array_pop($pending);
+            if ($node instanceof Node\Stmt\Return_ && $node->expr !== null) {
+                return true;
+            }
+            if ($node instanceof Node\FunctionLike || $node instanceof Node\Stmt\ClassLike) {
+                continue;
+            }
+            foreach ($node->getSubNodeNames() as $name) {
+                $sub = $node->$name;
+                foreach (is_array($sub) ? $sub : [$sub] as $child) {
+                    if ($child instanceof Node) {
+                        $pending[] = $child;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1133,6 +1302,15 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             if ($ancestor instanceof Node\Stmt\If_ || $ancestor instanceof Node\Stmt\ElseIf_ || $ancestor instanceof Node\Expr\Ternary
                 || $ancestor instanceof Node\Stmt\While_ || $ancestor instanceof Node\Expr\Match_ || $ancestor instanceof Node\MatchArm) {
                 return 'branch';
+            }
+            // `if ($denied = $this->rejection())`: the condition decides on the assigned value. A
+            // plain `$ok = $u->can('x');` only stores it.
+            if (($ancestor instanceof Node\Expr\Assign || $ancestor instanceof Node\Expr\AssignRef) && $ancestor->expr === $this->stack[$i + 1]) {
+                if (($this->stack[$i - 1] ?? null) instanceof Node\Stmt\Expression) {
+                    return 'value';
+                }
+
+                continue;
             }
             // Passing through these does not change what the check is: `abort_if(! $u->can('x'), 403)`.
             if ($ancestor instanceof Node\Expr\BooleanNot || $ancestor instanceof Node\Expr\BinaryOp\BooleanAnd || $ancestor instanceof Node\Expr\BinaryOp\BooleanOr
@@ -1307,6 +1485,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             'parent' => Resolution::ParentRef,
             'this' => Resolution::ThisRef,
             'typed_property', 'promoted_property' => Resolution::TypedProperty,
+            'auth_user' => Resolution::AuthUser,
             'param' => Resolution::Param,
             'container' => Resolution::Container,
             'constructor_assignment' => Resolution::ConstructorAssignment,

@@ -23,6 +23,7 @@ enum Resolution: string
     case ConstructorAssignment = 'constructor_assignment';
     case LocalAssign = 'local_assign';
     case ReturnType = 'return_type';
+    case AuthUser = 'auth_user';
     case Facade = 'facade';
     case Cast = 'cast';
     case Catch_ = 'catch';
@@ -37,7 +38,7 @@ enum Resolution: string
         return match ($this) {
             self::StaticCall, self::NewInstance, self::SelfRef, self::ParentRef, self::ThisRef,
             self::TypedProperty, self::Param, self::Container, self::Catch_ => 1.0,
-            self::ConstructorAssignment, self::LocalAssign, self::ReturnType,
+            self::ConstructorAssignment, self::LocalAssign, self::ReturnType, self::AuthUser,
             self::Facade, self::Cast => 0.8,
             self::Eloquent, self::Docblock => 0.7,
             self::Interface_ => 0.6,

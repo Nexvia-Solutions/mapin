@@ -699,7 +699,7 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `injects` | class -> class (constructor); method -> class (method injection) | `param` |
 | `binds` | class (abstract) -> class (concrete) | from container; `singleton` |
 | `resolves` | method -> class | `app(X::class)`, `resolve()`, `App::make()` |
-| `checks_permission` | method or view -> permission or module | an access check written in code (section 4.6). Meta: `mechanism` (`authorize`, `gate`, `can`, `spatie_permission`, `controller_middleware`, `custom:<call>`), `action`, `model`, `only`, `except`, `ui` (a Blade `@can`), `expr` (dynamic ability), `guard` (`strict`, `branch`, `value`), `scope` (`controller`: controller middleware, or a check inside a closure middleware) |
+| `checks_permission` | method or view -> permission or module | an access check written in code (section 4.6). Meta: `mechanism` (`authorize`, `gate`, `can`, `spatie_permission`, `controller_middleware`, `custom:<call>`), `action`, `model`, `only`, `except`, `ui` (a Blade `@can`), `expr` (dynamic ability), `guard` (`strict`, `branch`, `value`), `answers` (a `branch` check inside a function that returns a value), `scope` (`controller`: controller middleware, or a check inside a closure middleware) |
 | `checks_role` | method or view -> role | same, for role checks (`hasRole`, `@role`) |
 | `requires_role` | route or screen -> role | what the route's middleware or handler asks for; one edge per target, with the ways in meta (`mechanisms`, `via`) |
 | `defines_permission` | method -> permission | `Gate::define('name', ...)` |
@@ -746,6 +746,7 @@ Every `calls`, `instantiates`, `resolves` and `renders` edge records how the tar
 | `constructor_assignment` | untyped property assigned from a typed constructor parameter | 0.8 |
 | `local_assign` | local variable assigned from `new`, static factory or typed source in the same method | 0.8 |
 | `return_type` | one hop through a method with a declared return type | 0.8 |
+| `auth_user` | the logged-in user (`auth()->user()`, `Auth::user()`, `$request->user()`) typed as the app's user model, below | 0.8 (0.6 without a boot) |
 | `facade` | a facade's own `@method static` docblock names the return type | 0.8 |
 | `cast` | an Eloquent `$casts`/`$dates` entry, or the default `created_at`/`updated_at`/`deleted_at` cast | 0.8 |
 | `catch` | `catch (SomeException $e)` types `$e` for the block | 1.0 |
@@ -756,6 +757,18 @@ Every `calls`, `instantiates`, `resolves` and `renders` edge records how the tar
 | `unresolved` | none of the above; stored in `unresolved`, not as an edge | 0.0 |
 
 A value carried through a local variable assignment (`local_assign`) or forwarded through a relation or facade keeps the resolution kind of its underlying source; confidence is the minimum of the source's confidence and the kind above, never higher than either alone. `catch` is 1.0, not 0.8, because PHP requires every catch type to implement `Throwable`, which is a language guarantee rather than an inference.
+
+**The logged-in user.** The framework returns it as the `Authenticatable` contract (a guard's
+`user()`, the `Auth` facade) or untyped (`Request::user()`), and the app calls its own user model's
+methods on it. A `user()` call that returns one of those is typed as the user model of the guard
+it names (`auth('admin')`, `Auth::guard('admin')`, `$request->user('admin')`; none: the default
+guard), read from the booted app's `auth` config: each guard's provider model, the default guard's
+model, or `auth.providers.users.model`. Confidence 0.8, below a typed resolution: code can log a
+user of another model in by hand. Without a boot it is `App\Models\User` when the project declares
+it, at 0.6, and only for the default guard. A guard named by a variable, or one with no model, is
+not typed. The model is read once per build, so a change to the `auth` config needs `--full`. The
+first parameter of a closure given to `$this->middleware()`, when it has no type, is the request:
+the framework calls it with one.
 
 Query results report the minimum confidence along the path. Callers can filter with `min_confidence`.
 
@@ -941,11 +954,17 @@ not another check of the route. The result per route is stored in meta
 `requires_role` from the route (and mirrored on its screen), one per target.
 
 **Guard.** A check in the handler is `strict` when it stops the request (a statement, `abort_if`,
-`authorize`), `branch` when it decides an `if` or a ternary, `value` when its result is only
-returned or stored. A `value` check is reported as weak and does not count as protection. A helper's
+`authorize`), `branch` when it decides an `if` or a ternary (also through an assignment in the
+condition: `if ($denied = $this->rejection())`), `value` when its result is only returned or stored. A `value` check is reported as weak and does not count as protection. A helper's
 `value` check takes the gate of the call that reached it: `strict` through `abort_if(! $this->may())`,
 however the method that makes that call was reached (an abort stops the request from anywhere),
 `branch` through an `if`, and nothing (weak) when the call's result is only returned or stored.
+A helper's `branch` check counts the same way when the helper returns a value (a declared return
+type other than `void` or `never`, or a `return` with a value): `if ($this->hasRole('admin')) {
+return true; }` only decides what the helper answers, and the answer is what its caller acts on, or
+not. Not when the `if` it decides aborts or throws in one of its bodies (`if (! $user->can('x')) {
+abort(403); }`): that stops the request from inside the helper. Edge meta `answers: true` marks a
+check read as an answer.
 
 **Constructor.** The checks inside a closure given to `$this->middleware()` (and what the closure
 calls) count for the methods its `only` and `except` leave in, `via: controller` (`controller_hop_N`

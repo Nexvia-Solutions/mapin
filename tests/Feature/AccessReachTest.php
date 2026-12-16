@@ -14,7 +14,8 @@ use ReachFixture\StaticController;
 /*
  * How far the access analysis reaches from a route: a check two helpers away (a trait helper that
  * aborts on what another one returns), a static helper of another class, a declared check whose own
- * body is not another check, and the controller's constructor: a closure middleware with `only` and
+ * body is not another check, a branch that only decides what a helper answers, and the controller's
+ * constructor: a closure middleware with `only` and
  * `except`, and a check written in the constructor itself, which counts only when the constructor
  * runs after the route's middleware. Fixtures in tests/Fixtures/access-reach.
  */
@@ -28,6 +29,11 @@ beforeEach(function () {
 
     Route::get('/ledgers', [LedgerController::class, 'index'])->name('ledgers.index');
     Route::get('/ledgers/export', [LedgerController::class, 'export'])->name('ledgers.export');
+    Route::post('/ledgers/seal', [LedgerController::class, 'seal'])->name('ledgers.seal');
+    Route::get('/ledgers/audit', [LedgerController::class, 'audit'])->name('ledgers.audit');
+    Route::post('/ledgers/close', [LedgerController::class, 'close'])->name('ledgers.close');
+    Route::post('/ledgers/lock', [LedgerController::class, 'lock'])->name('ledgers.lock');
+    Route::post('/ledgers/reopen', [LedgerController::class, 'reopen'])->name('ledgers.reopen');
     Route::post('/ledgers/archive', [LedgerController::class, 'archive'])->name('ledgers.archive');
     Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
     Route::get('/reports/export', [ReportController::class, 'export'])->name('reports.export');
@@ -69,6 +75,17 @@ it('does not read the body of a declared check as another check', function () {
     Artisan::call('mapin:build', ['--full' => true]);
 
     expect(reach('ledgers.archive'))->toBe(['controls' => ['module:ledgers handler'], 'weak' => []]);
+});
+
+it('reads a branch that only decides what a helper answers like the answer itself', function () {
+    Artisan::call('mapin:build', ['--full' => true]);
+
+    expect(reach('ledgers.audit'))->toBe(['controls' => [], 'weak' => ['role:auditor one_hop']])
+        ->and(reach('ledgers.close'))->toBe(['controls' => ['role:auditor one_hop'], 'weak' => []])
+        ->and(reach('ledgers.lock'))->toBe(['controls' => ['permission:ledgers.lock one_hop'], 'weak' => []])
+        ->and(reach('ledgers.reopen'))->toBe(['controls' => ['role:controller one_hop'], 'weak' => []])
+        // A branch that aborts guards from inside the helper, whatever the helper returns.
+        ->and(reach('ledgers.seal'))->toBe(['controls' => ['role:auditor one_hop'], 'weak' => []]);
 });
 
 it('reads a closure middleware of the constructor for the methods it applies to', function () {

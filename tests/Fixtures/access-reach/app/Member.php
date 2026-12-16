@@ -14,6 +14,15 @@ class Member extends User
         return $this->hasRole('ledger-admin') || in_array($module, $this->modules, true);
     }
 
+    public function mayAudit(): bool
+    {
+        if ($this->hasRole('auditor')) {
+            return true;
+        }
+
+        return false;
+    }
+
     public function hasRole(string $role): bool
     {
         return $role === 'ledger-admin';

@@ -228,6 +228,7 @@ final class RouteAccessAnalyzer
                 'action' => $meta['action'] ?? null,
                 'ui' => (bool) ($meta['ui'] ?? false),
                 'scope' => self::scopeOf($meta),
+                'answers' => (bool) ($meta['answers'] ?? false),
                 'file' => $row['path'],
                 'line' => $row['line'] !== null ? (int) $row['line'] : null,
             ];
@@ -366,8 +367,10 @@ final class RouteAccessAnalyzer
                         || ($hop === 0 && $constructor !== null && ! $this->appliesFromConstructor($check['scope'], $constructor))) {
                         continue;
                     }
-                    // A helper that only returns the answer is the caller's guard when the caller acts on it.
-                    $guard = $check['guard'] === 'value' && $gate !== null && $hop > 0 ? $gate : $check['guard'];
+                    // A helper that only returns the answer is the caller's guard when the caller acts on
+                    // it, and weak when it does not. So is a branch that only decides what a helper answers.
+                    $answer = $check['guard'] === 'value' || ($check['guard'] === 'branch' && $check['answers']);
+                    $guard = $answer && $hop > 0 ? ($gate ?? 'value') : $check['guard'];
                     $found[] = $this->control($check['kind'], $check['name'], $check['mechanism'], $guard, $this->via($hop, $constructor !== null), $key, $check['file'], $check['line'], $check['action']);
                 }
                 if ($hop === $depth) {

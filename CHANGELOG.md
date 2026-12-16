@@ -6,7 +6,8 @@ All notable changes to this project are documented here. Format loosely follows
 ## [Unreleased]
 
 Upgrading: run `mapin:build --full` once, so every project class stores its constants and the
-full names of its traits; an incremental build only stores them for the files it parses again.
+full names of its traits, and every call on the logged-in user reaches the user model; an
+incremental build only does this for the files it parses again.
 
 ### Added
 
@@ -29,8 +30,33 @@ full names of its traits; an incremental build only stores them for the files it
   middleware, to ask it for its own, with no user yet, so a check written there is not counted.
   A closure middleware is no longer listed as a dynamic check. On a real app, six routes that
   showed no control now show the check of their controller's closure middleware.
+- The logged-in user is typed as the app's user model (SPEC.md section 3.3): `auth()->user()`,
+  `Auth::user()` and `$request->user()` return the `Authenticatable` contract or nothing typed,
+  so a call to one of the model's own methods on them stopped at the contract and reached no
+  method. Now it reaches the method of the user model of the guard the code names (none: the
+  default one), read from the booted app's `auth` config, with the new resolution `auth_user` at
+  confidence 0.8. Without a boot, `App\Models\User` when the project declares it, at 0.6. These
+  calls count in `callers` and `impact`, and the access analysis follows them. The request a
+  closure middleware receives untyped is typed as the request. On a real app, the calls that
+  stopped at the contract went from 1,334 to 1, and the unresolved list shrank by 63. On Bagisto,
+  with two guards and two user models, its 2 method calls on the admin guard's user reach the admin
+  model; the rest read properties.
 
 ### Fixed
+
+- A role or permission check that only decides what a helper answers (`if ($user->hasRole('admin'))
+  { return true; }` in a method that returns a value) counted as protection of every route that
+  called the helper, even when the route only stored the answer to show or hide something. It now
+  takes the gate of the call that reached the helper, like a check whose result the helper returns
+  directly (SPEC.md section 4.6). A branch that aborts or throws still counts where it is written.
+  On a real app, once the logged-in user was typed, a public route showed the role check of a
+  helper whose answer it only used to hide some figures. With this rule, at `handler_depth` 2, six
+  routes lost a control that was not one (the role checks only chose where to redirect, or which
+  lists to show), and the routes of a controller with a closure middleware show its check instead
+  of the branches of the helper that picked the redirect.
+- A call assigned inside a condition, `if ($denied = $this->rejection()) { return $denied; }`, was
+  read as a stored value, so the checks of the helper it called were weak. It is now the
+  condition's `branch`.
 
 - A check two helpers away was weak when the first helper was called as a statement: with
   `$this->authorizeX()` in the handler, and `abort_if(! $this->mayX(), 403)` inside it, what

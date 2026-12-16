@@ -23,6 +23,7 @@ final class Resolver
         private readonly SymbolIndex $index,
         private readonly array $routeKeysByName = [],
         private readonly AccessCheckDetector $access = new AccessCheckDetector,
+        private readonly AuthUsers $authUsers = new AuthUsers(null, [], 0.0),
     ) {}
 
     /**
@@ -31,7 +32,7 @@ final class Resolver
      */
     public function resolveFile(string $relativePath, array $stmts): array
     {
-        $visitor = new ReferenceVisitor($this->index, $relativePath, $this->routeKeysByName, $this->access);
+        $visitor = new ReferenceVisitor($this->index, $relativePath, $this->routeKeysByName, $this->access, $this->authUsers);
         $traverser = new NodeTraverser;
         $traverser->addVisitor($visitor);
         $traverser->traverse($stmts);

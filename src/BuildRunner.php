@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin;
 
+use Illuminate\Contracts\Config\Repository;
 use Mapin\Access\AccessCheckDetector;
 use Mapin\Extract\Blade\BladeExtractor;
 use Mapin\Extract\Blade\DirectiveScanner;
@@ -27,6 +28,7 @@ use Mapin\Functional\FunctionalLayer;
 use Mapin\Graph\Edge;
 use Mapin\Graph\NodeType;
 use Mapin\Query\GitStatus;
+use Mapin\Resolve\AuthUsers;
 use Mapin\Resolve\Resolver;
 use Mapin\Store\BuildReport;
 use Mapin\Store\SqliteStore;
@@ -300,7 +302,7 @@ final class BuildRunner
         $totalEdges += $this->extractBindings($ctx, $index, $store);
         $routeKeysByName = $store->routeKeysByName();
 
-        $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['authorization']['calls'] ?? [])));
+        $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['authorization']['calls'] ?? [])), $this->authUsers($ctx, $index));
 
         $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved): void {
             // Pass 2: resolve each file's calls/instantiates/etc, but still don't look up target
@@ -520,6 +522,21 @@ final class BuildRunner
         });
 
         return [$nodeCount, $edgeCount, $fragment->warnings];
+    }
+
+    /**
+     * The user model `auth()->user()` and `$request->user()` return, per guard: from the booted app's
+     * `auth` config, or the conventional `App\Models\User` without a boot (SPEC.md 3.3).
+     */
+    private function authUsers(ExtractionContext $ctx, SymbolIndex $index): AuthUsers
+    {
+        if (! $ctx->booted || $ctx->container === null) {
+            return AuthUsers::guessed($index);
+        }
+        $config = $ctx->container->bound('config') ? $ctx->container->make('config') : null;
+        $auth = $config instanceof Repository ? $config->get('auth') : null;
+
+        return AuthUsers::fromConfig(is_array($auth) ? $auth : []);
     }
 
     private function extractBindings(ExtractionContext $ctx, SymbolIndex $index, SqliteStore $store): int
