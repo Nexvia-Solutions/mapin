@@ -19,9 +19,30 @@ full names of its traits; an incremental build only stores them for the files it
   reads its callers again. On a real app, the checks left dynamic went from 50 places in the code
   to 7 (all of them variables), and the role checks read on routes from 106 to 507. A vendor
   class's constants are not kept, and a pure enum case has no value: both stay dynamic.
+- The access analysis reads the controller's constructor (SPEC.md section 4.6). The checks inside a
+  closure given to `$this->middleware()`, and what the closure calls, count for the methods its
+  `only` and `except` leave in (`via: controller`, `controller_hop_N`); before, the closure was only
+  listed as a dynamic check and its routes showed no control. A check written in the constructor
+  itself counts for every route of the controller when the constructor runs after the route's
+  middleware: the controller has no `getMiddleware()` (the Laravel 11 skeleton) or implements
+  `HasMiddleware`. A controller that extends `Illuminate\Routing\Controller` is built before the
+  middleware, to ask it for its own, with no user yet, so a check written there is not counted.
+  A closure middleware is no longer listed as a dynamic check. On a real app, six routes that
+  showed no control now show the check of their controller's closure middleware.
 
 ### Fixed
 
+- A check two helpers away was weak when the first helper was called as a statement: with
+  `$this->authorizeX()` in the handler, and `abort_if(! $this->mayX(), 403)` inside it, what
+  `mayX()` returns was read as a value only. A call made inside `abort_if()` stops the request
+  however its caller was reached, so it now keeps `strict`. On a real app at `handler_depth` 2,
+  37 routes have a check that went from weak to blocking.
+- The walk from a handler went into the body of a declared check (`hasModuleAccess()` on the user,
+  an overridden `can()`) and reported what it does inside as more checks of the route, such as a
+  role it compares on the way. A declared check is read where it is called; its body is
+  no longer walked. On the same app at depth 2, this removes 30 controls on 5 routes, and one
+  route that counted as protected only through them now shows unprotected: its own check is a
+  value.
 - A trait was recorded with its name as written in the class (`use GuardsShelves;`), not its full
   name, since the first version: the declaration pass read it before the name resolver reached it.
   An imported trait, the usual case, matched no class, so there was no `uses_trait` edge, a call

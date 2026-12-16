@@ -123,7 +123,7 @@ final class AccessCheckDetector
      * `$this->middleware('a')->only('index')`, called on the outermost call of the chain. Null when
      * the node is not the start of a controller middleware declaration.
      *
-     * @return array{checks: AccessCheck[], inner: Node\Expr\MethodCall}|null
+     * @return array{checks: AccessCheck[], inner: Node\Expr\MethodCall, only: string[], except: string[]}|null
      */
     public function controllerMiddleware(Node $node, callable $print): ?array
     {
@@ -153,12 +153,33 @@ final class AccessCheckDetector
             $expr = $item->value ?? null;
             if ($expr instanceof Node\Scalar\String_) {
                 $checks[] = new AccessCheck(AccessCheck::KIND_MIDDLEWARE, $expr->value, 'controller_middleware', $node->getStartLine(), only: $only, except: $except, reads: array_keys($this->reads));
-            } elseif ($expr !== null) {
+            } elseif ($expr !== null && ! $expr instanceof Node\Expr\Closure && ! $expr instanceof Node\Expr\ArrowFunction) {
+                // A closure is read from inside: its checks are the controller's (ReferenceVisitor::middlewareScope()).
                 $checks[] = new AccessCheck(AccessCheck::KIND_DYNAMIC, $print($expr), 'controller_middleware', $node->getStartLine());
             }
         }
 
-        return ['checks' => $checks, 'inner' => $call];
+        return ['checks' => $checks, 'inner' => $call, 'only' => $only, 'except' => $except];
+    }
+
+    /**
+     * Whether a call to this method is read as an access check where it is written, so its body is
+     * how that check is answered and not another check of the route: `can()`, Spatie's methods and
+     * the host's declared calls (by name, and by class when the declaration names one).
+     */
+    public function isCheckMethod(string $class, string $method): bool
+    {
+        $name = strtolower($method);
+        if (in_array($name, [...self::CAN_METHODS, ...self::SPATIE_PERMISSION_METHODS, ...self::SPATIE_ROLE_METHODS], true)) {
+            return true;
+        }
+        foreach ($this->configured[$name] ?? [] as $declared) {
+            if ($declared['class'] === null || $declared['class'] === strtolower(ltrim($class, '\\'))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return AccessCheck[] */

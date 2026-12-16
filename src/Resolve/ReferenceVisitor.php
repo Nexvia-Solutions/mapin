@@ -87,6 +87,9 @@ final class ReferenceVisitor extends NodeVisitorAbstract
     /** @var array<string, array{0:?string,1:string,2:float}> */
     private array $scope = [];
 
+    /** @var array<int, array{only: string[], except: string[]}> a closure given to `$this->middleware()` (by object id) => the methods it applies to */
+    private array $middlewareClosures = [];
+
     private ?string $namespace = null;
 
     /** @var array<string,string> */
@@ -769,7 +772,11 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $line,
             $resolution,
             $resolution !== null ? min($confidence, $resolution->baseConfidence()) : $confidence,
-            [...($member !== null ? ['member' => $member] : []), ...($edgeType === EdgeType::Calls && $this->callGate() !== null ? ['gate' => $this->callGate()] : [])],
+            [
+                ...($member !== null ? ['member' => $member] : []),
+                ...($edgeType === EdgeType::Calls && $this->callGate() !== null ? ['gate' => $this->callGate()] : []),
+                ...($edgeType === EdgeType::Calls ? $this->middlewareScope() : []),
+            ],
             array_values(array_unique($reads)),
         );
     }
@@ -1020,23 +1027,35 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         if ($middleware !== null) {
             $middleware['inner']->setAttribute('mapin_access_handled', true);
             $checks = $middleware['checks'];
+            // The checks written inside a closure middleware are read where they are, and apply to the
+            // methods the declaration names (SPEC.md section 4.6).
+            $arg = $middleware['inner']->args[0] ?? null;
+            $value = $arg instanceof Node\Arg ? $arg->value : null;
+            foreach ($value instanceof Node\Expr\Array_ ? array_map(static fn (?Node\ArrayItem $item): ?Node\Expr => $item?->value, $value->items) : [$value] as $expr) {
+                if ($expr instanceof Node\Expr\Closure || $expr instanceof Node\Expr\ArrowFunction) {
+                    $this->middlewareClosures[spl_object_id($expr)] = ['only' => $middleware['only'], 'except' => $middleware['except']];
+                }
+            }
         } else {
             $checks = $this->access->detect($node, $className, $typeOf, $print);
         }
 
         $isView = str_ends_with($this->file, '.blade.php');
         $guard = $checks === [] ? null : $this->guardKind();
+        $inMiddleware = $checks === [] ? null : $this->enclosingMiddlewareClosure();
         foreach ($checks as $check) {
             $from = $this->currentTargetKey();
+            $only = $inMiddleware['only'] ?? $check->only;
+            $except = $inMiddleware['except'] ?? $check->except;
             $meta = array_filter([
                 'mechanism' => $check->mechanism,
                 'action' => $check->action,
                 'model' => $check->model,
-                'only' => $check->only === [] ? null : $check->only,
-                'except' => $check->except === [] ? null : $check->except,
+                'only' => $only === [] ? null : $only,
+                'except' => $except === [] ? null : $except,
                 'ui' => $isView ? true : null,
                 'expr' => $check->kind === AccessCheck::KIND_DYNAMIC ? $check->name : null,
-                'scope' => $check->kind === AccessCheck::KIND_MIDDLEWARE ? 'controller' : null,
+                'scope' => $check->kind === AccessCheck::KIND_MIDDLEWARE || $inMiddleware !== null ? 'controller' : null,
                 'guard' => match (true) {
                     $check->kind === AccessCheck::KIND_MIDDLEWARE, $check->kind === AccessCheck::KIND_DEFINE => null,
                     $check->mechanism === 'authorize' => 'strict',
@@ -1055,6 +1074,39 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $this->extraNodes[$key] ??= new GraphNode($type, $nodeName, $key);
             $this->edges[] = new Edge($edgeType, $from, $key, $this->file, $check->line, meta: $meta, dependsOn: $check->reads);
         }
+    }
+
+    /**
+     * For a call or a check written inside a closure middleware: `scope: controller` and the methods it
+     * applies to, so the access analysis reads it for the routes of the controller and not as part of
+     * the constructor. Empty anywhere else.
+     *
+     * @return array<string, mixed>
+     */
+    private function middlewareScope(): array
+    {
+        $closure = $this->enclosingMiddlewareClosure();
+
+        return $closure === null ? [] : array_filter(
+            ['scope' => 'controller', 'only' => $closure['only'], 'except' => $closure['except']],
+            static fn ($v): bool => $v !== [],
+        );
+    }
+
+    /** @return array{only: string[], except: string[]}|null the closure middleware the node being visited is written in */
+    private function enclosingMiddlewareClosure(): ?array
+    {
+        if ($this->middlewareClosures === []) {
+            return null;
+        }
+        for ($i = count($this->stack) - 1; $i >= 0; $i--) {
+            $node = $this->stack[$i];
+            if (($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction) && isset($this->middlewareClosures[spl_object_id($node)])) {
+                return $this->middlewareClosures[spl_object_id($node)];
+            }
+        }
+
+        return null;
     }
 
     private const GUARD_FUNCTIONS = ['abort_if', 'abort_unless', 'throw_if', 'throw_unless'];

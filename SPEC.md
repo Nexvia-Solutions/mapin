@@ -694,12 +694,12 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `extends` | class -> class | |
 | `implements` | class -> class | |
 | `uses_trait` | class -> class | to the trait's full name however the `use` is written: imported (also in a group), qualified or in the class's own namespace |
-| `calls` | method -> method or external | `member`, `resolution`, `confidence` |
+| `calls` | method -> method or external | `member`, `resolution`, `confidence`, `gate` (`strict` or `branch` when the call's result decides something), `scope`, `only`, `except` (a call inside a closure middleware) |
 | `instantiates` | method -> class | `resolution` |
 | `injects` | class -> class (constructor); method -> class (method injection) | `param` |
 | `binds` | class (abstract) -> class (concrete) | from container; `singleton` |
 | `resolves` | method -> class | `app(X::class)`, `resolve()`, `App::make()` |
-| `checks_permission` | method or view -> permission or module | an access check written in code (section 4.6). Meta: `mechanism` (`authorize`, `gate`, `can`, `spatie_permission`, `controller_middleware`, `custom:<call>`), `action`, `model`, `only`, `except`, `ui` (a Blade `@can`), `expr` (dynamic ability), `guard` (`strict`, `branch`, `value`) |
+| `checks_permission` | method or view -> permission or module | an access check written in code (section 4.6). Meta: `mechanism` (`authorize`, `gate`, `can`, `spatie_permission`, `controller_middleware`, `custom:<call>`), `action`, `model`, `only`, `except`, `ui` (a Blade `@can`), `expr` (dynamic ability), `guard` (`strict`, `branch`, `value`), `scope` (`controller`: controller middleware, or a check inside a closure middleware) |
 | `checks_role` | method or view -> role | same, for role checks (`hasRole`, `@role`) |
 | `requires_role` | route or screen -> role | what the route's middleware or handler asks for; one edge per target, with the ways in meta (`mechanisms`, `via`) |
 | `defines_permission` | method -> permission | `Gate::define('name', ...)` |
@@ -933,13 +933,29 @@ which argument is the module, the action, the permission or the role).
 **Model.** An access check is an edge `checks_permission` or `checks_role` from the method (or the
 view) where it appears. For each route, the analysis follows the handler and `handler_depth` hops of
 `calls` edges (default 1, only confidence 0.8 or more), plus the controller's own middleware and
-that of its ancestors, plus the middleware of the route. The result per route is stored in meta
+that of its ancestors, plus the checks of their constructors that run for the route (below), plus
+the middleware of the route. The walk does not go into a declared check (a `mapin.authorization.calls`
+entry, `can()`, Spatie's methods): it is read where it is called, and its body is how it answers,
+not another check of the route. The result per route is stored in meta
 (`access_report`) and written as edges `requires_permission`, `belongs_to_module` and
 `requires_role` from the route (and mirrored on its screen), one per target.
 
 **Guard.** A check in the handler is `strict` when it stops the request (a statement, `abort_if`,
 `authorize`), `branch` when it decides an `if` or a ternary, `value` when its result is only
-returned or stored. A `value` check is reported as weak and does not count as protection.
+returned or stored. A `value` check is reported as weak and does not count as protection. A helper's
+`value` check takes the gate of the call that reached it: `strict` through `abort_if(! $this->may())`,
+however the method that makes that call was reached (an abort stops the request from anywhere),
+`branch` through an `if`, and nothing (weak) when the call's result is only returned or stored.
+
+**Constructor.** The checks inside a closure given to `$this->middleware()` (and what the closure
+calls) count for the methods its `only` and `except` leave in, `via: controller` (`controller_hop_N`
+for what it calls). A check written in the constructor itself counts for every route of the
+controller only when the constructor runs after the route's middleware, that is, when the user is
+known: the router builds a controller before the middleware only to ask it for its own, which it does
+when the controller has `getMiddleware()` (it extends `Illuminate\Routing\Controller`) and does not
+implement `HasMiddleware`. Such a constructor runs with no user yet, and a check there is not
+counted. Any other controller (the Laravel 11 skeleton's) is built when the route is dispatched. A
+class of the chain missing from the graph makes it unknown, and unknown is not counted.
 
 **Middleware.** Classified by config: `authentication_middleware` (only identifies the user),
 `access_middleware` (decides access) and the providers' own `handledMiddleware`. Anything else is

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin\Functional;
 
+use Mapin\Access\AccessCheckDetector;
 use Mapin\Functional\Contracts\AccessProvider;
 use Mapin\Store\SqliteStore;
 
@@ -15,6 +16,9 @@ use Mapin\Store\SqliteStore;
  *   router never lists: `$this->middleware()` in a constructor);
  * - the checks written in the handler, and in the methods it calls (`handler_depth` hops, one by
  *   default, the same reach the screens use to find their view);
+ * - the checks of the controller's constructor that run for the route: those inside a closure given
+ *   to `$this->middleware()` (with its `only` and `except`), and those written in the constructor
+ *   itself when the constructor runs after the route's middleware (see constructorRunsAfterMiddleware());
  * - for a screen, the checks the view itself makes (`@can`, `hasRole` in a template), kept apart:
  *   they hide a button, they do not stop a request.
  *
@@ -45,6 +49,14 @@ final class RouteAccessAnalyzer
     /** @var array<string, string[]> class key => keys of the classes it extends, nearest first */
     private array $ancestors = [];
 
+    /** @var array<string, bool> class key => whether its constructor runs after the route's middleware */
+    private array $afterMiddleware = [];
+
+    /** Tells a declared check method (`hasModuleAccess`, an overridden `can`) whose body the walk does not enter. */
+    private readonly AccessCheckDetector $checkMethods;
+
+    private \PDOStatement $metaOf;
+
     private \PDOStatement $callees;
 
     private \PDOStatement $constructorOf;
@@ -67,6 +79,7 @@ final class RouteAccessAnalyzer
         private readonly array $settings = [],
     ) {
         $this->pdo = $store->pdo();
+        $this->checkMethods = new AccessCheckDetector((array) ($settings['calls'] ?? []));
     }
 
     /**
@@ -125,6 +138,9 @@ final class RouteAccessAnalyzer
 
             if ($handler !== null) {
                 foreach ($this->handlerChecks($handler, $depth) as $check) {
+                    $controls[] = $check;
+                }
+                foreach ($this->constructorChecks($handler, (string) $handlerMethod, $depth) as $check) {
                     $controls[] = $check;
                 }
             }
@@ -211,6 +227,7 @@ final class RouteAccessAnalyzer
                 'guard' => (string) ($meta['guard'] ?? 'value'),
                 'action' => $meta['action'] ?? null,
                 'ui' => (bool) ($meta['ui'] ?? false),
+                'scope' => self::scopeOf($meta),
                 'file' => $row['path'],
                 'line' => $row['line'] !== null ? (int) $row['line'] : null,
             ];
@@ -225,6 +242,7 @@ final class RouteAccessAnalyzer
              ORDER BY t.key",
         );
         $this->constructorOf = $this->pdo->prepare('SELECT id FROM nodes WHERE key = ?');
+        $this->metaOf = $this->pdo->prepare('SELECT meta FROM nodes WHERE key = ?');
         $this->parentOf = $this->pdo->prepare("SELECT t.key FROM edges e JOIN nodes c ON c.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.type = 'extends' AND c.key = ?");
         $this->viewFile = $this->pdo->prepare(
             "SELECT src.id FROM nodes v JOIN edges e ON e.to_id = v.id AND e.type = 'declares'
@@ -292,25 +310,65 @@ final class RouteAccessAnalyzer
     {
         $this->constructorOf->execute([$handlerKey]);
         $start = $this->constructorOf->fetchColumn();
-        if ($start === false) {
+
+        return $start === false ? [] : $this->walk((int) $start, $handlerKey, $depth, null);
+    }
+
+    /**
+     * The checks of the constructors of the controller and of its ancestors that run for this method.
+     *
+     * @return array<int, array<string,mixed>>
+     */
+    private function constructorChecks(string $handlerKey, string $method, int $depth): array
+    {
+        if (! preg_match('/^method:(.*)::[^:]+$/', $handlerKey, $m)) {
             return [];
         }
-
+        $classKey = 'class:'.$m[1];
+        $whole = $this->constructorRunsAfterMiddleware($classKey);
         $found = [];
-        $seen = [(int) $start => true];
-        // Each step carries the gate of the call that reached it: `strict` at the handler itself, then
-        // the call site's own (see ReferenceVisitor::callGate()), or null when a call's result decides nothing.
-        $frontier = [[(int) $start, $handlerKey, 'strict']];
+        foreach ([$classKey, ...$this->ancestorsOf($classKey)] as $key) {
+            $constructorKey = 'method:'.substr($key, strlen('class:')).'::__construct';
+            $this->constructorOf->execute([$constructorKey]);
+            $id = $this->constructorOf->fetchColumn();
+            if ($id !== false) {
+                $found = [...$found, ...$this->walk((int) $id, $constructorKey, $depth, ['method' => $method, 'whole' => $whole])];
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Walks `calls` edges from a start node and collects the checks it meets, `$depth` hops away at most.
+     * Each step carries the gate of the call that reached it: `strict` at the start, then the call
+     * site's own (see ReferenceVisitor::callGate()), or null when a call's result decides nothing.
+     * A call made inside `abort_if()` (strict) stops the request however its caller was reached,
+     * so it keeps `strict` even under a step with no gate.
+     *
+     * For a constructor, `$constructor` has the route's method (what a closure middleware's `only` and
+     * `except` are checked against) and whether what is written in the constructor itself counts too.
+     *
+     * @param  array{method: string, whole: bool}|null  $constructor
+     * @return array<int, array<string,mixed>>
+     */
+    private function walk(int $start, string $startKey, int $depth, ?array $constructor): array
+    {
+        $found = [];
+        $seen = [$start => true];
+        $frontier = [[$start, $startKey, 'strict']];
         for ($hop = 0; $hop <= $depth; $hop++) {
             $next = [];
             foreach ($frontier as [$id, $key, $gate]) {
                 foreach ($this->checksByNode[$id] ?? [] as $check) {
-                    if ($check['ui']) {
+                    // A controller middleware Mapin cannot read is a declaration, not a check of the constructor.
+                    if ($check['ui'] || $check['mechanism'] === 'controller_middleware'
+                        || ($hop === 0 && $constructor !== null && ! $this->appliesFromConstructor($check['scope'], $constructor))) {
                         continue;
                     }
                     // A helper that only returns the answer is the caller's guard when the caller acts on it.
                     $guard = $check['guard'] === 'value' && $gate !== null && $hop > 0 ? $gate : $check['guard'];
-                    $found[] = $this->control($check['kind'], $check['name'], $check['mechanism'], $guard, $hop === 0 ? 'handler' : ($hop === 1 ? 'one_hop' : 'hop_'.$hop), $key, $check['file'], $check['line'], $check['action']);
+                    $found[] = $this->control($check['kind'], $check['name'], $check['mechanism'], $guard, $this->via($hop, $constructor !== null), $key, $check['file'], $check['line'], $check['action']);
                 }
                 if ($hop === $depth) {
                     continue;
@@ -319,24 +377,106 @@ final class RouteAccessAnalyzer
                 $gates = [];
                 $callees = [];
                 foreach ($this->callees->fetchAll(\PDO::FETCH_ASSOC) as $callee) {
+                    $meta = json_decode((string) ($callee['meta'] ?? ''), true) ?? [];
+                    if ($hop === 0 && $constructor !== null && ! $this->appliesFromConstructor(self::scopeOf($meta), $constructor)) {
+                        continue;
+                    }
                     $calleeId = (int) $callee['id'];
                     $callees[$calleeId] = (string) $callee['key'];
-                    $edgeGate = json_decode((string) ($callee['meta'] ?? ''), true)['gate'] ?? null;
+                    $edgeGate = $meta['gate'] ?? null;
                     if ($edgeGate !== null && ($gates[$calleeId] ?? null) !== 'strict') {
                         $gates[$calleeId] = $edgeGate;
                     }
                 }
                 foreach ($callees as $calleeId => $calleeKey) {
-                    if (! isset($seen[$calleeId])) {
-                        $seen[$calleeId] = true;
-                        $next[] = [$calleeId, $calleeKey, $gate !== null ? ($gates[$calleeId] ?? null) : null];
+                    if (isset($seen[$calleeId])) {
+                        continue;
                     }
+                    $seen[$calleeId] = true;
+                    // A declared check is read where it is called; its body is how it answers, not another check.
+                    if (preg_match('/^method:(.*)::([^:]+)$/', $calleeKey, $m) === 1 && $this->checkMethods->isCheckMethod($m[1], $m[2])) {
+                        continue;
+                    }
+                    $edgeGate = $gates[$calleeId] ?? null;
+                    $next[] = [$calleeId, $calleeKey, $edgeGate === 'strict' ? 'strict' : ($gate !== null ? $edgeGate : null)];
                 }
             }
             $frontier = $next;
         }
 
         return $found;
+    }
+
+    /**
+     * `$scope` is a closure middleware's, or null for what is written in the constructor itself.
+     *
+     * @param  array{only: string[], except: string[]}|null  $scope
+     * @param  array{method: string, whole: bool}  $constructor
+     */
+    private function appliesFromConstructor(?array $scope, array $constructor): bool
+    {
+        if ($scope === null) {
+            return $constructor['whole'];
+        }
+
+        return ($scope['only'] === [] || in_array($constructor['method'], $scope['only'], true))
+            && ! in_array($constructor['method'], $scope['except'], true);
+    }
+
+    /**
+     * @param  array<string,mixed>  $meta  an edge's meta
+     * @return array{only: string[], except: string[]}|null
+     */
+    private static function scopeOf(array $meta): ?array
+    {
+        return ($meta['scope'] ?? null) === 'controller'
+            ? ['only' => (array) ($meta['only'] ?? []), 'except' => (array) ($meta['except'] ?? [])]
+            : null;
+    }
+
+    private function via(int $hop, bool $fromConstructor): string
+    {
+        if ($fromConstructor) {
+            return $hop === 0 ? 'controller' : 'controller_hop_'.$hop;
+        }
+
+        return $hop === 0 ? 'handler' : ($hop === 1 ? 'one_hop' : 'hop_'.$hop);
+    }
+
+    /**
+     * Whether the route's middleware has run (so the user is known) when the constructor runs. The
+     * router builds a controller before the middleware only to ask it for its own: when the controller
+     * has `getMiddleware()` (it extends `Illuminate\Routing\Controller`) and does not implement
+     * `HasMiddleware`, whose middleware is static. Any other controller is built when the route is
+     * dispatched, after the middleware. Unknown (a class in the chain that is not in the graph): no.
+     */
+    private function constructorRunsAfterMiddleware(string $classKey): bool
+    {
+        if (isset($this->afterMiddleware[$classKey])) {
+            return $this->afterMiddleware[$classKey];
+        }
+        $hasGetMiddleware = false;
+        $chain = [$classKey, ...$this->ancestorsOf($classKey)];
+        foreach ($chain as $index => $key) {
+            $this->metaOf->execute([$key]);
+            $meta = json_decode((string) $this->metaOf->fetchColumn(), true);
+            if (! is_array($meta)) {
+                return $this->afterMiddleware[$classKey] = false;
+            }
+            foreach ((array) ($meta['interfaces'] ?? []) as $interface) {
+                if (is_string($interface) && strtolower(ltrim($interface, '\\')) === 'illuminate\routing\controllers\hasmiddleware') {
+                    return $this->afterMiddleware[$classKey] = true;
+                }
+            }
+            $methods = (array) ($meta['methods'] ?? []);
+            $this->constructorOf->execute(['method:'.substr($key, strlen('class:')).'::getMiddleware']);
+            $hasGetMiddleware = $hasGetMiddleware || isset($methods['getmiddleware']) || $this->constructorOf->fetchColumn() !== false;
+            if ($index === count($chain) - 1 && is_string($meta['parent'] ?? null) && $meta['parent'] !== '') {
+                return $this->afterMiddleware[$classKey] = false;
+            }
+        }
+
+        return $this->afterMiddleware[$classKey] = ! $hasGetMiddleware;
     }
 
     /**
