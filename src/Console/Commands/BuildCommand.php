@@ -7,9 +7,11 @@ namespace Mapin\Console\Commands;
 use Illuminate\Console\Command;
 use Illuminate\Container\Container;
 use Mapin\BuildRunner;
+use Mapin\Extract\Blade\ViewRoots;
 use Mapin\Extract\Contracts\ExtractionContext;
 use Mapin\Functional\DefaultAccessProvider;
 use Mapin\Support\MemoryLimit;
+use Mapin\Support\ProjectPaths;
 
 final class BuildCommand extends Command
 {
@@ -34,9 +36,13 @@ final class BuildCommand extends Command
         $root = base_path();
         $runner = new BuildRunner;
 
+        $viewRoots = $this->viewRoots($root);
         $projectPaths = $this->option('paths') !== null
             ? array_filter(array_map('trim', explode(',', (string) $this->option('paths'))))
             : (array) config('mapin.paths');
+        if ($this->option('paths') === null && (bool) config('mapin.auto_paths', true)) {
+            $projectPaths = ProjectPaths::merge($projectPaths, [...ProjectPaths::fromComposer($root), ...array_keys($viewRoots)]);
+        }
 
         $configuredVendorPaths = config('mapin.vendor_paths');
         $vendorPaths = is_array($configuredVendorPaths) ? $configuredVendorPaths : $runner->autoDetectVendorPaths($root);
@@ -46,9 +52,11 @@ final class BuildCommand extends Command
         // BindingExtractor needs getBindings(), which only exists on the concrete class.
         $container = $this->laravel instanceof Container ? $this->laravel : null;
 
+        // View roots are read in both modes: a file's view name must not depend on whether the
+        // build that last parsed it was booted, or an incremental build would rename it.
         $ctx = $this->option('no-boot')
-            ? new ExtractionContext($root, booted: false)
-            : new ExtractionContext($root, booted: true, router: $this->laravel->make('router'), container: $container);
+            ? new ExtractionContext($root, booted: false, viewRoots: $viewRoots)
+            : new ExtractionContext($root, booted: true, router: $this->laravel->make('router'), container: $container, viewRoots: $viewRoots);
 
         // config('mapin.extractors'): a host app or third-party plugin's own Extractor
         // implementations (SPEC.md section 4 - "registered through the service provider"),
@@ -106,5 +114,17 @@ final class BuildCommand extends Command
         }
 
         return 0;
+    }
+
+    /** @return array<string,string> */
+    private function viewRoots(string $root): array
+    {
+        try {
+            $finder = $this->laravel->make('view')->getFinder();
+        } catch (\Throwable) {
+            return ViewRoots::DEFAULT;
+        }
+
+        return ViewRoots::fromFinder($finder, $root);
     }
 }

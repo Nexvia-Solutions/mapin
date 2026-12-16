@@ -46,6 +46,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Add the application's other code to the paths above
+    |--------------------------------------------------------------------------
+    |
+    | When true, mapin:build also indexes what the application itself declares
+    | as its code: the root composer.json `autoload` (psr-4, psr-0, classmap,
+    | files; not autoload-dev, and never vendor/, database/ or tests/) and every
+    | directory inside the project it loads views from (`loadViewsFrom()`).
+    | That is where an app keeps `packages/` or `Modules/`. Set it to false to
+    | index exactly `paths`. `--paths` on the command line always means exactly.
+    |
+    */
+    'auto_paths' => true,
+
+    /*
+    |--------------------------------------------------------------------------
     | Vendor paths indexed for type resolution only
     |--------------------------------------------------------------------------
     |

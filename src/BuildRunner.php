@@ -276,7 +276,8 @@ final class BuildRunner
         // extractor table: their input is "booted router"/"booted container", not a file set), so
         // they run once per build here - now that every project class/method node exists, their
         // own edges (routes_to, uses_middleware, binds) can resolve their target IDs too.
-        [$routeNodeCount, $routeEdgeCount] = $this->extractRoutes($ctx, $index, $store, $countNewNodes);
+        [$routeNodeCount, $routeEdgeCount, $routeWarnings] = $this->extractRoutes($ctx, $index, $store, $countNewNodes);
+        $warnings = array_merge($warnings, $routeWarnings);
         $totalNodes += $routeNodeCount;
         $totalEdges += $routeEdgeCount;
         $totalEdges += $this->extractBindings($ctx, $index, $store);
@@ -417,6 +418,7 @@ final class BuildRunner
             $report->warnings,
             $discoveredPaths,
             array_map(static fn (SourceFile $f) => $f->relativePath, [...$changedFiles, ...$affectedFiles]),
+            routesRead: $ctx->router !== null,
         );
 
         return $report;
@@ -473,14 +475,14 @@ final class BuildRunner
 
     /**
      * @param  callable(array<string,int>):int  $countNewNodes
-     * @return array{0: int, 1: int} [nodes persisted, edges persisted]
+     * @return array{0: int, 1: int, 2: string[]} [nodes persisted, edges persisted, warnings]
      */
     private function extractRoutes(ExtractionContext $ctx, SymbolIndex $index, SqliteStore $store, callable $countNewNodes): array
     {
         $extractor = new RouteExtractor;
         $fragment = $extractor->extract($ctx, $index);
         if ($fragment->nodes === [] && $fragment->edges === []) {
-            return [0, 0];
+            return [0, 0, $fragment->warnings];
         }
 
         $nodeCount = 0;
@@ -497,7 +499,7 @@ final class BuildRunner
             return $store->insertEdges($fragment->edges, $nodeIds, null);
         });
 
-        return [$nodeCount, $edgeCount];
+        return [$nodeCount, $edgeCount, $fragment->warnings];
     }
 
     private function extractBindings(ExtractionContext $ctx, SymbolIndex $index, SqliteStore $store): int

@@ -5,7 +5,31 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- `auto_paths` (on by default): `mapin:build` also indexes the code the application declares as its
+  own, the root composer.json `autoload` (psr-4, psr-0, classmap, files; never `autoload-dev`,
+  `vendor/`, `database/` or `tests/`) and every directory inside the project it loads views from.
+  An app with its modules in `packages/` had 37 of its 3,417 files indexed, without a word.
+  `--paths` and `auto_paths => false` keep indexing exactly the configured paths.
+
+### Changed
+
+- A Blade file under a directory registered with `loadViewsFrom($path, 'admin')` is now the view
+  `admin::...`, the name the code renders it by, instead of a name made of its path. Before, a
+  controller rendering `admin::catalog.index` reached a view with no file and the screen had no
+  title or fields. The deepest registered directory decides, so `resources/views/vendor/admin`
+  overrides also get `admin::`. Run `mapin:build --full` after upgrading: an incremental build only
+  renames the files it parses again.
+
 ### Fixed
+
+- A controller whose constructor fails took the whole build down. To read the middleware a
+  constructor declares, Laravel builds the controller, and one that reads a setting from an empty
+  database throws (`php artisan route:list` fails the same way). Each route is now read on its
+  own: a failure keeps the middleware declared on the route, marks the route
+  `middleware_incomplete`, and leaves one warning per controller with the error (database errors
+  without their SQL and bindings) and what to do about it.
 
 - A view rendered from PHP lost the file that declares it. Resolving `view('x')` created the view
   node as a bare reference and overwrote the existing one, file included, so 508 of 927 views of a
