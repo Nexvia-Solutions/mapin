@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use FieldsFixture\BookController;
+use FieldsFixture\PanelController;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Route;
 use Mapin\Functional\Surface\SurfaceReader;
@@ -277,4 +278,70 @@ it('names the modal a field sits in as its section', function () {
     $reader = new SurfaceReader(fn (string $v) => '<div class="modal-content"><div class="modal-header"><h5 class="modal-title">New product</h5></div><input name="sku"></div>', null);
 
     expect($reader->read('x')['fields'][0]['section'])->toBe('New product');
+});
+
+/** The panel of a book: buttons that send their request from a script, to the URL a data attribute holds. */
+function panelActions(): array
+{
+    Route::get('/books/{id}/panel', [PanelController::class, 'show'])->name('books.panel');
+    Route::post('/books/{id}/archive', [PanelController::class, 'archive'])->name('books.archive');
+    Route::post('/books/{id}/prices', [PanelController::class, 'syncPrices'])->name('books.prices.sync');
+    Route::delete('/books/{id}', [PanelController::class, 'destroy'])->name('books.destroy');
+    buildFields();
+
+    return array_column(skeletonOf('books.panel')['result']['actions'], null, 'label');
+}
+
+it('sends a button to the route its data-url names, with the verb unknown', function () {
+    $a = panelActions();
+
+    expect($a['Archive'])->toMatchArray(['kind' => 'button', 'route' => 'route:POST /books/{id}/archive', 'route_name' => 'books.archive', 'by_script' => true])
+        ->and($a['Archive'])->not->toHaveKey('method')
+        ->and($a['Archive'])->not->toHaveKey('routes');
+});
+
+it('sends a button to every route its data attributes name, and to both branches of a ternary', function () {
+    $a = panelActions();
+
+    expect($a['Save prices']['routes'])->toBe(['route:PUT /books/{id}', 'route:POST /books/{id}/prices'])
+        ->and($a['Save']['routes'])->toBe(['route:PUT /books/{id}', 'route:POST /books']);
+});
+
+it('matches a url() in a data attribute by its shape, and takes the verb from data-method', function () {
+    $a = panelActions();
+
+    expect($a['Import'])->toMatchArray(['kind' => 'link', 'route' => 'route:POST /books/import', 'path' => 'books/import'])
+        ->and($a['Delete'])->toMatchArray(['route' => 'route:DELETE /books/{id}', 'method' => 'DELETE'])
+        // Without data-method, books/{id} is the PUT and the DELETE: no way to tell.
+        ->and($a['Remove'])->toMatchArray(['path' => 'books/{}'])
+        ->and($a['Remove'])->not->toHaveKey('route');
+});
+
+it('does not take a literal, a control with a destination of its own, or an element that is no action', function () {
+    $a = panelActions();
+    $store = new SqliteStore(config('mapin.storage'));
+    $count = fn (string $sql): int => (int) $store->pdo()->query($sql)->fetchColumn();
+
+    expect($a['Cover'])->not->toHaveKey('route')->and($a['Cover'])->not->toHaveKey('path')
+        // The route a data-url names and the app does not have: written, not reached.
+        ->and($a['Gone'])->toMatchArray(['route_name' => 'books.gone'])->and($a['Gone'])->not->toHaveKey('route')
+        ->and($a['Back'])->toMatchArray(['kind' => 'link', 'route' => 'route:GET /books', 'route_name' => 'books.index'])
+        ->and(count($a))->toBe(9)
+        ->and($count("SELECT COUNT(*) FROM edges e JOIN nodes a ON a.id = e.from_id WHERE e.type = 'submits_to' AND a.key LIKE 'action:books.panel#%' AND json_extract(e.meta, '$.via') = 'data'"))->toBe(7);
+});
+
+it('says on the edge which data attribute named the route', function () {
+    panelActions();
+    $store = new SqliteStore(config('mapin.storage'));
+    $meta = $store->pdo()->query("SELECT e.meta FROM edges e JOIN nodes a ON a.id = e.from_id JOIN nodes r ON r.id = e.to_id WHERE e.type = 'submits_to' AND a.key = 'action:books.panel#btn-prices' AND r.key = 'route:POST /books/{id}/prices'")->fetchColumn();
+
+    expect(json_decode((string) $meta, true))->toBe(['via' => 'data', 'attr' => 'data-url-prices', 'resolved_by' => 'route_name']);
+});
+
+it('lists in on_save every route a button reaches through its data attributes', function () {
+    panelActions();
+    $routes = array_column(skeletonOf('books.panel')['result']['on_save'], 'actions', 'route');
+
+    expect(array_keys($routes))->toEqualCanonicalizing(['route:POST /books/{id}/archive', 'route:PUT /books/{id}', 'route:POST /books/{id}/prices', 'route:POST /books', 'route:POST /books/import', 'route:DELETE /books/{id}'])
+        ->and($routes['route:PUT /books/{id}'])->toBe(['action:books.panel#btn-prices', 'action:books.panel#btn-save']);
 });

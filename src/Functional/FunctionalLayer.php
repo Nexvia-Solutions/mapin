@@ -470,6 +470,18 @@ final class FunctionalLayer
                 $found = $routes->resolve($action['target'], $action['kind'] === 'link' ? 'GET' : $action['method']);
                 $action['target_route'] = $found['key'] ?? null;
                 $action['target_via'] = $found['via'] ?? null;
+                // Where a script sends it, from its data attributes: every route they name.
+                $action['data_routes'] = [];
+                foreach ($action['target'] === null ? $action['data_targets'] : [] as $target) {
+                    $hit = $routes->resolve($target, $action['method'], $action['method'] === null);
+                    if ($hit !== null) {
+                        $action['data_routes'][$hit['key']] ??= ['via' => $hit['via'], 'attr' => $target['attr']];
+                    }
+                }
+                if ($action['data_routes'] !== []) {
+                    $action['target_route'] = (string) array_key_first($action['data_routes']);
+                    $action['target_via'] = $action['data_routes'][$action['target_route']]['via'];
+                }
             }
             unset($action);
             foreach ($read['forms'] as &$form) {
@@ -532,15 +544,22 @@ final class FunctionalLayer
         }
         foreach ($surface['actions'] as $action) {
             $key = Key::action($screenId, $action['ident']);
-            $meta = array_filter(Arr::except($action, ['ident', 'target']), static fn ($v): bool => $v !== null && $v !== [] && $v !== false);
+            $meta = array_filter(Arr::except($action, ['ident', 'target', 'data_targets', 'data_routes']), static fn ($v): bool => $v !== null && $v !== [] && $v !== false);
             if (is_array($action['target'])) {
                 $meta['target_name'] = $action['target']['route'];
                 $meta['target_path'] = $action['target']['path'];
                 $meta = array_filter($meta, static fn ($v): bool => $v !== null);
             }
+            if (($action['data_targets'] ?? []) !== []) {
+                $meta['data_targets'] = array_map(static fn (array $t): array => array_filter($t, static fn ($v): bool => $v !== null), $action['data_targets']);
+            }
             $nodes[$key] = new Node(NodeType::Action, $action['label'] ?? $action['ident'], $key, meta: $meta);
             $edges[] = new Edge(EdgeType::HasAction, $screenKey, $key);
-            if ($action['target_route'] !== null) {
+            if (($action['data_routes'] ?? []) !== []) {
+                foreach ($action['data_routes'] as $routeKey => $hit) {
+                    $edges[] = new Edge(EdgeType::SubmitsTo, $key, (string) $routeKey, meta: array_filter(['method' => $action['method'], 'via' => 'data', 'attr' => $hit['attr'], 'resolved_by' => $hit['via']]));
+                }
+            } elseif ($action['target_route'] !== null) {
                 $edges[] = new Edge(EdgeType::SubmitsTo, $key, $action['target_route'], meta: array_filter(['method' => $action['method'], 'via' => $action['kind'] === 'link' ? 'link' : 'form', 'resolved_by' => $action['target_via']]));
             }
         }

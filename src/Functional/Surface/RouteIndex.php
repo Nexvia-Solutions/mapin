@@ -32,9 +32,10 @@ final class RouteIndex
 
     /**
      * @param  array{route: ?string, path: ?string}|null  $target
+     * @param  bool  $anyVerb  the verb is not known: a path matches when one route of that shape exists, whatever its verb
      * @return array{key: string, via: string}|null the route node and how it was found; null when nothing matches or two routes do
      */
-    public function resolve(?array $target, ?string $method): ?array
+    public function resolve(?array $target, ?string $method, bool $anyVerb = false): ?array
     {
         if ($target === null) {
             return null;
@@ -46,7 +47,7 @@ final class RouteIndex
         }
         $candidates = $this->byShape[self::shape((string) $target['path'])] ?? [];
         $method = strtoupper($method ?? 'GET');
-        $matching = array_values(array_filter($candidates, static fn (array $c): bool => in_array($method, $c['methods'], true)));
+        $matching = $anyVerb ? $candidates : array_values(array_filter($candidates, static fn (array $c): bool => in_array($method, $c['methods'], true)));
         if (count($matching) === 1) {
             return ['key' => $matching[0]['key'], 'via' => 'uri'];
         }

@@ -157,7 +157,8 @@ forma habitual (ver arriba y [docs/MCP.md](docs/MCP.md)).
   vista que incluye, cada uno con la etiqueta que la página le ata (`for`, un `<label>` que lo
   envuelve, `aria-label`, el `label` de un componente), si es obligatorio, placeholder, ayuda
   (`data-help`), opciones y la pestaña o tarjeta donde está, y la ruta a la que va cada botón o
-  formulario. Las etiquetas que son claves de traducción se resuelven contra tus archivos de idioma,
+  formulario (también la de un botón cuyo script la lee de un `data-url="{{ route('...') }}"`).
+  Las etiquetas que son claves de traducción se resuelven contra tus archivos de idioma,
   en el idioma que elijas. `mapin:skeleton` junta todo eso, más el camino del menú, el acceso y las
   pantallas vecinas, en un único documento determinístico con una huella, para redactar o chequear
   la ficha de una pantalla. No llama a ningún modelo. Una etiqueta que solo está *cerca* de un campo

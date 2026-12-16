@@ -233,6 +233,7 @@ final class SurfaceReader
             'label' => $label['text'] ?? null,
             'label_i18n' => $label['i18n'] ?? null,
             'target' => $a['target'],
+            'data_targets' => $a['data_targets'] ?? [],
             'method' => $a['method'],
             'form' => $a['form'],
             'implicit' => (bool) $a['implicit'],

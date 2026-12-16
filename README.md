@@ -150,7 +150,8 @@ Boost registers its own MCP server. Mapin's is a second one, added the usual way
   (`<x-input>`, `<x-form.select>`), buttons and forms of a screen's view and of every view it
   includes, each with the label the page ties to it (`for`, a wrapping `<label>`, `aria-label`, a
   component's `label`), whether it is required, placeholder, help (`data-help`), options and the
-  tab or card it sits in, and the route each button or form goes to. Labels written as translation
+  tab or card it sits in, and the route each button or form goes to (also a button whose script
+  reads it from a `data-url="{{ route('...') }}"`). Labels written as translation
   keys are resolved against your language files, in the language you choose. `mapin:skeleton` puts
   all of it, plus the screen's menu path, access and neighbouring screens, in one deterministic
   document with a fingerprint, to write or check a screen's sheet from. No model is called. A label

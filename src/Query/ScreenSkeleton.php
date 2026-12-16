@@ -194,17 +194,20 @@ final class ScreenSkeleton
      */
     private function action(string $key, int $id, array $m): array
     {
-        $stmt = $this->store->pdo()->prepare("SELECT t.key FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'submits_to' AND e.from_id = ?");
+        $stmt = $this->store->pdo()->prepare("SELECT t.key FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'submits_to' AND e.from_id = ? ORDER BY e.id");
         $stmt->execute([$id]);
-        $route = $stmt->fetchColumn();
+        $routes = array_map('strval', $stmt->fetchAll(\PDO::FETCH_COLUMN));
+        $declared = $m['data_targets'][0] ?? [];
 
         return $this->nonNull([
             'key' => $key,
             'kind' => $m['kind'],
             'label' => $this->text($m, 'label'),
-            'route' => is_string($route) ? $route : null,
-            'route_name' => $m['target_name'] ?? null,
-            'path' => $m['target_path'] ?? null,
+            'route' => $routes[0] ?? null,
+            // A control a script sends to several routes (`data-url` and `data-url-prices`) goes to each.
+            'routes' => count($routes) > 1 ? $routes : null,
+            'route_name' => $m['target_name'] ?? $declared['route'] ?? null,
+            'path' => $m['target_path'] ?? $declared['path'] ?? null,
             'method' => $m['method'] ?? null,
             'form' => $m['form'] ?? null,
             'section' => $this->text($m, 'section'),
@@ -226,11 +229,12 @@ final class ScreenSkeleton
     {
         $byRoute = [];
         foreach ($actions as $action) {
-            $route = $action['route'] ?? null;
-            if (! is_string($route) || preg_match('/^route:([A-Z|]+) /', $route, $m) !== 1 || array_diff(explode('|', $m[1]), ['GET', 'HEAD']) === []) {
-                continue;
+            foreach ($action['routes'] ?? [$action['route'] ?? null] as $route) {
+                if (! is_string($route) || preg_match('/^route:([A-Z|]+) /', $route, $m) !== 1 || array_diff(explode('|', $m[1]), ['GET', 'HEAD']) === []) {
+                    continue;
+                }
+                $byRoute[$route][] = $action['key'];
             }
-            $byRoute[$route][] = $action['key'];
         }
         if ($byRoute === []) {
             return [];

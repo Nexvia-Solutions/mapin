@@ -18,6 +18,11 @@ final class SurfaceExtractor
 {
     private const BUTTON_INPUTS = ['submit', 'button', 'reset', 'image'];
 
+    /** A data attribute that names where a script sends the control's request: `data-url`, `data-url-prices`, `data-href`, `data-action`, `data-confirm-url` ... */
+    private const DATA_TARGET = '/^:?data-(?:[a-z0-9]+-)*(?:url|href|action|route|endpoint)(?:-[a-z0-9]+)*$/';
+
+    private const VERBS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
     private const GROUP_LAST_SEGMENTS = ['control-group', 'form-group', 'field-group', 'form-item', 'form-field', 'field'];
 
     private const SECTION_CONTAINERS = ['card', 'box', 'panel', 'panel-default', 'widget', 'accordion-item', 'form-section', 'modal-content'];
@@ -534,12 +539,20 @@ final class SurfaceExtractor
             $target ??= $form !== null ? $this->forms[$form]['target'] : null;
             $method = $form !== null ? $this->forms[$form]['method'] : null;
         }
+        // A control with nowhere to go of its own, whose script sends the request to the URL a data
+        // attribute holds: that is where it goes. The verb is the one `data-method` says, or unknown.
+        $dataTargets = $target === null ? $this->dataTargets($el) : [];
+        if ($dataTargets !== []) {
+            $verb = strtoupper(trim($el->attr('data-method') ?? ''));
+            $method = in_array($verb, self::VERBS, true) ? $verb : null;
+        }
 
         $this->actions[] = [
             'kind' => $kind,
             'id' => $el->attr('id'),
             'label_raw' => $label,
             'target' => $target,
+            'data_targets' => $dataTargets,
             'method' => $method,
             'form' => $form !== null ? $form + 1 : null,
             'sections' => $this->sectionsOf($el),
@@ -576,10 +589,8 @@ final class SurfaceExtractor
             if (preg_match('/^\x02route:(.*?)\x03/s', $raw, $m) === 1) {
                 return ['route' => $m[1], 'path' => null];
             }
-            $path = (string) preg_replace_callback('/\x02(url|v|route|t):(.*?)\x03/s', static fn (array $m): string => $m[1] === 'url' ? $m[2] : ($m[1] === 'v' ? '{}' : ''), $raw);
-            $path = (string) preg_replace('#^[a-z][a-z0-9+.-]*://[^/]*#i', '', $path);
-            $path = trim((string) preg_replace('/[?#].*$/s', '', $path), '/');
-            if ($path === '' || $path === '{}') {
+            $path = $this->pathOf($raw);
+            if ($path === null) {
                 continue;
             }
 
@@ -587,6 +598,56 @@ final class SurfaceExtractor
         }
 
         return null;
+    }
+
+    /**
+     * The URLs a control's data attributes name, in the order they are written: only values built
+     * with `route()` or `url()`, so a `data-url` holding an image, or a literal a script may never
+     * request, is not a destination. A ternary (`$edit ? route('a') : route('b')`) names both.
+     *
+     * @return array<int, array{attr: string, route: ?string, path: ?string}>
+     */
+    private function dataTargets(HtmlNode $el): array
+    {
+        $out = [];
+        foreach ($el->attrs as $name => $value) {
+            if ($value === true || preg_match(self::DATA_TARGET, $name) !== 1) {
+                continue;
+            }
+            if ($name[0] === ':') {
+                $value = $this->masker->literalOf($value);
+                if ($value === null) {
+                    continue;
+                }
+            }
+            $attr = ltrim($name, ':');
+            if (preg_match_all('/\x02route:(.*?)\x03/s', $value, $m) > 0) {
+                foreach ($m[1] as $route) {
+                    $out[$route] ??= ['attr' => $attr, 'route' => $route, 'path' => null];
+                }
+
+                continue;
+            }
+            // The masker joins the two branches of a ternary with " / ".
+            foreach (explode(' / ', $value) as $branch) {
+                if (! str_contains($branch, Text::OPEN.'url:') || ($path = $this->pathOf($branch)) === null) {
+                    continue;
+                }
+                $out['/'.$path] ??= ['attr' => $attr, 'route' => null, 'path' => $path];
+            }
+        }
+
+        return array_values($out);
+    }
+
+    /** The path of a masked URL, without scheme, host, query or fragment; null when nothing of it is known. */
+    private function pathOf(string $raw): ?string
+    {
+        $path = (string) preg_replace_callback('/\x02(url|v|route|t):(.*?)\x03/s', static fn (array $m): string => $m[1] === 'url' ? $m[2] : ($m[1] === 'v' ? '{}' : ''), $raw);
+        $path = (string) preg_replace('#^[a-z][a-z0-9+.-]*://[^/]*#i', '', $path);
+        $path = trim((string) preg_replace('/[?#].*$/s', '', $path), '/');
+
+        return $path === '' || $path === '{}' ? null : $path;
     }
 
     private function hasJsHandler(HtmlNode $el): bool

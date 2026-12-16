@@ -5,6 +5,18 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- A button or link with no destination of its own goes to the routes its script is told to send it
+  to, when they are written in a data attribute whose name has `url`, `href`, `action`, `route` or
+  `endpoint` in it (`data-url`, `data-url-prices`, `data-href`, `data-confirm-url` ...) and the
+  value is built with `route()` or `url()` (SPEC.md section 4.4). Every attribute counts, and both
+  branches of a ternary; the verb comes from `data-method`, and is unknown otherwise. The edge says
+  `via: data` and the attribute. A skeleton action that goes to more than one route lists them in
+  `routes`, and `on_save` follows each. It is read on the next build, incremental or not. On a real
+  ERP, 115 actions gained their route and none changed it; on Bagisto, which writes no such
+  attribute, nothing changed.
+
 ## [0.6.0] - 2026-12-16
 
 Upgrading: run `mapin:build --full` once, so every JS file is read again with the new rules,

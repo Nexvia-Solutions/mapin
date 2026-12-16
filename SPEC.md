@@ -731,6 +731,30 @@ What it showed, and where the fix belongs:
   Reading a repository's writes as writes on its `model()` would be a rule for one library
   (`prettus/l5-repository`), and is left as a proposal.
 
+### 1.34 Controls that say where their script sends them (2026-12-16, in Vendor ERP and Bagisto)
+
+The data-attribute convention of section 4.4, on the same ERP as 1.33 at a branch where 49 buttons
+sent by a script were made to declare their route in a `data-url` (or a `data-url-*` for a second
+request), and on Bagisto, comparing a `--full` build of this version against one of the version
+before.
+
+| Measure | ERP | Bagisto |
+|---|---|---|
+| Actions | 3,779 | 213 |
+| With a route, before and after | 1,827 to 1,942 | 53 to 53 |
+| Actions that gained a route; that changed it | 115; 0 | 0; 0 |
+| Of them, the 49 the branch declared | 49 | |
+| Going to more than one route | 16 | 0 |
+| Declared and naming a route the application does not have | 0 | 0 |
+| Routes that change data reached from a screen | 444 to 510 | 52 to 52 |
+| Full build | 70.1 s to 69.1 s | 33.2 s to 31.8 s |
+
+The other 66 actions that gained a route already had a `data-url`, a `data-action` or a named one
+(`data-confirm-url`, `data-candidates-url`) before the branch. Bagisto has no data attribute built
+with `route()` or `url()`, so nothing of it changes. Neither
+application uses `action()` in a view, and neither concatenates inside `url()` (`url('/a/'.$id)`,
+which the Blade reader does not follow, in a data attribute or anywhere else).
+
 ## 2. Architecture
 
 Pipeline, run by `mapin:build`:
@@ -824,7 +848,7 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `requires_permission` | screen -> permission | from an `AccessProvider`; `source` in meta |
 | `has_field` | screen -> field | every field of the screen's main view and of the views it includes |
 | `has_action` | screen -> action | every button, button-like link and form of the screen |
-| `submits_to` | action -> route | when the form's `action`, the button's `formaction` or the link's `href` resolves to a route: by route name, or by URI and HTTP verb (a `@method('PUT')` counts). `method`, `via` (`form` or `link`) and `resolved_by` (`route_name` or `uri`) in meta |
+| `submits_to` | action -> route | when the form's `action`, the button's `formaction` or the link's `href` resolves to a route: by route name, or by URI and HTTP verb (a `@method('PUT')` counts). A control with none of them goes to every route its URL data attributes name (`data-url`, `data-url-*`, `data-href`, `data-action` ...). `method`, `via` (`form`, `link` or `data`), `attr` (the data attribute, with `via: data`) and `resolved_by` (`route_name` or `uri`) in meta |
 
 ### 3.3 Resolution kinds and confidence
 
@@ -989,7 +1013,9 @@ Stage 2 of the functional layer reads what a screen asks of its user: its fields
 
 **Actions.** `<button>` (submit inside a form unless `type="button"`), `<input type=submit|button|image>`, a link that looks like a button (`class="btn"`, `btn-*`, `role="button"`) and a button component. A button that only drives the page (closing a modal, switching a tab, opening a dropdown) is left out. A form with fields and no submit control gets an implicit `submit` action (`implicit: true`), because it still submits (Enter, or a script). `js: true` marks an element with `onclick`, `@click`, `wire:click` and the like: what it does is in a script Mapin does not read. A plain link is not an action; where the screen leads comes from the `links_route` edges of its views.
 
-**Where an action goes (`submits_to`).** A form's `action`, a submit button's `formaction` or a link's `href` is resolved to a route: a `route('name')` by name, a path (a literal one or `url('/p')`) by URI and HTTP verb, with a `{param}` and a runtime part matching alike. The verb of a form is its `method`, or the one a `@method('PUT')` says. A button of `type="button"` goes nowhere on its own and gets no target.
+**Where an action goes (`submits_to`).** A form's `action`, a submit button's `formaction` or a link's `href` is resolved to a route: a `route('name')` by name, a path (a literal one or `url('/p')`) by URI and HTTP verb, with a `{param}` and a runtime part matching alike. The verb of a form is its `method`, or the one a `@method('PUT')` says. A button of `type="button"` goes nowhere on its own, unless it says where its script sends the request.
+
+**The data-attribute convention.** A control with no `href`, `formaction` or form `action` of its own, whose script sends a request, can declare where in a data attribute whose name has `url`, `href`, `action`, `route` or `endpoint` as one of its dash-separated words: `data-url`, `data-url-prices`, `data-href`, `data-action`, `data-confirm-url`. Only a value built with `route()` or `url()` counts, so a `data-url` holding an image or a literal a script may never request is not a destination. The control goes to every route its attributes name, in the order they are written, and to both branches of a `$edit ? route('a') : route('b')`. The verb is the one `data-method` says, and unknown otherwise: a route name needs no verb, and a path matches only when one route has its shape. A control that has a destination of its own keeps it and its data attributes are not read. `action()` is not read (neither application measured uses it in a view). Each edge says `via: data` and the attribute in `attr`; the action's node keeps every attribute it read in `data_targets`, also the ones that name a route the application does not have.
 
 **What is not read.** JSX and Vue single-file components (the React POS of one host is the case that matters: stage 2 does not read it); fields written by a script; a view whose name is computed at runtime or that belongs to a package Mapin has no file for (each is a `limit` of the screen, see 4.5); a controller that renders one of several views by a condition (only the first is read); the layout. A tag opened in both branches of an `@if` leaves the tree one level deeper than the page, so the card or label around a field can be off; the field itself is still found.
 
@@ -1005,7 +1031,8 @@ screen        key, title, uri, route_name, view, layout, controller, method, sou
 access        modules, permissions
 forms         index, id, method, route / route_name / path, fields (count)
 fields        key, name, type, label, label_source, label_candidate, required, placeholder, help, options, section, form ...
-actions       key, kind, label, route, route_name, path, method, form, section, implicit, by_script
+actions       key, kind, label, route, routes (when it goes to more than one), route_name, path, method,
+              form, section, implicit, by_script
 connections   links_to, reached_from (screens, up to 50 each, and the totals)
 on_save       per route that changes data and that an action goes to: route, actions, and what it
               does (writes, tables, events, jobs, observers, mails, notifications, http, redirects,
