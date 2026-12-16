@@ -40,6 +40,9 @@ beforeEach(function () {
     Route::get('/books-export', [BookController::class, 'export'])->name('books.export');
     Route::post('/books-dynamic', [BookController::class, 'dynamic'])->name('books.dynamic');
 
+    Route::post('/books/reopen', [BookController::class, 'reopen'])->name('books.reopen');
+    Route::post('/books/peek', [BookController::class, 'peek'])->name('books.peek');
+
     Route::get('/loans', [LoanController::class, 'index'])->name('loans.index');
     Route::post('/loans', [LoanController::class, 'store'])->name('loans.store');
     Route::post('/loans/renew', [LoanController::class, 'renew'])->name('loans.renew');
@@ -155,6 +158,20 @@ it('does not count a route as protected when nothing asks, or when the check is 
     expect($dynamic['protected'])->toBeTrue()
         ->and($dynamic['controls'][0]['kind'])->toBe('dynamic')
         ->and($dynamic['controls'][0]['name'])->toContain('ability');
+});
+
+it('counts the check of a helper that only returns a boolean when the caller acts on it', function () {
+    Artisan::call('mapin:build', ['--full' => true]);
+
+    $reopen = accessRecord('books.reopen');
+    expect($reopen['protected'])->toBeTrue()
+        ->and(accessControls($reopen))->toBe(['permission:books.reopen'])
+        ->and($reopen['controls'][0]['guard'])->toBe('strict')
+        ->and($reopen['controls'][0]['via'])->toBe('one_hop');
+
+    // The answer is stored and never used to stop anything: still weak.
+    $peek = accessRecord('books.peek');
+    expect($peek['protected'])->toBeFalse()->and($peek['weak'])->toHaveCount(1);
 });
 
 it('applies a controller\'s own middleware, only and except included, and its parent\'s', function () {

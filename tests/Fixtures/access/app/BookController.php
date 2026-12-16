@@ -64,4 +64,23 @@ class BookController
     {
         abort_unless(auth()->user()->hasPermissionTo('books.edit'), 403);
     }
+
+    public function reopen(): mixed
+    {
+        abort_unless($this->mayReopen(), 403);
+
+        return redirect()->back();
+    }
+
+    public function peek(): mixed
+    {
+        $allowed = $this->mayReopen();
+
+        return view('ax.books.index', ['allowed' => $allowed]);
+    }
+
+    private function mayReopen(): bool
+    {
+        return auth()->user()->can('books.reopen');
+    }
 }

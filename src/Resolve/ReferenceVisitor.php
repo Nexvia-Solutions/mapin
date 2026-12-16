@@ -732,9 +732,22 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $line,
             $resolution,
             $resolution !== null ? min($confidence, $resolution->baseConfidence()) : $confidence,
-            $member !== null ? ['member' => $member] : [],
+            [...($member !== null ? ['member' => $member] : []), ...($edgeType === EdgeType::Calls && $this->callGate() !== null ? ['gate' => $this->callGate()] : [])],
             array_values(array_unique($reads)),
         );
+    }
+
+    /**
+     * `strict` or `branch` when the result of this call decides something (`abort_if(! $this->may(), 403)`,
+     * `if ($this->may())`), null otherwise, a call made as a plain statement or whose result is only
+     * returned included. The access analysis uses it to count the checks of a helper that only
+     * returns a boolean as the guard of the method that calls it.
+     */
+    private function callGate(): ?string
+    {
+        $kind = $this->guardKind(true);
+
+        return $kind === 'value' ? null : $kind;
     }
 
     private function currentTargetKey(): string
@@ -1016,12 +1029,13 @@ final class ReferenceVisitor extends NodeVisitorAbstract
      * the request; `value`: it is returned, assigned or passed on, so it only answers a question.
      * A report that counts a route as protected has to be able to tell these apart.
      */
-    private function guardKind(): string
+    private function guardKind(bool $callSite = false): string
     {
         for ($i = count($this->stack) - 2; $i >= 0; $i--) {
             $ancestor = $this->stack[$i];
             if ($ancestor instanceof Node\Stmt\Expression) {
-                return 'strict';
+                // A call made as a statement throws away what it returns: it only guards by failing itself.
+                return $callSite ? 'value' : 'strict';
             }
             if ($ancestor instanceof Node\Expr\FuncCall && $ancestor->name instanceof Node\Name
                 && in_array(strtolower($ancestor->name->toString()), self::GUARD_FUNCTIONS, true)) {

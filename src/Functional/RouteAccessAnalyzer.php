@@ -220,7 +220,7 @@ final class RouteAccessAnalyzer
     private function prepare(): void
     {
         $this->callees = $this->pdo->prepare(
-            "SELECT t.id, t.key FROM edges e JOIN nodes t ON t.id = e.to_id
+            "SELECT t.id, t.key, e.meta FROM edges e JOIN nodes t ON t.id = e.to_id
              WHERE e.type = 'calls' AND e.from_id = ? AND t.type = 'method' AND (e.confidence IS NULL OR e.confidence >= ?)
              ORDER BY t.key",
         );
@@ -298,25 +298,38 @@ final class RouteAccessAnalyzer
 
         $found = [];
         $seen = [(int) $start => true];
-        $frontier = [[(int) $start, $handlerKey]];
+        // Each step carries the gate of the call that reached it: `strict` at the handler itself, then
+        // the call site's own (see ReferenceVisitor::callGate()), or null when a call's result decides nothing.
+        $frontier = [[(int) $start, $handlerKey, 'strict']];
         for ($hop = 0; $hop <= $depth; $hop++) {
             $next = [];
-            foreach ($frontier as [$id, $key]) {
+            foreach ($frontier as [$id, $key, $gate]) {
                 foreach ($this->checksByNode[$id] ?? [] as $check) {
                     if ($check['ui']) {
                         continue;
                     }
-                    $found[] = $this->control($check['kind'], $check['name'], $check['mechanism'], $check['guard'], $hop === 0 ? 'handler' : ($hop === 1 ? 'one_hop' : 'hop_'.$hop), $key, $check['file'], $check['line'], $check['action']);
+                    // A helper that only returns the answer is the caller's guard when the caller acts on it.
+                    $guard = $check['guard'] === 'value' && $gate !== null && $hop > 0 ? $gate : $check['guard'];
+                    $found[] = $this->control($check['kind'], $check['name'], $check['mechanism'], $guard, $hop === 0 ? 'handler' : ($hop === 1 ? 'one_hop' : 'hop_'.$hop), $key, $check['file'], $check['line'], $check['action']);
                 }
                 if ($hop === $depth) {
                     continue;
                 }
                 $this->callees->execute([$id, self::MIN_CONFIDENCE]);
+                $gates = [];
+                $callees = [];
                 foreach ($this->callees->fetchAll(\PDO::FETCH_ASSOC) as $callee) {
                     $calleeId = (int) $callee['id'];
+                    $callees[$calleeId] = (string) $callee['key'];
+                    $edgeGate = json_decode((string) ($callee['meta'] ?? ''), true)['gate'] ?? null;
+                    if ($edgeGate !== null && ($gates[$calleeId] ?? null) !== 'strict') {
+                        $gates[$calleeId] = $edgeGate;
+                    }
+                }
+                foreach ($callees as $calleeId => $calleeKey) {
                     if (! isset($seen[$calleeId])) {
                         $seen[$calleeId] = true;
-                        $next[] = [$calleeId, (string) $callee['key']];
+                        $next[] = [$calleeId, $calleeKey, $gate !== null ? ($gates[$calleeId] ?? null) : null];
                     }
                 }
             }
