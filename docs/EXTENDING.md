@@ -128,9 +128,10 @@ and resolved through the container, like `extractors`:
 ],
 ```
 
-Mapin runs every access provider for every screen and merges the answers. It ships no menu provider:
-a menu can live in a Blade partial, a config array, a database table or a JS file, and a guessed menu
-looks real and is not.
+Mapin runs every access provider for every screen and merges the answers. It guesses no menu: a menu
+can live in a Blade partial, a config array, a database table or a JS file, and a guessed menu looks
+real and is not. A menu or an ACL kept in an array needs no class, only a mapping (see "A menu or an
+ACL you already declare as an array" below).
 
 ### `MenuProvider`
 
@@ -187,6 +188,63 @@ final class ShopModules implements AccessProvider
 `RouteInfo` carries the route's method, URI (no leading slash, parameters as written, `orders/{id}`),
 name, middleware as written and action. The answers become `module` and `permission` nodes and
 `belongs_to_module` and `requires_permission` edges from the screen.
+
+A `PermissionRef` may also say what a person reads for it and which permission it belongs under:
+`new PermissionRef('catalog.products.edit', 'custom', label: 'Edit products', parent: 'catalog.products')`.
+Both go to the permission node's meta, and a `child_of` edge joins it to its parent when the parent is
+in the graph too. A provider that leaves them out works as before.
+
+### A menu or an ACL you already declare as an array
+
+Many applications keep the menu and the permissions in arrays: a config key, or a `menu.php` that each
+package merges into one. For those there is nothing to write but a mapping that says which array and
+which field is which:
+
+```php
+'functional' => [
+    'declared_menus' => [
+        ['config' => 'menu.admin', 'files' => ['packages/*/src/Config/menu.php'],
+         'key' => 'key', 'label' => 'name', 'route' => 'route', 'icon' => 'icon', 'sort' => 'sort'],
+    ],
+    'declared_access' => [
+        ['config' => 'acl', 'files' => ['packages/*/src/Config/acl.php'],
+         'key' => 'key', 'label' => 'name', 'route' => 'route', 'when_middleware' => ['admin']],
+    ],
+],
+```
+
+A mapping is enough to turn its reader on: `DeclaredMenuProvider` and `DeclaredAccessProvider` run
+without being listed in `menu_providers` or `access_providers`.
+
+**Where the array comes from.** The value of `config` in the running application, when that key holds
+a non-empty array: it already has what every package merged into it. Otherwise the `files` (globs
+relative to the project root, merged in path order), read as PHP that returns literal arrays, without
+running them. A literal, a concatenation of literals and `Foo::class` are read; `__('key')` and
+`trans('key')` are read as their key; anything else (a variable, `config()`, `env()`, a call) is read
+as null and never guessed.
+
+**Fields.** Every field has a default: `key` => `'key'`, `label` => `'label'`, `route` => `'route'`,
+`url` => `'url'`, `icon` => `'icon'`, `children` => `'children'`, `parent` => `'dotted'`. `sort` has
+none: without it the declared order is kept. A field that holds a list (`'route' => ['a', 'b']`)
+counts all its values for access and the first one for a menu entry. A label that is a translation
+key is translated in the build language (`functional.locale`) when the language files have it.
+
+**Hierarchy.** A row nested in another's `children` belongs to it. Otherwise `parent` says how to find
+its parent: `'dotted'` (the default) takes the longest dotted prefix of its key that is the key of
+another row, so `sales.orders.view` belongs to `sales.orders`; the name of a field (`'parent' =>
+'parent_key'`) takes the row whose key that field holds; `null` makes every row a root.
+
+**Access.** Each entry of an access array lists the routes it covers in `route`, by name, with `*` for
+a pattern (`orders.*`). `as` says what the entries are: `permission` (the default), `module` or
+`role`. An ACL is only a requirement where the middleware that checks it runs, so `when_middleware`
+names that middleware (the name as the route lists it, without parameters) and an entry counts only
+on a route that runs it. That middleware is then reported as handled, not unclassified, on every
+route that runs it, whether the array lists the route or not. Without `when_middleware` every route
+the array names counts. A permission read this way has `source: declared` and keeps its label and its
+parent.
+
+A menu whose entries come from a database or from code that decides at runtime is not a declared
+array: write a `MenuProvider` for it.
 
 ### Asking
 

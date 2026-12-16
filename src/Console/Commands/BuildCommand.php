@@ -9,6 +9,8 @@ use Illuminate\Container\Container;
 use Mapin\BuildRunner;
 use Mapin\Extract\Blade\ViewRoots;
 use Mapin\Extract\Contracts\ExtractionContext;
+use Mapin\Functional\DeclaredAccessProvider;
+use Mapin\Functional\DeclaredMenuProvider;
 use Mapin\Functional\DefaultAccessProvider;
 use Mapin\Support\MemoryLimit;
 use Mapin\Support\ProjectPaths;
@@ -71,14 +73,18 @@ final class BuildCommand extends Command
         // (SPEC.md section 4.3), resolved through the container for the same reason. Read key by
         // key because mergeConfigFrom() is shallow: a host that publishes only one of them still
         // gets the default for the other.
-        $menuProviders = array_map(
-            fn (string $class) => $this->laravel->make($class),
-            (array) config('mapin.functional.menu_providers', []),
-        );
-        $accessProviders = array_map(
-            fn (string $class) => $this->laravel->make($class),
-            (array) config('mapin.functional.access_providers', [DefaultAccessProvider::class]),
-        );
+        // A declared menu or access mapping is enough to turn its reader on: listing the class
+        // as well is allowed, and it still runs once.
+        $menuClasses = (array) config('mapin.functional.menu_providers', []);
+        if ((array) config('mapin.functional.declared_menus', []) !== [] && ! in_array(DeclaredMenuProvider::class, $menuClasses, true)) {
+            $menuClasses[] = DeclaredMenuProvider::class;
+        }
+        $accessClasses = (array) config('mapin.functional.access_providers', [DefaultAccessProvider::class]);
+        if ((array) config('mapin.functional.declared_access', []) !== [] && ! in_array(DeclaredAccessProvider::class, $accessClasses, true)) {
+            $accessClasses[] = DeclaredAccessProvider::class;
+        }
+        $menuProviders = array_map(fn (string $class) => $this->laravel->make($class), $menuClasses);
+        $accessProviders = array_map(fn (string $class) => $this->laravel->make($class), $accessClasses);
 
         $report = $runner->run(
             $root,

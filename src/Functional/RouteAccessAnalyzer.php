@@ -105,7 +105,7 @@ final class RouteAccessAnalyzer
                     $controls[] = $this->control('module', $module->slug, $module->mechanism, 'middleware', 'middleware', source: $module->label);
                 }
                 foreach ($access->permissions as $permission) {
-                    $controls[] = $this->control('permission', $permission->name, $permission->mechanism, 'middleware', 'middleware', source: $permission->source);
+                    $controls[] = $this->control('permission', $permission->name, $permission->mechanism, 'middleware', 'middleware', source: $permission->source, label: $permission->label, parent: $permission->parent);
                 }
                 foreach ($access->roles as $role) {
                     $controls[] = $this->control('role', $role->name, $role->mechanism, 'middleware', 'middleware', source: $role->source);
@@ -378,7 +378,7 @@ final class RouteAccessAnalyzer
     }
 
     /** @return array<string,mixed> */
-    private function control(string $kind, string $name, string $mechanism, string $guard, string $via, ?string $through = null, ?string $file = null, ?int $line = null, ?string $action = null, ?string $source = null): array
+    private function control(string $kind, string $name, string $mechanism, string $guard, string $via, ?string $through = null, ?string $file = null, ?int $line = null, ?string $action = null, ?string $source = null, ?string $label = null, ?string $parent = null): array
     {
         return [
             'kind' => $kind,
@@ -391,7 +391,7 @@ final class RouteAccessAnalyzer
             'line' => $line,
             'action' => $action,
             'source' => $source,
-        ];
+        ] + array_filter(['label' => $label, 'parent' => $parent], static fn (?string $v): bool => $v !== null);
     }
 
     /** `access` (a control by itself), `authentication`, `handled` (a provider read it) or `unclassified`. */

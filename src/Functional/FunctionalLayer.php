@@ -619,6 +619,14 @@ final class FunctionalLayer
             }
         }
 
+        // A declared permission says which one it belongs under: `child_of` when both are on a route.
+        foreach ($nodes as $key => $node) {
+            $parent = $node->type === NodeType::Permission ? ($node->meta['parent'] ?? null) : null;
+            if (is_string($parent) && isset($nodes[Key::permission($parent)]) && Key::permission($parent) !== $key) {
+                $edges[] = new Edge(EdgeType::ChildOf, $key, Key::permission($parent));
+            }
+        }
+
         // Written in two steps because insertEdges needs the ids of nodes that did not exist before this call.
         $this->store->upsertNodes(array_values($nodes), null);
         $keys = array_values(array_unique([
@@ -663,8 +671,13 @@ final class FunctionalLayer
                 $source ??= $control['source'];
             }
             $label = $type === NodeType::Module ? $source : null;
+            $declared = ['label' => null, 'parent' => null];
+            foreach ($controls as $control) {
+                $declared['label'] ??= $control['label'] ?? null;
+                $declared['parent'] ??= $control['parent'] ?? null;
+            }
             $nodes[$targetKey] ??= new Node($type, $label ?? $name, $targetKey, meta: match ($type) {
-                NodeType::Permission => ['source' => $source ?? 'code'],
+                NodeType::Permission => ['source' => $source ?? 'code'] + array_filter($declared, static fn (?string $v): bool => $v !== null),
                 NodeType::Module => array_filter(['label' => $label]),
                 default => [],
             });

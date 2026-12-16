@@ -727,6 +727,8 @@ final class SqliteStore
         // The route-level access edges belong to routes, which survive the build, so they have to
         // go explicitly; screens and menu items take their own edges with them.
         $this->pdo->exec("DELETE FROM edges WHERE type IN ('requires_permission', 'belongs_to_module', 'requires_role')");
+        // And so does the tree of declared permissions, written again from what the routes ask for.
+        $this->pdo->exec("DELETE FROM edges WHERE type = 'child_of' AND from_id IN (SELECT id FROM nodes WHERE type = 'permission')");
         $this->pdo->exec("DELETE FROM nodes WHERE type IN ('screen', 'menu_item', 'field', 'action')");
     }
 

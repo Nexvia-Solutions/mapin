@@ -170,6 +170,13 @@ return [
     | 'help_attributes': attributes whose value is the help text of a field. `data-help` is the
     |   convention; `data-ayuda` is the same in Spanish.
     |
+    | 'declared_menus' and 'declared_access': a menu, an ACL, a module or role map your
+    |   application already declares as an array (a config key, or a file that returns one), read
+    |   through a short mapping instead of a provider class. A mapping turns its reader on. Example:
+    |       'declared_menus' => [['config' => 'menu.admin', 'label' => 'name', 'sort' => 'sort']],
+    |       'declared_access' => [['config' => 'acl', 'label' => 'name', 'when_middleware' => ['admin']]],
+    |   See docs/EXTENDING.md for every field.
+    |
     */
     'functional' => [
         'locale' => null,
@@ -179,6 +186,8 @@ return [
         'access_providers' => [
             DefaultAccessProvider::class,
         ],
+        'declared_menus' => [],
+        'declared_access' => [],
     ],
 
     /*

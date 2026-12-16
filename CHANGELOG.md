@@ -48,6 +48,19 @@ All notable changes to this project are documented here. Format loosely follows
   `vendor/`, `database/` or `tests/`) and every directory inside the project it loads views from.
   An app with its modules in `packages/` had 37 of its 3,417 files indexed, without a word.
   `--paths` and `auto_paths => false` keep indexing exactly the configured paths.
+- Declared arrays (SPEC.md section 4.3): a menu, an ACL, a module or role map the application
+  already declares as an array is read through a short mapping in `mapin.functional.declared_menus`
+  and `mapin.functional.declared_access`, with no provider class to write. The array comes from the
+  booted config key, which also holds what several packages merged into it, or else from the files
+  the mapping names, read as literal arrays without running them (`__('key')` is read as its key, any
+  other call as nothing). The hierarchy comes from nesting, a parent field or the dotted key; labels
+  are translated. An access entry counts only on a route that runs the middleware that enforces it
+  (`when_middleware`), and that middleware is reported as handled. A mapping turns its reader on
+  (`DeclaredMenuProvider`, `DeclaredAccessProvider`). On an e-commerce app with a menu and an ACL
+  in config, two mappings gave it a menu and the permission of almost every admin screen.
+- `PermissionRef` takes an optional `label` and `parent` (added at the end of the constructor, so a
+  provider written for the current one keeps working). They are stored in the permission node's meta,
+  and a `child_of` edge joins a permission to its parent when both are in the graph.
 
 - The field reader reads forms written inside a `<script>` that holds a template: Vue's
   `text/x-template`, `text/html`, Handlebars, Mustache and the like. A framework renders them into
