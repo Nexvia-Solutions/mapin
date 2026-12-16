@@ -131,7 +131,7 @@ final class PhpExtractor implements Extractor
 
         foreach ($declarations->functions as $name => $return) {
             $key = Key::function_($name);
-            $nodes[] = new GraphNode(NodeType::Function_, $name, $key, $file->relativePath, meta: ['return' => $return]);
+            $nodes[] = new GraphNode(NodeType::Function_, $name, $key, $file->relativePath, $declarations->functionLines[$name] ?? null, ['return' => $return]);
             $edges[] = new Edge(EdgeType::Declares, $fileKey, $key);
         }
 
@@ -160,7 +160,7 @@ final class PhpExtractor implements Extractor
             foreach ($class->methods as $info) {
                 $name = $info['name'];
                 $methodKey = Key::method($class->fqcn, $name);
-                $methodNodes[] = new GraphNode(NodeType::Method, $name, $methodKey, $file->relativePath, meta: $info);
+                $methodNodes[] = new GraphNode(NodeType::Method, $name, $methodKey, $file->relativePath, $class->methodLines[strtolower($name)] ?? null, $info);
                 $edges[] = new Edge(EdgeType::Declares, $classKey, $methodKey);
 
                 // The method body already told DeclarationVisitor which model an Eloquent relation

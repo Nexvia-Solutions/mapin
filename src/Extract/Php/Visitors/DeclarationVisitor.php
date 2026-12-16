@@ -31,6 +31,9 @@ final class DeclarationVisitor extends NodeVisitorAbstract
     /** @var array<string, ?string> lowercase function name => return type */
     public array $functions = [];
 
+    /** @var array<string, int> lowercase function name => line where it is declared */
+    public array $functionLines = [];
+
     /** @var ClassMeta[] */
     private array $stack = [];
 
@@ -282,7 +285,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             'return' => $return,
             'static' => $node->isStatic(),
             'params' => $params,
-        ]);
+        ], $node->getStartLine());
 
         if (strtolower($node->name->toString()) === '__construct' && $node->stmts !== null) {
             $this->scanConstructorAssignments($class, $node->stmts, $params);
@@ -361,5 +364,6 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             }
         }
         $this->functions[strtolower($name)] = $return;
+        $this->functionLines[strtolower($name)] = $node->getStartLine();
     }
 }
