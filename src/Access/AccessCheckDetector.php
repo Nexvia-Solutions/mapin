@@ -38,6 +38,18 @@ final class AccessCheckDetector
     /** @var array<string, array<int, array{name:string, class:?string, checks: array<int, array{kind:string, arg:int, action_arg:?int}>}>> lowercase method name => declared calls */
     private array $configured = [];
 
+    /** @var array<string, Node\Expr> the constants of the class being read that hold a string or an array of strings, by name */
+    private array $constants = [];
+
+    /** The class constants `self::NAME` and `static::NAME` can mean in the file being read; the visitor sets them as it enters a class.
+     *
+     * @param  array<string, Node\Expr>  $constants
+     */
+    public function useConstants(array $constants): void
+    {
+        $this->constants = $constants;
+    }
+
     /** @param array<int, array<string,mixed>> $configuredCalls `mapin.authorization.calls` */
     public function __construct(array $configuredCalls = [])
     {
@@ -261,6 +273,12 @@ final class AccessCheckDetector
             }
 
             return [$names, $complete];
+        }
+
+        if ($expr instanceof Node\Expr\ClassConstFetch && $expr->class instanceof Node\Name && $expr->name instanceof Node\Identifier
+            && in_array(strtolower($expr->class->toString()), ['self', 'static'], true)
+            && isset($this->constants[$expr->name->toString()])) {
+            return $this->literals($this->constants[$expr->name->toString()], $splitPipes);
         }
 
         return [[], false];

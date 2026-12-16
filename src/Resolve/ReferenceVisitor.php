@@ -121,6 +121,17 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 ? $node->namespacedName->toString()
                 : 'anonymous@'.$this->file.':'.$node->getStartLine();
             $this->classStack[] = $fqcn;
+            $constants = [];
+            foreach ($node->stmts as $member) {
+                if ($member instanceof Node\Stmt\ClassConst) {
+                    foreach ($member->consts as $const) {
+                        if ($const->value instanceof Node\Scalar\String_ || $const->value instanceof Node\Expr\Array_) {
+                            $constants[$const->name->toString()] = $const->value;
+                        }
+                    }
+                }
+            }
+            $this->access->useConstants($constants);
             $this->emitTableMapping($fqcn, $node->getStartLine());
         }
         if ($node instanceof Node\Stmt\ClassMethod) {
@@ -195,6 +206,9 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         array_pop($this->stack);
         if ($node instanceof Node\Stmt\ClassLike) {
             array_pop($this->classStack);
+            if ($this->classStack === []) {
+                $this->access->useConstants([]);
+            }
         }
         if ($node instanceof Node\Stmt\ClassMethod) {
             $this->method = null;

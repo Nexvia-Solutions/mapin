@@ -6,6 +6,8 @@ namespace AccessFixture;
 
 class LoanController extends BaseDeskController
 {
+    private const AREA = 'loans';
+
     public function __construct()
     {
         $this->middleware('can:loans.manage')->only(['store', 'renew']);
@@ -36,6 +38,6 @@ class LoanController extends BaseDeskController
 
     private function requireAccess(): void
     {
-        abort_unless(auth()->user()->hasModuleAccess('loans') && auth()->user()->canPerformAction('loans', 'delete'), 403);
+        abort_unless(auth()->user()->hasModuleAccess(self::AREA) && auth()->user()->canPerformAction(static::AREA, 'delete'), 403);
     }
 }
