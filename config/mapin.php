@@ -1,6 +1,7 @@
 <?php
 
 declare(strict_types=1);
+use Mapin\Functional\DefaultAccessProvider;
 
 return [
 
@@ -128,5 +129,28 @@ return [
     |
     */
     'extractors' => [],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Functional layer (screens, menu, modules, permissions)
+    |--------------------------------------------------------------------------
+    |
+    | Mapin turns every GET route that renders a view into a `screen` node by itself. The rest of
+    | what the user sees comes from the host (see docs/EXTENDING.md):
+    |
+    | 'menu_providers': classes implementing Mapin\Functional\Contracts\MenuProvider. Mapin
+    |   ships none: a menu can live anywhere, and a guessed menu looks real and is not.
+    |
+    | 'access_providers': classes implementing Mapin\Functional\Contracts\AccessProvider. Every
+    |   one runs for every screen and the answers are merged. The default reads the route's own
+    |   `can:` and Spatie `permission:` middleware; add your own next to it to report modules.
+    |
+    */
+    'functional' => [
+        'menu_providers' => [],
+        'access_providers' => [
+            DefaultAccessProvider::class,
+        ],
+    ],
 
 ];

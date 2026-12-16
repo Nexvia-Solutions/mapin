@@ -1,0 +1,494 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mapin\Functional;
+
+use Mapin\Extract\Contracts\ExtractionContext;
+use Mapin\Functional\Contracts\AccessProvider;
+use Mapin\Functional\Contracts\MenuProvider;
+use Mapin\Graph\Edge;
+use Mapin\Graph\EdgeType;
+use Mapin\Graph\Key;
+use Mapin\Graph\Node;
+use Mapin\Graph\NodeType;
+use Mapin\Store\SqliteStore;
+
+/**
+ * The functional layer (SPEC.md section 4.3): what the application shows its user, derived from
+ * the graph the build just stored instead of from files, so it is rebuilt whole on every build,
+ * the same way the route table is. Nothing here is incremental, and nothing needs to be: it reads
+ * routes, handlers and rendered views that are already in the store, a few thousand rows, and
+ * every node and edge it writes carries no file of its own.
+ *
+ * A screen is a GET route whose handler renders a view, directly or through one method it calls.
+ * Menu entries, modules and permissions come only from the providers the host registered.
+ */
+final class FunctionalLayer
+{
+    /** A callee reached for one hop is only trusted at or above this confidence (SPEC.md 3.3). */
+    private const ONE_HOP_MIN_CONFIDENCE = 0.8;
+
+    /** How many unresolved menu entries the stored report keeps. The count is always complete. */
+    private const REPORT_SAMPLE = 100;
+
+    public const REPORT_META_KEY = 'functional_report';
+
+    private readonly \PDO $pdo;
+
+    /**
+     * @param  MenuProvider[]  $menuProviders
+     * @param  AccessProvider[]  $accessProviders
+     */
+    public function __construct(
+        private readonly SqliteStore $store,
+        private readonly string $root,
+        private readonly array $menuProviders,
+        private readonly array $accessProviders,
+        private readonly TitleResolver $titles = new TitleResolver,
+    ) {
+        $this->pdo = $store->pdo();
+    }
+
+    /** @return array<string,mixed> the report that is also stored under REPORT_META_KEY; `nodes` and `edges` are what this call wrote */
+    public function build(ExtractionContext $ctx): array
+    {
+        $report = ['nodes' => 0, 'edges' => 0, 'screens' => 0, 'screens_from_view' => 0, 'screens_from_menu' => 0, 'menu_items' => 0, 'menu_unresolved' => 0, 'menu_unresolved_sample' => [], 'provider_errors' => []];
+
+        $routes = $this->getRoutes();
+        $screens = $this->viewScreens($routes);
+        $report['screens_from_view'] = count($screens);
+
+        $menu = $this->collectMenu($ctx, $routes, $screens, $report);
+        $report['menu_items'] = count($menu['items']);
+        $report['screens_from_menu'] = count($menu['promoted']);
+        $screens = [...$screens, ...$menu['promoted']];
+        $report['screens'] = count($screens);
+
+        $access = $this->collectAccess($screens, $routes, $report);
+
+        [$report['nodes'], $report['edges']] = $this->store->transaction(function () use ($screens, $menu, $access): array {
+            $this->store->clearFunctionalData();
+
+            return $this->write($screens, $menu['items'], $access);
+        });
+
+        $this->store->setMeta(self::REPORT_META_KEY, (string) json_encode($report));
+
+        return $report;
+    }
+
+    /**
+     * Every GET route node, keyed by node key.
+     *
+     * @return array<string, array{id:int, key:string, uri:string, name:?string, middleware:string[], action:?string, view:?string}>
+     */
+    private function getRoutes(): array
+    {
+        $routes = [];
+        $rows = $this->pdo->query("SELECT id, key, meta FROM nodes WHERE type = 'route' ORDER BY key");
+        foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_ASSOC) : [] as $row) {
+            $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
+            if (! in_array('GET', (array) ($meta['methods'] ?? []), true)) {
+                continue;
+            }
+            $uri = (string) preg_replace('/^\S+\s+\//', '', $row['key'], 1);
+            $routes[$row['key']] = [
+                'id' => (int) $row['id'],
+                'key' => $row['key'],
+                'uri' => $uri,
+                'name' => ($meta['name'] ?? null) !== null && $meta['name'] !== '' ? (string) $meta['name'] : null,
+                'middleware' => array_values(array_filter((array) ($meta['middleware'] ?? []), 'is_string')),
+                'action' => isset($meta['action']) ? (string) $meta['action'] : null,
+                'view' => isset($meta['view']) && is_string($meta['view']) ? $meta['view'] : null,
+            ];
+        }
+
+        return $routes;
+    }
+
+    /**
+     * Screens found the way the SPEC defines them: a GET route that ends in a rendered view.
+     *
+     * @param  array<string, array<string,mixed>>  $routes
+     * @return array<string, array<string,mixed>> screen key => screen
+     */
+    private function viewScreens(array $routes): array
+    {
+        $handlers = [];
+        foreach ($this->pdo->query("SELECT e.from_id, t.id, t.key FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'routes_to'") ?: [] as $row) {
+            $handlers[(int) $row['from_id']] = ['id' => (int) $row['id'], 'key' => $row['key']];
+        }
+
+        /** @var array<int, array<int, array{name:string, key:string, line:int}>> $renders */
+        $renders = [];
+        foreach ($this->pdo->query("SELECT e.from_id, v.name, v.key, COALESCE(e.line, 0) AS line FROM edges e JOIN nodes v ON v.id = e.to_id WHERE e.type = 'renders' AND v.type = 'view' ORDER BY e.line") ?: [] as $row) {
+            $renders[(int) $row['from_id']][] = ['name' => $row['name'], 'key' => $row['key'], 'line' => (int) $row['line']];
+        }
+
+        $callees = $this->pdo->prepare(
+            "SELECT t.id FROM edges e JOIN nodes t ON t.id = e.to_id
+             WHERE e.type = 'calls' AND e.from_id = ? AND t.type = 'method' AND (e.confidence IS NULL OR e.confidence >= ?)
+             ORDER BY t.key",
+        );
+
+        $screens = [];
+        $usedKeys = [];
+        foreach ($routes as $route) {
+            $handler = $handlers[$route['id']] ?? null;
+            $views = [];
+            if ($handler !== null) {
+                foreach ($renders[$handler['id']] ?? [] as $view) {
+                    $views[$view['name']] ??= ['name' => $view['name'], 'via' => 'handler'];
+                }
+                if ($views === []) {
+                    $callees->execute([$handler['id'], self::ONE_HOP_MIN_CONFIDENCE]);
+                    foreach ($callees->fetchAll(\PDO::FETCH_COLUMN) as $calleeId) {
+                        foreach ($renders[(int) $calleeId] ?? [] as $view) {
+                            $views[$view['name']] ??= ['name' => $view['name'], 'via' => 'one_hop'];
+                        }
+                    }
+                }
+            }
+            $source = 'view';
+            if ($views === [] && $route['view'] !== null) {
+                $views[$route['view']] = ['name' => $route['view'], 'via' => 'route_view'];
+                $source = 'route_view';
+            }
+            if ($views === []) {
+                continue;
+            }
+
+            $screen = $this->screenFor($route, $handler['key'] ?? null, array_values($views), $source, $usedKeys);
+            $screens[$screen['key']] = $screen;
+        }
+
+        return $screens;
+    }
+
+    /**
+     * @param  array<string,mixed>  $route
+     * @param  array<int, array{name:string, via:string}>  $views
+     * @param  array<string,bool>  $usedKeys
+     * @return array<string,mixed>
+     */
+    private function screenFor(array $route, ?string $handlerKey, array $views, string $source, array &$usedKeys): array
+    {
+        $key = Key::screen($route['name'] ?? 'GET /'.$route['uri']);
+        if (isset($usedKeys[$key])) {
+            // Two routes can carry the same name; the URI is what tells them apart.
+            $key = Key::screen('GET /'.$route['uri']);
+        }
+        $usedKeys[$key] = true;
+
+        $primary = $views[0]['name'] ?? null;
+        $title = null;
+        $layout = null;
+        if ($primary !== null) {
+            $title = $this->titleOf($primary);
+            $layout = $this->layoutOf($primary);
+        }
+
+        return [
+            'key' => $key,
+            'route_key' => $route['key'],
+            'route_name' => $route['name'],
+            'uri' => '/'.$route['uri'],
+            'title' => $title,
+            'title_source' => $title !== null ? 'view' : null,
+            'view' => $primary,
+            'views' => $views,
+            'layout' => $layout,
+            'handler' => $handlerKey,
+            'source' => $source,
+            'middleware' => $route['middleware'],
+            'action' => $route['action'],
+        ];
+    }
+
+    private function titleOf(string $viewName): ?string
+    {
+        $path = $this->viewFile($viewName);
+        if ($path === null) {
+            return null;
+        }
+        $contents = @file_get_contents($this->root.'/'.$path);
+
+        return $contents === false ? null : $this->titles->resolve($contents);
+    }
+
+    private function viewFile(string $viewName): ?string
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT f.path FROM nodes v JOIN files f ON f.id = v.file_id WHERE v.key = ?
+             UNION
+             SELECT SUBSTR(src.key, 6) FROM nodes v JOIN edges e ON e.to_id = v.id AND e.type = 'declares'
+             JOIN nodes src ON src.id = e.from_id AND src.type = 'file' WHERE v.key = ?",
+        );
+        $key = Key::view($viewName);
+        $stmt->execute([$key, $key]);
+        $path = $stmt->fetchColumn();
+        if (is_string($path) && $path !== '') {
+            return $path;
+        }
+
+        // A view nothing in the graph points a file at (it is only rendered, never declared by a
+        // Blade file Mapin read): the Laravel convention is the last resort.
+        if (! str_contains($viewName, '::')) {
+            $conventional = 'resources/views/'.str_replace('.', '/', $viewName).'.blade.php';
+            if (is_file($this->root.'/'.$conventional)) {
+                return $conventional;
+            }
+        }
+
+        return null;
+    }
+
+    private function layoutOf(string $viewName): ?string
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT t.name, e.meta FROM edges e JOIN nodes v ON v.id = e.from_id JOIN nodes t ON t.id = e.to_id
+             WHERE v.key = ? AND e.type = 'includes' ORDER BY e.line",
+        );
+        $stmt->execute([Key::view($viewName)]);
+        foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
+            if (($meta['directive'] ?? null) === 'extends') {
+                return $row['name'];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Runs every MenuProvider and turns the entries into menu items, working out which GET route
+     * each one opens. A route that opens from the menu but did not qualify as a screen is promoted
+     * to one (`source: menu`), because the menu is what the user sees: if it says "this is a page",
+     * it is one, even when the controller reaches its view through code Mapin cannot follow.
+     *
+     * @param  array<string, array<string,mixed>>  $routes
+     * @param  array<string, array<string,mixed>>  $screens
+     * @param  array<string,mixed>  $report
+     * @return array{items: array<string, array<string,mixed>>, promoted: array<string, array<string,mixed>>}
+     */
+    private function collectMenu(ExtractionContext $ctx, array $routes, array $screens, array &$report): array
+    {
+        $routeByName = [];
+        $routeByUri = [];
+        foreach ($routes as $route) {
+            if ($route['name'] !== null) {
+                $routeByName[$route['name']] ??= $route['key'];
+            }
+            $routeByUri[$route['uri']] ??= $route['key'];
+        }
+        $screenByRoute = [];
+        foreach ($screens as $screen) {
+            $screenByRoute[$screen['route_key']] = $screen['key'];
+        }
+
+        $items = [];
+        $promoted = [];
+        $usedScreenKeys = array_fill_keys(array_keys($screens), true);
+
+        foreach ($this->menuProviders as $provider) {
+            try {
+                $entries = $provider->menu($ctx);
+            } catch (\Throwable $e) {
+                $report['provider_errors'][] = $provider::class.': '.$e->getMessage();
+
+                continue;
+            }
+
+            $walk = function (array $entries, array $labels, array $slugs, ?string $parentKey) use (&$walk, &$items, &$promoted, &$screenByRoute, &$usedScreenKeys, &$report, $routes, $routeByName, $routeByUri): void {
+                foreach (array_values($entries) as $index => $entry) {
+                    /** @var MenuEntry $entry */
+                    $itemLabels = [...$labels, $entry->label];
+                    $itemSlugs = [...$slugs, Slug::of($entry->label)];
+                    $key = Key::menuItem(implode('/', $itemSlugs));
+
+                    // The same label under the same parent twice is the same item: a menu written as
+                    // alternatives (one branch per condition) has to count once.
+                    $items[$key] ??= [
+                        'key' => $key,
+                        'label' => $entry->label,
+                        'path' => $itemLabels,
+                        'order' => $index + 1,
+                        'icon' => $entry->icon,
+                        'route' => $entry->route,
+                        'url' => $entry->url,
+                        'parent' => $parentKey,
+                        'opens' => [],
+                    ];
+                    $items[$key]['icon'] ??= $entry->icon;
+
+                    $target = $this->menuTarget($entry, $routeByName, $routeByUri);
+                    if ($target !== null) {
+                        if (! isset($screenByRoute[$target])) {
+                            $route = $routes[$target];
+                            $screen = $this->screenFor($route, $this->handlerOf($route['id']), [], 'menu', $usedScreenKeys);
+                            $screen['title'] = $entry->label;
+                            $screen['title_source'] = 'menu';
+                            $promoted[$screen['key']] = $screen;
+                            $screenByRoute[$target] = $screen['key'];
+                        }
+                        $items[$key]['opens'][$screenByRoute[$target]] = true;
+                    } elseif ($entry->route !== null || $this->isInternalUrl($entry->url)) {
+                        $report['menu_unresolved']++;
+                        if (count($report['menu_unresolved_sample']) < self::REPORT_SAMPLE) {
+                            $report['menu_unresolved_sample'][] = ['path' => $itemLabels, 'target' => $entry->route ?? $entry->url];
+                        }
+                    }
+
+                    $walk($entry->children, $itemLabels, $itemSlugs, $key);
+                }
+            };
+            $walk($entries, [], [], null);
+        }
+
+        return ['items' => $items, 'promoted' => $promoted];
+    }
+
+    /**
+     * @param  array<string,string>  $routeByName
+     * @param  array<string,string>  $routeByUri
+     */
+    private function menuTarget(MenuEntry $entry, array $routeByName, array $routeByUri): ?string
+    {
+        if ($entry->route !== null && isset($routeByName[$entry->route])) {
+            return $routeByName[$entry->route];
+        }
+        if ($entry->url !== null && $this->isInternalUrl($entry->url)) {
+            $path = trim((string) (parse_url($entry->url, PHP_URL_PATH) ?? ''), '/');
+
+            return $routeByUri[$path] ?? null;
+        }
+
+        return null;
+    }
+
+    /** A path or an absolute URL, as opposed to `#`, `javascript:` or an empty href. */
+    private function isInternalUrl(?string $url): bool
+    {
+        if ($url === null || $url === '' || $url === '#' || str_starts_with($url, 'javascript:') || str_starts_with($url, 'mailto:')) {
+            return false;
+        }
+
+        return trim((string) (parse_url($url, PHP_URL_PATH) ?? ''), '/') !== '';
+    }
+
+    private function handlerOf(int $routeId): ?string
+    {
+        $stmt = $this->pdo->prepare("SELECT t.key FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'routes_to' AND e.from_id = ?");
+        $stmt->execute([$routeId]);
+        $key = $stmt->fetchColumn();
+
+        return is_string($key) ? $key : null;
+    }
+
+    /**
+     * @param  array<string, array<string,mixed>>  $screens
+     * @param  array<string, array<string,mixed>>  $routes
+     * @param  array<string,mixed>  $report
+     * @return array<string, AccessInfo> screen key => merged access
+     */
+    private function collectAccess(array $screens, array $routes, array &$report): array
+    {
+        $result = [];
+        $failed = [];
+        foreach ($screens as $key => $screen) {
+            $route = $routes[$screen['route_key']];
+            $info = new RouteInfo('GET', $route['uri'], $route['name'], $route['middleware'], $route['action']);
+            $modules = [];
+            $permissions = [];
+            foreach ($this->accessProviders as $provider) {
+                try {
+                    $access = $provider->accessFor($info);
+                } catch (\Throwable $e) {
+                    $failed[$provider::class] = $e->getMessage();
+
+                    continue;
+                }
+                foreach ($access->modules as $module) {
+                    $modules[$module->slug] ??= $module;
+                }
+                foreach ($access->permissions as $permission) {
+                    $permissions[$permission->name] ??= $permission;
+                }
+            }
+            $result[$key] = new AccessInfo(array_values($modules), array_values($permissions));
+        }
+        foreach ($failed as $class => $message) {
+            $report['provider_errors'][] = $class.': '.$message;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  array<string, array<string,mixed>>  $screens
+     * @param  array<string, array<string,mixed>>  $menuItems
+     * @param  array<string, AccessInfo>  $access
+     * @return array{0: int, 1: int} nodes and edges written
+     */
+    private function write(array $screens, array $menuItems, array $access): array
+    {
+        $nodes = [];
+        $edges = [];
+
+        foreach ($screens as $key => $screen) {
+            $nodes[$key] = new Node(NodeType::Screen, $screen['title'] ?? $screen['route_name'] ?? 'GET '.$screen['uri'], $key, meta: [
+                'title' => $screen['title'],
+                'title_source' => $screen['title_source'],
+                'uri' => $screen['uri'],
+                'route_name' => $screen['route_name'],
+                'view' => $screen['view'],
+                'views' => $screen['views'],
+                'layout' => $screen['layout'],
+                'handler' => $screen['handler'],
+                'source' => $screen['source'],
+            ]);
+            $edges[] = new Edge(EdgeType::ServedBy, $key, $screen['route_key']);
+            if ($screen['view'] !== null) {
+                $edges[] = new Edge(EdgeType::Displays, $key, Key::view($screen['view']));
+            }
+
+            $info = $access[$key] ?? new AccessInfo;
+            foreach ($info->modules as $module) {
+                $moduleKey = Key::module($module->slug);
+                $nodes[$moduleKey] ??= new Node(NodeType::Module, $module->label ?? $module->slug, $moduleKey, meta: array_filter(['label' => $module->label]));
+                $edges[] = new Edge(EdgeType::BelongsToModule, $key, $moduleKey);
+            }
+            foreach ($info->permissions as $permission) {
+                $permissionKey = Key::permission($permission->name);
+                $nodes[$permissionKey] ??= new Node(NodeType::Permission, $permission->name, $permissionKey, meta: ['source' => $permission->source]);
+                $edges[] = new Edge(EdgeType::RequiresPermission, $key, $permissionKey, meta: ['source' => $permission->source]);
+            }
+        }
+
+        foreach ($menuItems as $key => $item) {
+            $nodes[$key] = new Node(NodeType::MenuItem, $item['label'], $key, meta: array_filter([
+                'label' => $item['label'],
+                'path' => $item['path'],
+                'order' => $item['order'],
+                'icon' => $item['icon'],
+            ], static fn ($v): bool => $v !== null));
+            if ($item['parent'] !== null) {
+                $edges[] = new Edge(EdgeType::ChildOf, $key, $item['parent']);
+            }
+            foreach (array_keys($item['opens']) as $screenKey) {
+                $edges[] = new Edge(EdgeType::Opens, $key, $screenKey);
+            }
+        }
+
+        // Written in two steps because insertEdges needs the ids of nodes that did not exist before this call.
+        $this->store->upsertNodes(array_values($nodes), null);
+        $keys = array_values(array_unique([
+            ...array_keys($nodes),
+            ...array_map(static fn (Edge $e): string => $e->fromKey, $edges),
+            ...array_map(static fn (Edge $e): string => $e->toKey, $edges),
+        ]));
+
+        return [count($nodes), $this->store->insertEdges($edges, $this->store->nodeIds($keys), null)];
+    }
+}

@@ -83,6 +83,7 @@
         "route:GET /dashboard",
         "route:GET /reports",
         "route:POST /books",
+        "screen:dashboard.index",
         "section:docs/architecture.md#architecture",
         "section:docs/architecture.md#conventions",
         "section:docs/architecture.md#routing",
@@ -565,6 +566,12 @@
             "resolution": null
         },
         {
+            "type": "displays",
+            "from": "screen:dashboard.index",
+            "to": "view:dashboard.index",
+            "resolution": null
+        },
+        {
             "type": "documents",
             "from": "section:docs/architecture.md#architecture",
             "to": "class:Fixture\\Http\\Controllers\\CatalogController",
@@ -754,6 +761,12 @@
             "type": "schedules",
             "from": "method:Fixture\\Providers\\BookScheduleProvider::schedule",
             "to": "class:Fixture\\Jobs\\NotifyNewBook",
+            "resolution": null
+        },
+        {
+            "type": "served_by",
+            "from": "screen:dashboard.index",
+            "to": "route:GET /dashboard",
             "resolution": null
         },
         {

@@ -56,13 +56,20 @@ final class RouteExtractor
             $action = $route->getActionName();
             $middleware = $route->gatherMiddleware();
 
-            $nodes[] = new Node(NodeType::Route, $method.' /'.ltrim($uri, '/'), $routeKey, meta: [
+            $meta = [
                 'name' => $route->getName(),
                 'action' => $action,
                 'middleware' => $middleware,
                 'domain' => $route->getDomain(),
                 'methods' => $methods,
-            ]);
+            ];
+            // `Route::view('/about', 'pages.about')` has no controller: the view is a default of the
+            // route itself, and the functional layer needs it (SPEC.md section 4.3).
+            $defaultView = $route->defaults['view'] ?? null;
+            if (ltrim($action, '\\') === 'Illuminate\\Routing\\ViewController' && is_string($defaultView)) {
+                $meta['view'] = $defaultView;
+            }
+            $nodes[] = new Node(NodeType::Route, $method.' /'.ltrim($uri, '/'), $routeKey, meta: $meta);
 
             $target = $this->controllerTarget($action, $index);
             if ($target !== null) {

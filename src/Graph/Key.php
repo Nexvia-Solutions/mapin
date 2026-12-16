@@ -85,4 +85,26 @@ final class Key
     {
         return 'concept:'.$slug;
     }
+
+    /** `$name` is the route's name, or `GET /uri` for an unnamed route (SPEC.md section 3.1). */
+    public static function screen(string $name): string
+    {
+        return 'screen:'.$name;
+    }
+
+    /** `$slugPath` is the item's own slug and its ancestors', joined by `/`. */
+    public static function menuItem(string $slugPath): string
+    {
+        return 'menu:'.$slugPath;
+    }
+
+    public static function module(string $slug): string
+    {
+        return 'module:'.$slug;
+    }
+
+    public static function permission(string $name): string
+    {
+        return 'permission:'.$name;
+    }
 }

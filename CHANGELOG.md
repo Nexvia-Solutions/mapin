@@ -5,6 +5,33 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- The functional layer, stage 1 (SPEC.md sections 3, 4.3 and 1.30): what the application shows its
+  user, derived from the graph without running the application. New node types `screen`,
+  `menu_item`, `module` and `permission`, and new edges `served_by`, `displays`, `opens`,
+  `child_of`, `belongs_to_module` and `requires_permission`. A GET route whose handler renders a
+  view, directly or through one method it calls (and a `Route::view`), is a screen; its title is
+  read from the view (`@section('title')`, `<title>`, the first `<h1>`).
+- Two extension points, registered in `config/mapin.php` under `functional`: `MenuProvider` (the
+  host hands over its navigation menu as a tree; Mapin ships none, because guessing a menu produces
+  one that looks real and is not) and `AccessProvider` (module and permissions of a route; the
+  default reads the route's `can:` and Spatie `permission:` middleware). See docs/EXTENDING.md.
+- `mapin:screen` and the MCP tool `screen`: the technical sheet of a screen, found by route name,
+  URL (with parameters), title, key or menu text (`Purchases > Invoices`). Same contract as the
+  rest: `found: false` with labelled suggestions, never a look-alike as the answer, and the `graph`
+  staleness block.
+- `mapin:stats` reports the functional layer and its coverage: GET routes, screens, how many are in
+  the menu and how many have a module or a permission. `impact` groups screens and menu items.
+- A route created with `Route::view()` now records its view in the route's meta.
+
+### Changed
+
+- The schema version is now 5. Nothing in the tables changed (node and edge types are plain text),
+  but a graph built by an earlier version is rebuilt from scratch on first use, with the build,
+  query-miss and warning history kept, as with every version bump. Run `mapin:build --full` after
+  upgrading to do it in one controlled step instead of during the next incremental build.
+
 ## [0.2.6] - 2026-11-08
 
 ### Fixed

@@ -633,6 +633,16 @@ final class SqliteStore
         $this->pdo->exec("DELETE FROM nodes WHERE type IN ('route', 'middleware')");
     }
 
+    /**
+     * The functional layer (SPEC.md section 4.3) is derived from the whole stored graph, so it is
+     * recomputed in full on every build and the previous one is cleared first. The edges go with
+     * their nodes (ON DELETE CASCADE).
+     */
+    public function clearFunctionalData(): void
+    {
+        $this->pdo->exec("DELETE FROM nodes WHERE type IN ('screen', 'menu_item', 'module', 'permission')");
+    }
+
     /** Same reasoning as clearRouteData(): the booted container's binding table is small and cheap to fully re-read every build. */
     public function clearBindingData(): void
     {
@@ -652,6 +662,44 @@ final class SqliteStore
         }
 
         return $result;
+    }
+
+    /**
+     * What the functional layer (SPEC.md section 4.3) holds, and how much of the GET routes it
+     * covers. "Covers" is measured, never assumed: a screen counts as in the menu only if a menu
+     * item has an `opens` edge to it, and has a module or permission only if the edge exists.
+     *
+     * @return array<string,mixed>
+     */
+    public function functionalStats(): array
+    {
+        $count = fn (string $sql): int => (int) $this->pdo->query($sql)->fetchColumn();
+        $nodes = [];
+        foreach (['screen', 'menu_item', 'module', 'permission'] as $type) {
+            $nodes[$type] = $count("SELECT COUNT(*) FROM nodes WHERE type = '{$type}'");
+        }
+        $edges = [];
+        foreach (['served_by', 'displays', 'opens', 'child_of', 'belongs_to_module', 'requires_permission'] as $type) {
+            $edges[$type] = $count("SELECT COUNT(*) FROM edges WHERE type = '{$type}'");
+        }
+        $screensWith = fn (string $edgeType): int => $count('SELECT COUNT(DISTINCT e.'.($edgeType === 'opens' ? 'to_id' : 'from_id').") FROM edges e WHERE e.type = '{$edgeType}'");
+
+        $report = $this->getMeta('functional_report');
+
+        return [
+            'nodes' => $nodes,
+            'edges' => $edges,
+            'coverage' => [
+                'get_routes' => $count("SELECT COUNT(*) FROM nodes WHERE type = 'route' AND EXISTS (SELECT 1 FROM json_each(nodes.meta, '\$.methods') WHERE value = 'GET')"),
+                'screens' => $nodes['screen'],
+                'screens_from_view' => $count("SELECT COUNT(*) FROM nodes WHERE type = 'screen' AND json_extract(meta, '\$.source') != 'menu'"),
+                'screens_from_menu' => $count("SELECT COUNT(*) FROM nodes WHERE type = 'screen' AND json_extract(meta, '\$.source') = 'menu'"),
+                'screens_in_menu' => $screensWith('opens'),
+                'screens_with_module' => $screensWith('belongs_to_module'),
+                'screens_with_permission' => $screensWith('requires_permission'),
+            ],
+            'menu_unresolved' => $report !== null ? (int) ((json_decode($report, true) ?? [])['menu_unresolved'] ?? 0) : 0,
+        ];
     }
 
     /** @return array<string,int> */

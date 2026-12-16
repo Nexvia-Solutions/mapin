@@ -73,3 +73,19 @@ function mapinEdgeExists(SqliteStore $store, string $type, string $fromKey, stri
 
     return ((int) $stmt->fetchColumn()) > 0;
 }
+
+/** The invented shop used by the functional layer tests (tests/Fixtures/functional), under its own paths so no other test sees it. */
+function mapinCopyFunctionalFixtures(Application $app): void
+{
+    $base = $app->basePath();
+    File::copyDirectory(__DIR__.'/Fixtures/functional/app', $base.'/app/FunctionalFixture');
+    File::copyDirectory(__DIR__.'/Fixtures/functional/resources/views', $base.'/resources/views/fx');
+}
+
+function mapinCleanupFunctionalFixtures(Application $app): void
+{
+    $base = $app->basePath();
+    File::deleteDirectory($base.'/app/FunctionalFixture');
+    File::deleteDirectory($base.'/resources/views/fx');
+    @unlink(config('mapin.storage'));
+}

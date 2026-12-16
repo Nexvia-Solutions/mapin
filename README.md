@@ -55,6 +55,7 @@ php artisan mapin:build --full
 php artisan mapin:find BookController
 php artisan mapin:find 'BookController::store'
 php artisan mapin:route books.store
+php artisan mapin:screen 'Sales > Orders'      # what the user sees: menu path, module, permissions, view, controller
 php artisan mapin:impact 'method:App\Services\Billing::charge'
 
 # Any tool from the full list, JSON always
@@ -139,6 +140,10 @@ Boost registers its own MCP server. Mapin's is a second one, added the usual way
   jobs and events, listeners, observers, scheduled commands.
 - **Routes and views**: every registered route to its handler and middleware, Blade includes,
   components, and `route()`/`view()` calls from both PHP and Blade.
+- **Screens, menu, modules and permissions** (the functional layer): every GET route that renders
+  a view becomes a `screen` with a title deduced from its view. The host application plugs in its
+  navigation menu (`MenuProvider`) and its modules (`AccessProvider`); `can:` and Spatie
+  `permission:` middleware are read out of the box. See [docs/EXTENDING.md](docs/EXTENDING.md).
 - **Markdown**: a `doc`/`section` node per file and heading, links between docs, and mentions of a
   known class, route, table, view or file - ambiguous short names land in `unresolved`, never a
   guess.

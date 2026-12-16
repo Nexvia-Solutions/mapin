@@ -57,6 +57,7 @@ php artisan mapin:build --full
 php artisan mapin:find BookController
 php artisan mapin:find 'BookController::store'
 php artisan mapin:route books.store
+php artisan mapin:screen 'Ventas > Pedidos'      # lo que ve el usuario: camino del menú, módulo, permisos, vista, controller
 php artisan mapin:impact 'method:App\Services\Billing::charge'
 
 # Cualquier tool de la lista completa, siempre en JSON
@@ -145,6 +146,10 @@ forma habitual (ver arriba y [docs/MCP.md](docs/MCP.md)).
   migraciones, jobs y eventos despachados, listeners, observers, comandos programados.
 - **Rutas y vistas**: cada ruta registrada hacia su handler y middleware, includes de Blade,
   componentes, y llamadas a `route()`/`view()` tanto desde PHP como desde Blade.
+- **Pantallas, menú, módulos y permisos** (la capa funcional): cada ruta GET que renderiza una
+  vista pasa a ser una `screen`, con el título deducido de su vista. La aplicación aporta su menú
+  de navegación (`MenuProvider`) y sus módulos (`AccessProvider`); el middleware `can:` y
+  `permission:` de Spatie se lee de entrada. Ver [docs/EXTENDING.md](docs/EXTENDING.md).
 - **Markdown**: un nodo `doc`/`section` por archivo y encabezado, links entre docs, y menciones a
   una clase, ruta, tabla, vista o archivo conocidos - los nombres cortos ambiguos quedan en
   `unresolved`, nunca una adivinanza.

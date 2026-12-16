@@ -19,4 +19,8 @@ enum NodeType: string
     case Section = 'section';
     case Concept = 'concept';
     case External = 'external';
+    case Screen = 'screen';
+    case MenuItem = 'menu_item';
+    case Module = 'module';
+    case Permission = 'permission';
 }

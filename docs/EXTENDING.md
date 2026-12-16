@@ -110,3 +110,92 @@ the way section 4 does for extractors. If your own extractor's nodes and edges a
 the existing generic tools (`find`, `node`, `callers`, `callees`, `impact`, `path`) already work
 against anything in the graph, keyed by whatever `Key::` convention you used - a custom node type
 does not need a custom tool to be reachable.
+
+## Telling Mapin what your application shows: menu, modules, permissions
+
+Mapin turns every GET route that renders a view into a `screen` by itself. Everything else the user
+sees around a screen (the navigation menu, the module a screen belongs to) is the application's own
+business, so it is handed over through two extension points. Both are registered in `config/mapin.php`
+and resolved through the container, like `extractors`:
+
+```php
+'functional' => [
+    'menu_providers' => [App\Mapin\ShopMenu::class],
+    'access_providers' => [
+        Mapin\Functional\DefaultAccessProvider::class,   // keep it: reads can: and Spatie permission:
+        App\Mapin\ShopModules::class,
+    ],
+],
+```
+
+Mapin runs every access provider for every screen and merges the answers. It ships no menu provider:
+a menu can live in a Blade partial, a config array, a database table or a JS file, and a guessed menu
+looks real and is not.
+
+### `MenuProvider`
+
+```php
+use Mapin\Extract\Contracts\ExtractionContext;
+use Mapin\Functional\Contracts\MenuProvider;
+use Mapin\Functional\MenuEntry;
+
+final class ShopMenu implements MenuProvider
+{
+    public function menu(ExtractionContext $ctx): array
+    {
+        return [
+            new MenuEntry('Sales', icon: 'cart', children: [
+                new MenuEntry('Orders', route: 'orders.index'),
+                new MenuEntry('Reports', url: '/reports/sales'),
+            ]),
+        ];
+    }
+}
+```
+
+An entry opens a route (by `route` name or by `url`), groups other entries, or both. The tree becomes
+`menu_item` nodes (`menu:sales/orders`, with the labels from the root in `path`), `child_of` edges
+between them, and an `opens` edge to the screen of every entry that points at a GET route. A menu
+entry that points at a GET route that was not a screen yet (its controller reaches the view through
+code Mapin cannot follow) makes that route a screen with `source: menu`, because the menu is what the
+user sees. An entry that names a route that does not exist is counted in `mapin:stats`, not guessed.
+
+A provider must not run the application's business logic or query its database (SPEC.md section 13,
+"Never" 3). Reading a file or a config array is fine. If the menu depends on who is logged in, return
+every entry that could appear: the graph describes the application, not one user's session.
+
+### `AccessProvider`
+
+```php
+use Mapin\Functional\AccessInfo;
+use Mapin\Functional\Contracts\AccessProvider;
+use Mapin\Functional\ModuleRef;
+use Mapin\Functional\PermissionRef;
+use Mapin\Functional\RouteInfo;
+
+final class ShopModules implements AccessProvider
+{
+    public function accessFor(RouteInfo $route): AccessInfo
+    {
+        return str_starts_with($route->uri, 'orders')
+            ? new AccessInfo([new ModuleRef('orders')], [new PermissionRef('orders.view', 'custom')])
+            : new AccessInfo;
+    }
+}
+```
+
+`RouteInfo` carries the route's method, URI (no leading slash, parameters as written, `orders/{id}`),
+name, middleware as written and action. The answers become `module` and `permission` nodes and
+`belongs_to_module` and `requires_permission` edges from the screen.
+
+### Asking
+
+```bash
+php artisan mapin:screen orders.show                  # route name
+php artisan mapin:screen /orders/15                   # URL; a parameterised route matches too (url_pattern)
+php artisan mapin:screen 'Orders list'                # the screen's title
+php artisan mapin:screen 'Sales > Orders'             # menu text, or a menu path
+```
+
+Each answer says in `matched_by` which rule found it. A name that fits several screens, or none,
+comes back as `found: false`; the candidates are listed as suggestions and never taken as the answer.

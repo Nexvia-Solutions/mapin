@@ -620,6 +620,10 @@ Every node has a unique `key` built from its type and a stable identifier. Keys 
 | `section` | `section:docs/billing.md#refunds` | heading anchor |
 | `concept` | `concept:refund` | only from the optional LLM layer |
 | `external` | `external:Illuminate\Support\Facades\DB` | referenced class not found in the project |
+| `screen` | `screen:<route name>`, or `screen:GET /uri` for an unnamed route | the functional layer (section 4.3). `title`, `uri`, `route_name`, `view`, `views`, `layout`, `handler`, `source` (`view`, `route_view` or `menu`) in meta |
+| `menu_item` | `menu:<slug path>`, e.g. `menu:sales/orders` | `label`, `path` (labels from the root), `order` (position among siblings), `icon` |
+| `module` | `module:<slug>` | `label` when the provider knows one |
+| `permission` | `permission:<name>` | `source`: `can`, `spatie` or `custom` |
 
 Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@database/migrations/2024_01_01_create_orders.php` so their methods hang from a class node, not from the file.
 
@@ -654,6 +658,12 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `mentions` | section -> concept | LLM layer only |
 | `relates_concept` | concept -> concept | LLM layer only; `source: llm` |
 | `requests` | file (js) -> route | phase 7; `verb`, `url` |
+| `served_by` | screen -> route | the GET route behind a screen |
+| `displays` | screen -> view | the main view: the first one the handler renders |
+| `opens` | menu_item -> screen | by route name or by URL of the menu entry |
+| `child_of` | menu_item -> menu_item | the menu tree |
+| `belongs_to_module` | screen -> module | from an `AccessProvider`; several modules mean any one of them is enough |
+| `requires_permission` | screen -> permission | from an `AccessProvider`; `source` in meta |
 
 ### 3.3 Resolution kinds and confidence
 
@@ -712,6 +722,7 @@ interface Extractor
 | `MarkdownExtractor` | `*.md` | doc and section nodes, `links_doc`, `documents` (deterministic mentions) | no |
 | `LlmConceptExtractor` | sections | `concept`, `mentions`, `relates_concept` | no, and only with `--with-llm` |
 | `JsExtractor` | `*.js`, `*.jsx`, `*.ts`, `*.tsx` | `requests` edges by matching literal URLs to route URIs | no (phase 7) |
+| `FunctionalLayer` | the stored graph, plus the host's `MenuProvider` and `AccessProvider` classes | `screen`, `menu_item`, `module`, `permission` and their edges (section 4.3) | no |
 
 Extractors are registered through the service provider and can be added by the host app or by third-party packages (Livewire, Inertia, Filament adapters are explicitly out of the core and welcome as plugins).
 
@@ -757,6 +768,22 @@ All three known failure cases from the previous tool resolved at confidence 1.0 
 
 Remaining unresolved calls (4,317) break down as: chains through a method whose return type is still unmodelled (1,984, the largest single bucket, mostly further Laravel/Illuminate return types and third-party packages such as a PDF generator, a spreadsheet writer and a server-side datatable library that a real installation would index alongside the app's own `vendor/`, but that this spike deliberately did not chase beyond Illuminate and Carbon), untyped parameters and untyped local variables (1,118 plus 764, a property of the code being analyzed, not of the resolver, and explicitly out of scope per section 1.3), static calls on an unindexed third-party class (106), and array element access (40, `$array['key']->method()`, out of scope per section 1.3). None of the remaining categories were found to be extractor defects; each was inspected against real source before being left unresolved.
 
+### 4.3 The functional layer (stage 1)
+
+The graph above describes code. A person using the application sees something else: screens, a menu, the module that is switched on or off for their business, the permission a button asks for. The functional layer derives that from the same graph, with no LLM and without running the application. Stage 1 covers screens, menu, modules and permissions; fields, settings, effects and messages are later stages.
+
+It is not an `Extractor`: it reads what the build just stored, so it runs once at the end of every build (incremental ones too) and rebuilds the whole layer, the same way the route table is rebuilt. Its nodes and edges belong to no file. The model is neutral on purpose: nothing in the node types or the two extension points names Laravel, so another framework's extractors could produce the same layer; today only Laravel ones exist.
+
+**Screens.** A GET route is a screen when its handler renders a view (a `renders` edge from the handler), or, when it renders none, when one method it calls at confidence 0.8 or higher does (one hop, `via: one_hop` in the screen's `views`), or when it is a `Route::view`. Routes with several views take the first one by line as the main view (`displays`) and list the rest in meta. A download, a JSON endpoint, a redirect or a POST is not a screen. The screen's `title` is read from the main view's Blade source: `@section('title', '...')` (also `page_title`, and the block form), a literal `<title>`, the first `<h1>`; echoes that are literal strings or `__()` keep their words, any other echo is dropped, and a title with no literal word left is no title. `layout` is the view the main view extends, which tells a full page from a partial.
+
+**Menu.** Mapin ships no menu reader. The host's `MenuProvider` returns the tree; each entry becomes a `menu_item` keyed by the slugs of its path, the same label under the same parent counts once, and an entry that points at a GET route gets an `opens` edge to its screen. A GET route that a menu entry opens and that was not a screen is promoted to one with `source: menu` and the menu label as its title, because the menu is what the user sees. This is a decision of this stage, taken to avoid reporting a page the user clicks every day as "not a screen" just because its controller reaches the view through code Mapin cannot follow. Entries that name a route which does not exist are counted (`menu_unresolved` in `mapin:stats`), never guessed.
+
+**Modules and permissions.** Every `AccessProvider` in `config('mapin.functional.access_providers')` runs for every screen and the answers are merged. The default one reads the route's middleware: `can:ability[,Model]` and the class form `Authorize:`, `permission:a|b` of the Spatie package and its class form. Roles are ignored on purpose. A module comes only from a provider the host registers.
+
+**What a provider may do.** Read files and config; not run business logic or query the host database (section 13, "Never" 3). A menu or an access rule that depends on the logged-in user is returned in full, every possible entry, so the layer describes the application and not one session.
+
+**Cost.** Building the layer is a few queries over the routes and renders edges plus reading one view file per screen to find its title; on a project with a thousand screens it is seconds, and it adds no memory beyond those rows.
+
 ---
 
 ## 5. Storage
@@ -784,7 +811,7 @@ CREATE INDEX nodes_type ON nodes(type, name);
 CREATE INDEX symbol_deps_symbol ON symbol_deps(symbol);
 ```
 
-A schema version bump drops and recreates every table (`Schema::reset()`) before `install()` runs, rather than attempting to migrate an old table's columns in place - a stale schema is a full rebuild by construction, exactly as this section always said, not merely as a fallback if a column happens to be missing.
+The schema version is 5 since the functional layer (section 4.3): node and edge types are plain text, so no table changed, but a graph from an older version is rebuilt from scratch on first use (the history tables are kept), and `mapin:build --full` after upgrading does it in one controlled step. A schema version bump drops and recreates every table (`Schema::reset()`) before `install()` runs, rather than attempting to migrate an old table's columns in place - a stale schema is a full rebuild by construction, exactly as this section always said, not merely as a fallback if a column happens to be missing.
 
 **Incremental builds and cross-file invalidation (built and measured, see 1.4).** A file whose hash is unchanged keeps its nodes and edges - unless it depended on something a changed file altered. Every class, interface, trait or function `SymbolIndex` is asked about while resolving one file's references is recorded into `symbol_deps` for that file (`SymbolIndex::startTracking()`/`stopTracking()`, wired into `ReferenceVisitor`'s four call sites and into `record()`'s own interface-substitution and target-key lookup, so a dependency is captured regardless of which internal path touched the symbol). Before a changed file's old nodes are overwritten, its previously stored declared symbols (each class's FQCN, its interfaces, each function's name) are read and unioned with what the fresh extraction now declares; that union is the exact set of symbols this build changed, added or removed. `symbol_deps` is then queried for every other file whose last resolution depended on any of them - those files are re-parsed and re-resolved too, even though their own content and hash never changed, and this is reported as `files_affected` in the build report, separate from `files_changed`. A `--full` build always re-resolves everything and needs none of this. Measured against the application from 4.2: touching a file with 58 dependents (a static-utility class called from throughout the app) took 1.46 seconds incremental, correctly re-resolving all 58 affected files, still comfortably under the 5 second target from 1.2.
 
@@ -829,13 +856,14 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 | `impact` | `key`, `depth=3`, `types?`, `min_confidence=0` | reverse reachability grouped by node type: methods, classes, routes, views, jobs, commands, docs; each item with path length and min confidence |
 | `path` | `from`, `to`, `max_depth=6` | shortest edge path |
 | `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions |
+| `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
 | `view` | `name` | who renders it, what it includes, components, routes it links to |
 | `model` | `name` | table, relations, migrations, observers, usages |
 | `unresolved` | `file?`, `member?`, `limit` | unresolved references, for improving code or the resolver |
 | `hubs` | `limit`, `types?` | highest degree nodes, facades excluded |
 | `communities` | `resolution?` | community membership summary; requires `mapin:communities` to have run |
 | `docs` | `key` | sections that document the node, and nodes documented by a section |
-| `stats` | | counts, build history, staleness |
+| `stats` | | counts, build history, staleness, and the functional layer with its coverage (GET routes, screens, screens in the menu, with a module, with a permission) |
 
 The MCP server is exposed through `laravel/mcp` as a local (stdio) server: `php artisan mapin:mcp`. Tools are defined against Mapin's own `ToolSpec` interface and adapted to `laravel/mcp` in `src/Mcp/Adapters/`. Swapping the MCP library must not touch `src/Query` or `src/Mcp/Tools`.
 
@@ -876,6 +904,7 @@ php artisan mapin:find         {name} [--type=] [--fuzzy]               # conven
 php artisan mapin:impact       {key} [--depth=3] [--min-confidence=0]
 php artisan mapin:callers      {key} [--depth=1]
 php artisan mapin:route        {uri-or-name}
+php artisan mapin:screen       {route-name|url|title|key|menu text}
 php artisan mapin:unresolved   [--file=] [--member=] [--limit=50]
 php artisan mapin:stats
 php artisan mapin:communities  [--resolution=1.0]
@@ -918,6 +947,7 @@ mapin/
 │   │   ├── Schedule/             # ScheduleExtractor
 │   │   ├── Markdown/             # MarkdownExtractor, Semantic/{LlmClient, NullClient, LlmConceptExtractor, LlmClientFactory, Drivers/OllamaClient}
 │   │   └── Js/                   # JsExtractor (phase 7)
+│   ├── Functional/               # FunctionalLayer, TitleResolver, Contracts/{MenuProvider, AccessProvider}, DefaultAccessProvider, value objects (section 4.3)
 │   ├── Resolve/                  # Resolver (second pass), Candidates
 │   ├── Query/                    # Query, Finder, Traversal, Impact, Response
 │   ├── Analysis/                 # Louvain, Hubs, Staleness

@@ -33,4 +33,10 @@ enum EdgeType: string
     case Mentions = 'mentions';
     case RelatesConcept = 'relates_concept';
     case Requests = 'requests';
+    case ServedBy = 'served_by';
+    case Displays = 'displays';
+    case Opens = 'opens';
+    case ChildOf = 'child_of';
+    case BelongsToModule = 'belongs_to_module';
+    case RequiresPermission = 'requires_permission';
 }

@@ -45,6 +45,23 @@ final class StatsCommand extends Command
             ['Unresolved', $counts['unresolved']],
         ]);
 
+        $functional = $result->result['functional'];
+        if ($functional['nodes']['screen'] > 0 || $functional['nodes']['menu_item'] > 0) {
+            $c = $functional['coverage'];
+            $this->line('');
+            $this->table(['Functional layer', 'Count'], [
+                ['GET routes', $c['get_routes']],
+                ['Screens', "{$c['screens']} ({$c['screens_from_view']} from a rendered view, {$c['screens_from_menu']} only from the menu)"],
+                ['Screens in the menu', $c['screens_in_menu']],
+                ['Screens with a module', $c['screens_with_module']],
+                ['Screens with a permission', $c['screens_with_permission']],
+                ['Menu items', $functional['nodes']['menu_item']],
+                ['Menu entries that open no known route', $functional['menu_unresolved']],
+                ['Modules', $functional['nodes']['module']],
+                ['Permissions', $functional['nodes']['permission']],
+            ]);
+        }
+
         if ($lastBuild !== null) {
             $this->line('');
             $this->line(sprintf(

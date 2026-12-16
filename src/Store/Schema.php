@@ -11,7 +11,7 @@ namespace Mapin\Store;
  */
 final class Schema
 {
-    public const CURRENT_VERSION = 4;
+    public const CURRENT_VERSION = 5;
 
     public const STATEMENTS = [
         'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)',

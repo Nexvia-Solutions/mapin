@@ -19,6 +19,10 @@ use Mapin\Extract\Markdown\MarkdownExtractor;
 use Mapin\Extract\Php\PhpExtractor;
 use Mapin\Extract\Routes\RouteExtractor;
 use Mapin\Extract\SymbolIndex;
+use Mapin\Functional\Contracts\AccessProvider;
+use Mapin\Functional\Contracts\MenuProvider;
+use Mapin\Functional\DefaultAccessProvider;
+use Mapin\Functional\FunctionalLayer;
 use Mapin\Graph\Edge;
 use Mapin\Query\GitStatus;
 use Mapin\Resolve\Resolver;
@@ -46,6 +50,8 @@ final class BuildRunner
      *                                        into instances and passes them here, since this class
      *                                        itself stays container-agnostic (it also runs from
      *                                        bin/benchmark, with no Laravel application booted)
+     * @param  MenuProvider[]  $menuProviders  the host's menu, if it registered any (SPEC.md section 4.3)
+     * @param  AccessProvider[]|null  $accessProviders  null means the generic one (middleware `can:` and `permission:`)
      */
     public function run(
         string $root,
@@ -56,9 +62,12 @@ final class BuildRunner
         bool $full,
         ?ExtractionContext $ctx = null,
         array $extraExtractors = [],
+        array $menuProviders = [],
+        ?array $accessProviders = null,
     ): BuildReport {
+        $functional = [$menuProviders, $accessProviders ?? [new DefaultAccessProvider]];
         if (! $full) {
-            return $this->build($root, new SqliteStore($storagePath), $projectPaths, $vendorPaths, $exclude, false, $ctx, $extraExtractors, null);
+            return $this->build($root, new SqliteStore($storagePath), $projectPaths, $vendorPaths, $exclude, false, $ctx, $extraExtractors, null, $functional);
         }
 
         // A full build starts from nothing, so it is built next to the live graph and only moved
@@ -79,7 +88,7 @@ final class BuildRunner
 
         try {
             $store = new SqliteStore($buildPath);
-            $report = $this->build($root, $store, $projectPaths, $vendorPaths, $exclude, true, $ctx, $extraExtractors, $storagePath);
+            $report = $this->build($root, $store, $projectPaths, $vendorPaths, $exclude, true, $ctx, $extraExtractors, $storagePath, $functional);
             $store->close();
             $this->swapIn($buildPath, $storagePath);
         } catch (\Throwable $e) {
@@ -99,6 +108,7 @@ final class BuildRunner
      * @param  Extractor[]  $extraExtractors
      * @param  ?string  $historyFrom  the graph this build replaces: its history tables (SqliteStore::HISTORY_TABLES)
      *                                are carried into $store before this build is recorded
+     * @param  array{0: MenuProvider[], 1: AccessProvider[]}  $functional  the providers the functional layer runs with
      */
     private function build(
         string $root,
@@ -110,6 +120,7 @@ final class BuildRunner
         ?ExtractionContext $ctx,
         array $extraExtractors,
         ?string $historyFrom,
+        array $functional,
     ): BuildReport {
         $start = microtime(true);
         $ctx ??= new ExtractionContext($root, booted: false);
@@ -362,6 +373,12 @@ final class BuildRunner
                 $store->replaceSymbolDeps($fileId, $deps);
             }
         });
+
+        // After every route, handler and rendered view of this build is stored, since the layer is
+        // derived from them. Not file-bound, so it runs on every build, incremental ones included.
+        $functionalReport = (new FunctionalLayer($store, $root, $functional[0], $functional[1]))->build($ctx);
+        $totalNodes += $functionalReport['nodes'];
+        $totalEdges += $functionalReport['edges'];
 
         // Before recordBuild(), so lastBuild() stays this build and not the oldest carried one.
         // Read now rather than when the build started: a query that found nothing while this build

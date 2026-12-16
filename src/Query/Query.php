@@ -26,6 +26,7 @@ final class Query
         'calls', 'routes_to', 'renders', 'dispatches', 'schedules', 'listens',
         'observes', 'injects', 'instantiates', 'resolves', 'links_route',
         'includes', 'uses_component', 'documents', 'requests',
+        'served_by', 'displays', 'opens',
     ];
 
     private readonly NameAliases $aliases;
@@ -277,10 +278,12 @@ final class Query
             $frontier = $next;
         }
 
-        $grouped = ['routes' => [], 'views' => [], 'jobs' => [], 'commands' => [], 'methods' => [], 'classes' => [], 'docs' => [], 'js_files' => []];
+        $grouped = ['routes' => [], 'screens' => [], 'menu_items' => [], 'views' => [], 'jobs' => [], 'commands' => [], 'methods' => [], 'classes' => [], 'docs' => [], 'js_files' => []];
         foreach ($found as $item) {
             $bucket = match ($item['type']) {
                 'route' => 'routes',
+                'screen' => 'screens',
+                'menu_item' => 'menu_items',
                 'view' => 'views',
                 'job' => 'jobs',
                 'command' => 'commands',
@@ -399,6 +402,15 @@ final class Query
             'domain' => $meta['domain'] ?? null,
             'views' => array_column($renders->fetchAll(\PDO::FETCH_ASSOC), 'view'),
         ]);
+    }
+
+    /**
+     * SPEC.md section 6.1: the technical sheet of one screen. See ScreenLookup for the rules that
+     * turn a route name, URL, title or menu text into a screen.
+     */
+    public function screen(string $input): QueryResult
+    {
+        return (new ScreenLookup($this->store))->lookup($input);
     }
 
     public function view(string $name): QueryResult
@@ -553,6 +565,7 @@ final class Query
         return QueryResult::found([
             'counts' => $this->store->counts(),
             'last_build' => $this->store->lastBuild(),
+            'functional' => $this->store->functionalStats(),
         ]);
     }
 

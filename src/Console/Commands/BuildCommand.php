@@ -8,6 +8,7 @@ use Illuminate\Console\Command;
 use Illuminate\Container\Container;
 use Mapin\BuildRunner;
 use Mapin\Extract\Contracts\ExtractionContext;
+use Mapin\Functional\DefaultAccessProvider;
 use Mapin\Support\MemoryLimit;
 
 final class BuildCommand extends Command
@@ -58,6 +59,19 @@ final class BuildCommand extends Command
             (array) config('mapin.extractors', []),
         );
 
+        // config('mapin.functional'): the host's MenuProvider and AccessProvider implementations
+        // (SPEC.md section 4.3), resolved through the container for the same reason. Read key by
+        // key because mergeConfigFrom() is shallow: a host that publishes only one of them still
+        // gets the default for the other.
+        $menuProviders = array_map(
+            fn (string $class) => $this->laravel->make($class),
+            (array) config('mapin.functional.menu_providers', []),
+        );
+        $accessProviders = array_map(
+            fn (string $class) => $this->laravel->make($class),
+            (array) config('mapin.functional.access_providers', [DefaultAccessProvider::class]),
+        );
+
         $report = $runner->run(
             $root,
             (string) config('mapin.storage'),
@@ -67,6 +81,8 @@ final class BuildCommand extends Command
             (bool) $this->option('full'),
             $ctx,
             $extraExtractors,
+            $menuProviders,
+            $accessProviders,
         );
 
         if ($this->option('json')) {
