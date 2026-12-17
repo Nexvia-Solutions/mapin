@@ -67,7 +67,7 @@ final class ToolArguments
         $needs = count($what) === 1 ? $what[0] : implode(', ', array_slice($what, 0, -1)).' and '.end($what);
 
         $how = $cli
-            ? 'Run it again with '.implode(' ', array_map(fn (string $name): string => '--arg='.$name.'=...', $missing)).'.'
+            ? 'Run it again with '.implode(' ', array_map(fn (string $name): string => '--arg='.$name.'=<value>', $missing)).'.'
             : 'Call it again with '.(count($missing) === 1 ? 'it' : 'them').' in the arguments, e.g. '
                 .json_encode(array_fill_keys($missing, '...'), JSON_UNESCAPED_SLASHES).'.';
 

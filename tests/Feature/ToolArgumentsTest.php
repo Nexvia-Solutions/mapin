@@ -59,10 +59,10 @@ it('turns down the same call on mapin:query, saying how to pass the argument the
     Artisan::call('mapin:build', ['--full' => true]);
 
     expect(Artisan::call('mapin:query', ['tool' => 'effects', '--arg' => []]))->toBe(1);
-    expect(Artisan::output())->toContain('Mapin: the effects tool needs "route" (Route name, URL or path, or "METHOD /uri"). Run it again with --arg=route=...');
+    expect(Artisan::output())->toContain('Mapin: the effects tool needs "route" (Route name, URL or path, or "METHOD /uri"). Run it again with --arg=route=<value>');
 
     expect(Artisan::call('mapin:query', ['tool' => 'path', '--arg' => ['from=class:App\\Models\\Book', 'to=']]))->toBe(1);
-    expect(Artisan::output())->toContain('Mapin: the path tool needs "to" (Target node key). Run it again with --arg=to=...');
+    expect(Artisan::output())->toContain('Mapin: the path tool needs "to" (Target node key). Run it again with --arg=to=<value>');
 
     // Optional arguments still get their defaults, and a call with everything it needs still runs.
     expect(Artisan::call('mapin:query', ['tool' => 'stats', '--arg' => []]))->toBe(0);

@@ -1352,7 +1352,7 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 
 The MCP server is exposed through `laravel/mcp` as a local (stdio) server: `php artisan mapin:mcp`. Tools are defined against Mapin's own `ToolSpec` interface and adapted to `laravel/mcp` in `src/Mcp/Adapters/`. Swapping the MCP library must not touch `src/Query` or `src/Mcp/Tools`.
 
-A tool only runs with every required argument. A call that leaves one out, or sends it null or blank, is turned down before the tool runs, with a message that names each missing argument, says what it is, and shows how to send it: an MCP tool error with an example of the arguments (`{"route":"..."}`), or exit 1 on `mapin:query` with the `--arg=route=...` to add. Both surfaces go through `Mapin\Mcp\ToolArguments`, which also fills in the defaults, so they fill in and turn down the same calls.
+A tool only runs with every required argument. A call that leaves one out, or sends it null or blank, is turned down before the tool runs, with a message that names each missing argument, says what it is, and shows how to send it: an MCP tool error with an example of the arguments (`{"route":"..."}`), or exit 1 on `mapin:query` with the `--arg=route=<value>` to add. Both surfaces go through `Mapin\Mcp\ToolArguments`, which also fills in the defaults, so they fill in and turn down the same calls.
 
 ---
 
