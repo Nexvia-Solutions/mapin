@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Mapin\Console\Commands;
 
 use Illuminate\Console\Command;
+use Mapin\Mcp\ToolArguments;
 use Mapin\Mcp\Tools\AccessTool;
 use Mapin\Mcp\Tools\CalleesTool;
 use Mapin\Mcp\Tools\CallersTool;
@@ -88,6 +89,12 @@ final class QueryCommand extends Command
         $tool = $this->laravel->make(self::TOOLS[$toolName], ['query' => $query]);
 
         $arguments = $this->parseArgs($tool);
+        $missing = ToolArguments::missing($tool, $arguments);
+        if ($missing !== []) {
+            $this->error(ToolArguments::missingMessage($tool, $missing, cli: true));
+
+            return 1;
+        }
         $envelope = $tool->handle($arguments);
 
         $this->line((string) json_encode($envelope, JSON_PRETTY_PRINT));
@@ -107,13 +114,8 @@ final class QueryCommand extends Command
             [$key, $value] = explode('=', (string) $pair, 2);
             $args[$key] = $this->cast($value, $spec[$key]['type'] ?? 'string');
         }
-        foreach ($spec as $name => $arg) {
-            if (! array_key_exists($name, $args) && array_key_exists('default', $arg)) {
-                $args[$name] = $arg['default'];
-            }
-        }
 
-        return $args;
+        return ToolArguments::withDefaults($tool, $args);
     }
 
     private function cast(string $value, string $type): string|int|float|bool

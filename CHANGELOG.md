@@ -17,6 +17,15 @@ All notable changes to this project are documented here. Format loosely follows
   ERP, 115 actions gained their route and none changed it; on Bagisto, which writes no such
   attribute, nothing changed.
 
+### Fixed
+
+- A tool called without one of its required arguments (or with it null or blank) answered with a
+  PHP warning, `Undefined array key "route"`, which named the key but not what to send. It is now
+  turned down before it runs, with a message that names each missing argument, what it is, and how
+  to send it: an MCP tool error with an example of the arguments, or exit 1 on `mapin:query` with
+  the `--arg` to add. Both go through one class, so they fill in the same defaults and turn down the
+  same calls (SPEC.md section 6.1).
+
 ## [0.6.0] - 2026-12-16
 
 Upgrading: run `mapin:build --full` once, so every JS file is read again with the new rules,

@@ -9,6 +9,7 @@ use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
 use Laravel\Mcp\ResponseFactory;
 use Laravel\Mcp\Server\Tool;
+use Mapin\Mcp\ToolArguments;
 use Mapin\Mcp\ToolSpec;
 
 /**
@@ -60,11 +61,11 @@ abstract class AbstractToolAdapter extends Tool
     public function handle(Request $request): ResponseFactory
     {
         $spec = $this->toolSpec();
-        $arguments = $request->all();
-        foreach ($spec->arguments() as $name => $arg) {
-            if (! array_key_exists($name, $arguments) && array_key_exists('default', $arg)) {
-                $arguments[$name] = $arg['default'];
-            }
+        $arguments = ToolArguments::withDefaults($spec, $request->all());
+
+        $missing = ToolArguments::missing($spec, $arguments);
+        if ($missing !== []) {
+            return Response::make(Response::error(ToolArguments::missingMessage($spec, $missing)));
         }
 
         return Response::structured($spec->handle($arguments));

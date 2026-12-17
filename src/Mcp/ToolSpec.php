@@ -28,7 +28,9 @@ interface ToolSpec
     public function arguments(): array;
 
     /**
-     * @param  array<string, mixed>  $arguments  already defaulted for any argument the caller omitted
+     * @param  array<string, mixed>  $arguments  already defaulted for any argument the caller omitted, and
+     *                                           carrying every required one (ToolArguments turns a call
+     *                                           without them down before it gets here)
      * @return array<string, mixed> the full response envelope from Query::envelope()
      */
     public function handle(array $arguments): array;
