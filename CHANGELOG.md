@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
 ### Added
 
 - A button or link with no destination of its own goes to the routes its script is told to send it
@@ -579,7 +581,8 @@ explicit `axios.get`/`axios.post` verb in favor of guessing from the URL alone; 
 own CI, which had never actually been run against real GitHub infrastructure until this release
 was being prepared, and needed three separate real fixes once it was.
 
-[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.6.0...main
+[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.7.0...main
+[0.7.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.3.0...v0.4.0
