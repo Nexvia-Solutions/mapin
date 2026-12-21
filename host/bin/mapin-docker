@@ -88,8 +88,9 @@ if [ "${args[0]}" = "install-hooks" ]; then
         fi
     done
     if [ -n "${MAPIN_GRAPH:-}" ] || [[ " $* " == *" --graph="* ]]; then
-        # A graph outside the checkout (a shared one): always rebuild it, and only it.
-        body="(${envs}nohup $(printf '%q' "$self") --project=\"\$(git rev-parse --show-toplevel)\" --graph=$(printf '%q' "$graph") build > /dev/null 2>&1 &)"
+        # A graph outside the checkout (a shared one) belongs to this checkout only: the hooks are
+        # shared by every worktree, and a commit in another one must not rebuild it from there.
+        body="([ \"\$(git rev-parse --show-toplevel)\" = $(printf '%q' "$project") ] && ${envs}nohup $(printf '%q' "$self") --project=$(printf '%q' "$project") --graph=$(printf '%q' "$graph") build > /dev/null 2>&1 &)"
     else
         body="(top=\"\$(git rev-parse --show-toplevel)\" && [ -f \"\$top/.mapin/graph.sqlite\" ] && ${envs}nohup $(printf '%q' "$self") --project=\"\$top\" build > /dev/null 2>&1 &)"
     fi

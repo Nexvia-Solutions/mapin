@@ -85,8 +85,10 @@ same block as `mapin:install-hooks`, so a later run of either replaces it instea
 second one. The hooks go where git runs them (`git rev-parse --git-path hooks`). For a linked
 worktree that is the main checkout's hooks, so one install covers every worktree. Each worktree
 keeps its own graph, and the hook only rebuilds a graph that already exists, so a worktree nobody
-has queried gets no `.mapin/`. With `--graph=<file>` (a graph kept outside the checkout), the hooks
-always rebuild that graph.
+has queried gets no `.mapin/`. With `--graph=<file>` (a graph kept outside the checkout, a shared
+one for instance), the hooks rebuild that graph on every commit and merge in the checkout they were
+installed from, and only there: a commit in another worktree of the same repository leaves it
+alone.
 
 ## Run it without Docker
 
