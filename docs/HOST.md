@@ -56,7 +56,13 @@ so an MCP client only ever reads JSON-RPC on stdout.
 | `MAPIN_DOCKER` | `docker` | the docker command, e.g. `sudo docker` |
 | `MAPIN_DOCKER_MEMORY` | `1g` | the container's memory cap |
 | `MAPIN_DOCKER_USER` | the caller's `uid:gid` | the user the container runs as |
+| `MAPIN_DOCKER_GROUP` | none | an extra group for the container, by name or gid (`--user` carries only the primary group) |
 | `MAPIN_UMASK` | PHP's own | e.g. `0002`, for a graph that a group shares |
+
+A graph that several people update, from a hook in a shared checkout for instance, wants a
+folder owned by their group with the setgid bit (`chmod 2775`), `MAPIN_DOCKER_GROUP` set to that
+group and `MAPIN_UMASK=0002`: every file SQLite creates there, the `-wal` and `-shm` included, is
+then the group's and writable by it.
 
 For an MCP client, point it at the script:
 

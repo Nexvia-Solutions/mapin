@@ -61,9 +61,21 @@ try {
 
 // A graph a group shares (MAPIN_UMASK=0002) needs its files, the -wal and -shm SQLite creates next to
 // it included, writable by that group, which PHP's own umask would not give them.
+// SQLite creates a database with 0644 whatever the umask allows, and a full build swaps in a new
+// file, so the graph is given its mode when the command ends; the -wal and -shm SQLite creates
+// later copy the database file's own mode.
 $umask = getenv('MAPIN_UMASK');
 if (is_string($umask) && preg_match('/^0?[0-7]{3}$/', $umask) === 1) {
-    umask((int) octdec($umask));
+    $mask = (int) octdec($umask);
+    umask($mask);
+    register_shutdown_function(static function () use ($graph, $mask): void {
+        $me = function_exists('posix_geteuid') ? posix_geteuid() : null;
+        foreach ([$graph, $graph.'-wal', $graph.'-shm'] as $file) {
+            if (is_file($file) && ($me === null || @fileowner($file) === $me)) {
+                @chmod($file, 0666 & ~$mask);
+            }
+        }
+    });
 }
 
 $command = $args[0] ?? 'list';

@@ -15,14 +15,27 @@
 #   MAPIN_DOCKER         docker command (default docker; e.g. "sudo docker")
 #   MAPIN_DOCKER_MEMORY  container memory cap (default 1g)
 #   MAPIN_DOCKER_USER    uid:gid to run as (default the caller's)
+#   MAPIN_DOCKER_GROUP   an extra group for the container (name or gid), e.g. the group that
+#                        owns a shared graph folder: --user carries only the primary group
 #   MAPIN_UMASK          umask for the graph files, e.g. 0002 for a graph a group shares
 
 set -euo pipefail
+
+if [ -n "${MAPIN_UMASK:-}" ]; then
+    # The lock file and the graph folder are created here, before the container: same umask.
+    umask "$MAPIN_UMASK"
+fi
 
 image="${MAPIN_IMAGE:-mapin-host:latest}"
 read -r -a docker <<< "${MAPIN_DOCKER:-docker}"
 memory="${MAPIN_DOCKER_MEMORY:-1g}"
 user="${MAPIN_DOCKER_USER:-$(id -u):$(id -g)}"
+extra=()
+if [ -n "${MAPIN_DOCKER_GROUP:-}" ]; then
+    # The container has no /etc/group of this machine: a name is turned into its gid here.
+    gid="$(getent group "$MAPIN_DOCKER_GROUP" | cut -d: -f3 || true)"
+    extra+=(--group-add "${gid:-$MAPIN_DOCKER_GROUP}")
+fi
 
 project="${MAPIN_PROJECT:-}"
 graph="${MAPIN_GRAPH:-}"
@@ -69,7 +82,7 @@ if [ "${args[0]}" = "install-hooks" ]; then
     start='# mapin:auto-build - installed by `mapin:install-hooks`, safe to remove this block by hand'
     end='# mapin:auto-build end'
     envs=""
-    for name in MAPIN_IMAGE MAPIN_DOCKER MAPIN_DOCKER_MEMORY MAPIN_DOCKER_USER MAPIN_UMASK; do
+    for name in MAPIN_IMAGE MAPIN_DOCKER MAPIN_DOCKER_MEMORY MAPIN_DOCKER_USER MAPIN_DOCKER_GROUP MAPIN_UMASK; do
         if [ -n "${!name:-}" ]; then
             envs+="$name=$(printf '%q' "${!name}") "
         fi
@@ -116,7 +129,7 @@ if [ -n "${MAPIN_UMASK:-}" ]; then
 fi
 
 run() {
-    "${docker[@]}" run --rm -i --network none --memory "$memory" --user "$user" \
+    "${docker[@]}" run --rm -i --network none --memory "$memory" --user "$user" "${extra[@]}" \
         "${mounts[@]}" "${envs[@]}" "$image" --graph="/graph/$graph_file" "$@"
 }
 
