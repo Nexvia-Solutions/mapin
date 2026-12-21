@@ -75,6 +75,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Node, for TypeScript
+    |--------------------------------------------------------------------------
+    |
+    | TypeScript files are read once their types are removed, which Node does
+    | (`module.stripTypeScriptTypes`, Node 22.13 or newer). Nothing else runs in
+    | it. Without it the TypeScript files are left out with a warning and the
+    | rest of the build goes on.
+    |
+    */
+    'node' => env('MAPIN_NODE', 'node'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Vendor paths indexed for type resolution only
     |--------------------------------------------------------------------------
     |

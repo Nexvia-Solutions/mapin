@@ -33,8 +33,14 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: sqlite3, pdo_sqlite
+          extensions: sqlite3, pdo_sqlite, mbstring
           coverage: none
+
+      # TypeScript files are read once Node removes their types (module.stripTypeScriptTypes,
+      # 22.13 or newer); the tests that need it skip without it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Install dependencies
         run: |

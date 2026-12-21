@@ -17,7 +17,13 @@ Without a booted app, a build reads files:
 - PHP files: classes, methods, functions and the calls between them, as in a `--no-boot` build.
 - Markdown: sections, links between documents, and mentions of the project's files.
 - Blade templates: the directive scan, not the compiler.
-- JavaScript and TypeScript (`.js`, `.jsx`, `.ts`, `.tsx`): one node per file.
+- JavaScript and TypeScript (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`): the
+  functions, classes and methods of each module, its imports and exports (CommonJS and ES), and the
+  calls between them across files (SPEC.md section 4.9). Tests are marked and left out of `callers`
+  and `impact` unless `--include-tests` (`include_tests` over MCP) asks for them. The image
+  carries Node 22 to remove TypeScript types before parsing; it runs inside the same container,
+  with no network. A file Node cannot strip (an `enum`, a `namespace`) or that does not parse is
+  kept as a file node with a warning.
 
 Routes, container bindings and anything else that needs the running application are not there,
 and `mapin:doctor` says so (`router_resolves: not read`) instead of failing.

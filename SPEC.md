@@ -43,7 +43,7 @@ Mapin is static analysis with a read-only peek at the booted container. It does 
 - Eloquent magic by property access (`$order->customer`) unless the receiver type is known; accessors, casts and dynamic scopes.
 - Anything stored in the database: enabled modules per tenant, permissions, feature flags, menu tables.
 - Raw SQL at column level. `DB::table('x')` and `Schema::create('x')` yield table names only.
-- JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL, also a URL the file builds itself (section 4.7); component trees, props, `data-*` attributes and state flow are out of scope.
+- JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL, also a URL the file builds itself (section 4.7), and the functions, classes, methods, imports and calls of JS and TS modules are read the way a PHP file is (section 4.9); component trees, props, `data-*` attributes, types and state flow are out of scope.
 - Runtime behaviour: real dead code, executed paths, performance. "No callers found" is never proof that something can be deleted.
 - Third-party code in `vendor/`. References to it become `external` nodes without content.
 - Business meaning. The Markdown module links docs to code; it does not infer intent from code.
@@ -782,10 +782,10 @@ Every node has a unique `key` built from its type and a stable identifier. Keys 
 
 | Type | Key format | Notes |
 |---|---|---|
-| `file` | `file:app/Services/Billing.php` | path relative to project root; `lang` in meta: php, blade, md, js |
+| `file` | `file:app/Services/Billing.php` | path relative to project root; `lang` in meta: php, blade, md, js. A JS or TS module keeps `js` in meta (its format, exports, re-exports, classes and packages, section 4.9) and `test` when it is a test |
 | `class` | `class:App\Services\Billing` | kind in meta: class, interface, trait, enum, anonymous; `category` derived (see 3.4); `constants` (project classes, only those built from strings, section 4.6) |
 | `method` | `method:App\Services\Billing::charge` | `name` (as declared), `return`, `static`, `params` in meta; the node's `line` is where it is declared (its first attribute's line when it has one, as for a class) |
-| `function` | `function:money` | global and namespaced functions, key in lowercase; `return` in meta; the node's `line` is where it is declared |
+| `function` | `function:money` | global and namespaced functions, key in lowercase; `return` in meta; the node's `line` is where it is declared. A JS or TS function is `function:<path>#<name>` (section 4.9), a class `class:<path>#<Name>` and a method `method:<path>#<Class>::<name>`, with `lang: js`, `params`, `async`, `static` and `test` in meta |
 | `route` | `route:GET /admin/orders/{id}` | name, action, middleware, domain in meta; searchable by name |
 | `view` | `view:admin.orders.show` | Blade views; file linked via `declares` |
 | `component` | `component:alert` | Blade class or anonymous component |
@@ -810,7 +810,7 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | Type | From -> To | Meta |
 |---|---|---|
 | `declares` | file -> class, function, view, doc; class -> method | |
-| `extends` | class -> class | |
+| `extends` | class -> class | also between JS classes (section 4.9) |
 | `implements` | class -> class | |
 | `uses_trait` | class -> class | to the trait's full name however the `use` is written: imported (also in a group), qualified or in the class's own namespace |
 | `calls` | method -> method or external | `member`, `resolution`, `confidence`, `gate` (`strict` or `branch` when the call's result decides something), `scope`, `only`, `except` (a call inside a closure middleware) |
@@ -840,6 +840,8 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `mentions` | section -> concept | LLM layer only |
 | `relates_concept` | concept -> concept | LLM layer only; `source: llm` |
 | `requests` | file (js) -> route | phase 7; `verb`, `url` |
+| `imports` | file (js) -> file (js) | a `require`, `import`, `import()` or re-export whose specifier names a module of the graph (section 4.9); `spec`, `kind` (`require`, `import`, `dynamic`, `reexport`) |
+| `exports` | file (js) -> function or class | what the module exports, also a symbol of another module it passes on; `as` |
 | `served_by` | screen -> route | the GET route behind a screen |
 | `displays` | screen -> view | the main view: the first one the handler renders |
 | `opens` | menu_item -> screen | by route name or by URL of the menu entry |
@@ -1268,6 +1270,86 @@ not know, a class built from a config value, a model event fired by hand, and a 
 not effects here. A message held in a variable is listed by its source. Both sides of a condition
 are listed, each with its condition; nothing says that two of them exclude each other.
 
+### 4.9 JavaScript and TypeScript symbols
+
+`JsExtractor` also parses each JS and TS file (Peast, ES2024 and JSX) and `JsSymbolReader` reads
+what it declares at its top level and what it calls. It works like the PHP side, with keys that
+carry the file because a JS name only means something inside its module:
+`function:src/db.js#query`, `class:src/queue.ts#Queue`, `method:src/queue.ts#Queue::add`.
+
+**What becomes a node.** A function declaration, a `const`/`let`/`var` holding a function, an
+arrow or a class, a class and its methods (also a field holding an arrow, with `static` and
+getters/setters marked), and a function or class an export defines in place
+(`module.exports.run = function () {}`, `export default function () {}`, named after the export).
+A value (a `Map`, an object, a client a package returned) is not a symbol: nothing is a node
+because of its name alone.
+
+**Modules.** Both systems are read: `require` (also destructured, inline or inside a function),
+`module.exports = ...`, `module.exports.x =`, `exports.x =`, `import` (default, named, namespace),
+`export` (declarations, lists, default, `export *` and `export { x } from`) and `import()` with a
+literal specifier. A specifier is followed when it is relative and names a file of the graph:
+without an extension it tries `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts` and the
+same as `/index.*`; a `.js` that does not exist tries the `.ts` next to it, which is how
+TypeScript writes its ES imports. A package, a `node:` module, a bundler alias (`@/x`) and an
+asset (`.css`, `.json`, `.svg` ...) are not modules of the graph and say nothing (the packages a
+module imports are listed in its file node). The default import of a CommonJS module is the module
+itself, as Node does it.
+
+**Calls.** A call belongs to the function or method whose body holds it, a callback inside it
+included; code at the top of the module belongs to the file. Followed, with the resolution and
+confidence of section 3.3:
+
+| Call | Resolution |
+|---|---|
+| a function of the same module, or one imported by name, by default or through a barrel | `static` (1.0) |
+| `mod.fn()` on a module that was required or imported whole | `static` (1.0) |
+| `new Foo()` | `new` (1.0), an `instantiates` edge |
+| `this.m()` in a class, also a method the class inherits from a class of the graph | `this` (1.0) |
+| `super.m()` | `parent` (1.0) |
+| `x.m()` where `x` holds a `new Foo()` of the same module or function | `local_assign` (0.8) |
+| a name bound with `let` or `var` at the top of the module | `local_assign` (0.8) |
+
+A name is only followed when the module binds it at its top or as a `require` inside the function:
+a parameter or a local with the same name hides it, so `function run(query) { query() }` says
+nothing. Block scopes are not told apart (a name bound anywhere in a function hides the outer one
+in all of it), which can only leave a call out, never point it at the wrong symbol.
+
+**Unresolved.** What should resolve and does not: a relative specifier with no file of the graph
+behind it, a name a module of the graph does not export (reported once at the import, not again at
+each use), a method missing from a class whose ancestors are all in the graph, and an `import()` or
+`require()` whose specifier is only known at runtime. A class that extends something the graph
+cannot name (a package's class, a global such as `HTMLElement`) may inherit the method, so a
+missing one says nothing; so does a module that builds its exports at runtime or spreads them.
+
+**Tests.** `*.test.*`, `*.spec.*` and a file under `test/`, `tests/`, `spec/`, `__tests__/`,
+`__mocks__/` or `e2e/` are tests: their nodes carry `test`, and `callers` and `impact` leave them
+out unless `include_tests` asks for them, so a function called from twenty tests does not drown
+the two places the application calls it.
+
+**TypeScript.** Node removes the types (`module.stripTypeScriptTypes` in strip mode, Node 22.13 or
+newer, set with `mapin.node`/`MAPIN_NODE`): every TS file of a build goes to one Node process,
+which runs only that function on the files' text, and the result keeps the original lines and
+columns. The standalone host's image carries a pinned Node for this (section 9.1). Strip mode
+cannot remove what has to become code (`enum`, `namespace`, parameter properties in a
+constructor): such a file, or every TS file when there is no Node, is left out with a warning, and
+its HTTP calls (section 4.7, which works on the text) are still read. A file that does not parse is
+kept the same way, with a warning.
+
+**Incremental builds.** A module is one symbol for `symbol_deps`, `jsmodule:<path>`. Every edge or
+unresolved row that read another module depends on it, and a lookup that found no file depends on
+each path it tried, so a change in a module, a new file and a deleted one re-resolve what reads it.
+
+**The PHP side.** JS classes and functions share the node types but not the namespace: they are
+kept out of the symbol index the PHP resolver uses, and out of the symbols a changed PHP file is
+compared with.
+
+**Measured** (2026-12-21, invented fixture in `tests/Fixtures/js-symbols`, and two real projects
+read-only): a Node project of 163 JS and TS files, all parsed, gives 757 functions, 2,625 calls,
+291 imports and no unresolved rows in a 3.4 s build at 31 MB; the 302 files of a Laravel app's
+`resources/js`, all parsed, give 1,185 functions and 5,571 calls in 6.9 s at 80 MB (0.5 s and 12
+MB before, when only URLs were read), with 4 unresolved rows, all real: three tests import files
+outside the indexed paths and one `import()` takes a variable.
+
 ## 5. Storage
 
 SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild. `builds`, `query_misses` and `build_warnings` are the history that rebuild carries across instead of dropping (section 1.28).
@@ -1333,9 +1415,9 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 |---|---|---|
 | `find` | `name`, `type?`, `fuzzy?` | exact node(s) by key, FQCN, short class name, `Class::method`, route name or URI, middleware alias, trailing namespace segments, view name, table name, Artisan command name; each row carries `matched_by` (section 1.26) |
 | `node` | `key` | node details, edge counts by type, file and line |
-| `callers` | `key`, `depth=1`, `min_confidence=0` | who calls, injects, instantiates or resolves this node |
+| `callers` | `key`, `depth=1`, `min_confidence=0`, `include_tests=false` | who calls, injects, instantiates or resolves this node; a caller in a test only with `include_tests` (section 4.9) |
 | `callees` | `key`, `depth=1` | what this node calls, renders, dispatches |
-| `impact` | `key`, `depth=3`, `types?`, `min_confidence=0` | reverse reachability grouped by node type: methods, classes, routes, views, jobs, commands, docs; each item with path length and min confidence |
+| `impact` | `key`, `depth=3`, `types?`, `min_confidence=0`, `include_tests=false` | reverse reachability grouped by node type: methods, functions, classes, routes, views, jobs, commands, docs, JS files; each item with path length and min confidence. A JS module counts as what it declares, so its impact is who calls into it plus who imports it; what only a test reaches is left out without `include_tests` |
 | `path` | `from`, `to`, `max_depth=6` | shortest edge path |
 | `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions |
 | `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
@@ -1423,6 +1505,8 @@ The project is the application's base path, so paths in answers stay relative to
 The host sets `config('mapin.boot')` to `false`: a build runs as with `--no-boot` (the router and container in the process are the host's, not the project's), Blade goes through `DirectiveScanner`, `mapin:doctor` reports the router as not read instead of failing, and the MCP server's instructions say the project is read from its files. What `config/mapin.php` holds in an app, `mapin.json` at the project root holds here (`paths`, `exclude`, `auto_paths`, `vendor_paths`, `memory_limit`); without it the whole project is read minus dot-folders and build output. An unknown key is a warning, a wrong shape stops the run.
 
 `mapin-docker` runs one throwaway container per call: checkout read-only at `/project` (the git common dir of a linked worktree also read-only, at its own path), graph folder writable at `/graph`, no network, a memory cap, the caller's user. Builds on one graph are serialised with `flock`; a build's stdin is closed so it cannot take an MCP client's first message.
+
+The image carries Node 22 (the official binary, pinned, nothing else from npm) only to remove TypeScript types before a TS file is parsed (section 4.9). It runs inside the same container, with the same lack of network.
 
 ---
 

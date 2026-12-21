@@ -17,6 +17,7 @@ use Mapin\Extract\Contracts\UnresolvedRow;
 use Mapin\Extract\Discovery\FileDiscovery;
 use Mapin\Extract\Discovery\Hasher;
 use Mapin\Extract\Js\JsExtractor;
+use Mapin\Extract\Js\TypeStripper;
 use Mapin\Extract\Markdown\MarkdownExtractor;
 use Mapin\Extract\Php\PhpExtractor;
 use Mapin\Extract\Routes\RouteExtractor;
@@ -43,6 +44,9 @@ final class BuildRunner
 {
     /** Appended to the graph's path while a full build is in progress. */
     private const BUILDING_SUFFIX = '.building';
+
+    /** @param  ?TypeStripper  $typeStripper  what removes TypeScript types before parsing (Node by default) */
+    public function __construct(private readonly ?TypeStripper $typeStripper = null) {}
 
     /**
      * @param  string[]  $projectPaths
@@ -183,8 +187,8 @@ final class BuildRunner
         // below overwrites their nodes, then compare against what they declare now. The union is
         // every symbol this build actually changed, added or removed.
         $affectedFiles = [];
-        if (! $full && $changedFiles !== []) {
-            $affectedFiles = $this->findAffectedFiles($root, $store, $phpExtractor, $changedFiles, $fileIds);
+        if (! $full && ($changedFiles !== [] || $deletedPaths !== [])) {
+            $affectedFiles = $this->findAffectedFiles($root, $store, $phpExtractor, $changedFiles, $fileIds, $deletedPaths);
             foreach ($affectedFiles as $file) {
                 $fragment = $this->extractWith($fileExtractors, $file, $ctx);
                 if ($fragment !== null) {
@@ -241,14 +245,17 @@ final class BuildRunner
         // a link to another markdown file in this same batch needs that file's own doc node to
         // already exist by the time links are resolved in pass 2, not just be about to.
         $markdownExtractor = new MarkdownExtractor;
-        $jsExtractor = new JsExtractor;
+        $jsExtractor = new JsExtractor($this->typeStripper);
+        $warnings = [...$warnings, ...$jsExtractor->prepare($filesToResolve)];
+        /** @var array<string, ?array<string,mixed>> $jsSymbolsByFile */
+        $jsSymbolsByFile = [];
         /** @var array<string, array<int, array{level: int, title: string, anchor: string, line: int, text: string}>> $markdownSectionsByFile */
         $markdownSectionsByFile = [];
         /** @var array<string, array<int, array{verb: ?string, url: string, runtime: int, line: int, source: ?string}>> $jsCallsByFile */
         $jsCallsByFile = [];
         /** @var array<string, array<string,int>> $nodeIdsByFile */
         $nodeIdsByFile = [];
-        $store->transaction(function () use ($store, $filesToResolve, $fragments, $fileIds, $markdownExtractor, $jsExtractor, $countNewNodes, &$markdownSectionsByFile, &$jsCallsByFile, &$nodeIdsByFile, &$totalNodes): void {
+        $store->transaction(function () use ($store, $filesToResolve, $fragments, $fileIds, $markdownExtractor, $jsExtractor, $countNewNodes, &$markdownSectionsByFile, &$jsCallsByFile, &$jsSymbolsByFile, &$nodeIdsByFile, &$totalNodes, &$warnings): void {
             foreach ($filesToResolve as $file) {
                 if ($file->lang === 'md') {
                     $parsed = $markdownExtractor->nodes($file);
@@ -264,6 +271,8 @@ final class BuildRunner
                 if ($file->lang === 'js') {
                     $parsed = $jsExtractor->nodes($file);
                     $jsCallsByFile[$file->relativePath] = $parsed['calls'];
+                    $jsSymbolsByFile[$file->relativePath] = $parsed['symbols'];
+                    $warnings = [...$warnings, ...$parsed['warnings']];
                     $fileId = $fileIds[$file->relativePath];
                     $store->pruneStaleNodes($fileId, array_map(static fn ($n) => $n->key, $parsed['nodes']));
                     $store->clearFileOutput($fileId);
@@ -304,7 +313,7 @@ final class BuildRunner
 
         $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['authorization']['calls'] ?? [])), $this->authUsers($ctx, $index));
 
-        $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved): void {
+        $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $jsSymbolsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved): void {
             // Pass 2: resolve each file's calls/instantiates/etc, but still don't look up target
             // node IDs yet - an extraNode (view, table, component) created while resolving one
             // file could be the target of an edge from a file resolved earlier in this same loop.
@@ -328,7 +337,7 @@ final class BuildRunner
                 }
                 if ($file->lang === 'js') {
                     $calls = $jsCallsByFile[$file->relativePath] ?? [];
-                    $resolved = $jsExtractor->edges($file, $calls, $store);
+                    $resolved = $jsExtractor->edges($file, $calls, $store, $jsSymbolsByFile[$file->relativePath] ?? null);
                     $perFile[$file->relativePath] = [$fileId, $nodeIds, $resolved['edges'], $resolved['unresolved']];
 
                     continue;
@@ -564,16 +573,26 @@ final class BuildRunner
      * that one of the changed files added, removed or changed - see SPEC.md section 1.4 and
      * section 5, and SqliteStore's symbol_deps table.
      *
+     * A JavaScript module is one symbol, `jsmodule:<path>`: what reads it (an import, a call into
+     * it) depends on all of it, and so does what looked for it and did not find it. A deleted
+     * file counts as changed for this.
+     *
      * @param  SourceFile[]  $changedFiles
      * @param  array<string,int>  $changedFileIds  keyed by relative path
+     * @param  string[]  $deletedPaths
      * @return SourceFile[]
      */
-    private function findAffectedFiles(string $root, SqliteStore $store, PhpExtractor $extractor, array $changedFiles, array $changedFileIds): array
+    private function findAffectedFiles(string $root, SqliteStore $store, PhpExtractor $extractor, array $changedFiles, array $changedFileIds, array $deletedPaths = []): array
     {
         $oldSymbols = $store->declaredSymbolsForFiles(array_values($changedFileIds));
 
-        $newSymbols = [];
+        $newSymbols = array_map(static fn (string $path): string => 'jsmodule:'.$path, $deletedPaths);
         foreach ($changedFiles as $file) {
+            if ($file->lang === 'js') {
+                $newSymbols[] = 'jsmodule:'.$file->relativePath;
+
+                continue;
+            }
             foreach ($extractor->classMetasFor($file->relativePath) as $classMeta) {
                 $newSymbols[] = strtolower($classMeta->fqcn);
                 foreach ($classMeta->interfaces as $interface) {

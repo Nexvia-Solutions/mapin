@@ -13,8 +13,15 @@ use Mapin\Graph\Node;
 use Mapin\Graph\NodeType;
 use Mapin\Graph\RouteShape;
 use Mapin\Store\SqliteStore;
+use Peast\Peast;
+use Peast\Syntax\Node\Program;
 
 /**
+ * Two readings of each JavaScript or TypeScript file. The symbols (SPEC.md section 4.9): the file
+ * is parsed (Peast, with TypeScript types removed first by `TypeStripper`) and `JsSymbolReader`
+ * and `JsSymbols` turn it into functions, classes, methods, imports and calls. And the HTTP calls,
+ * described below, which work on the text and so still run on a file that does not parse.
+ *
  * SPEC.md section 4/section 1.3's own non-goal: "Phase 7 maps HTTP calls in JS files to routes by
  * URL; component trees and state flow are out of scope." Not a real JS/TS/JSX parser: call sites
  * are found by name (`fetch(...)`, `axios.<verb>(...)`, `axios({...})`, `$.ajax({...})`,
@@ -38,6 +45,16 @@ final class JsExtractor
 
     private ?JsModules $modules = null;
 
+    private ?JsSymbols $symbols = null;
+
+    /** @var array<string, string> relative path => JavaScript, for the TypeScript files of this build */
+    private array $stripped = [];
+
+    /** @var array<string, string> relative path => why its types could not be removed */
+    private array $strippedErrors = [];
+
+    public function __construct(private readonly ?TypeStripper $stripper = null) {}
+
     /** @var array<string, array<int, array{key: string, verb: string}>>|null routes by shape, read once per build */
     private ?array $routesByShape = null;
 
@@ -46,14 +63,70 @@ final class JsExtractor
         return false;
     }
 
-    /** @return array{nodes: Node[], calls: array<int, array{verb: ?string, url: string, runtime: int, line: int, source: ?string}>} */
+    /**
+     * Removes the types of every TypeScript file of the build in one go, before pass 1 reads them.
+     *
+     * @param  SourceFile[]  $files
+     * @return string[] a warning for each file whose types could not be removed
+     */
+    public function prepare(array $files): array
+    {
+        $sources = [];
+        foreach ($files as $file) {
+            if ($file->lang === 'js' && TypeStripper::handles($file->relativePath)) {
+                $sources[$file->relativePath] = $file->contents();
+            }
+        }
+        if ($sources === []) {
+            return [];
+        }
+        $warnings = [];
+        foreach (($this->stripper ?? new TypeStripper)->strip($sources) as $path => $result) {
+            if (isset($result['code'])) {
+                $this->stripped[$path] = $result['code'];
+            } else {
+                $this->strippedErrors[$path] = (string) ($result['error'] ?? 'unknown error');
+                $warnings[] = $path.': TypeScript not read, its types could not be removed: '.$this->strippedErrors[$path];
+            }
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * @return array{
+     *     nodes: Node[],
+     *     calls: array<int, array{verb: ?string, url: string, runtime: int, line: int, source: ?string}>,
+     *     symbols: ?array<string,mixed>,
+     *     warnings: string[]
+     * }
+     */
     public function nodes(SourceFile $file): array
     {
         $path = $file->relativePath;
-        $node = new Node(NodeType::File, $path, Key::file($path), $path);
         $content = $file->contents();
-        $scope = new JsScope($content, $file->absolutePath, $this->modules($file));
+        $isTest = TestFiles::matches($path);
 
+        $warnings = [];
+        $symbols = null;
+        $meta = $isTest ? ['test' => true] : [];
+        $nodes = [];
+        $source = TypeStripper::handles($path) ? ($this->stripped[$path] ?? null) : $content;
+        if ($source !== null) {
+            [$program, $error] = self::parse($path, $source);
+            if ($program !== null) {
+                $symbols = JsSymbolReader::read($path, $source, $program);
+                unset($program);
+                $read = JsSymbols::nodes($path, $symbols, $isTest);
+                $nodes = $read['nodes'];
+                $meta['js'] = $read['meta'];
+            } else {
+                $warnings[] = $path.': not parsed as JavaScript, its symbols were not read: '.$error;
+            }
+        }
+        array_unshift($nodes, new Node(NodeType::File, $path, Key::file($path), $path, null, $meta));
+
+        $scope = new JsScope($content, $file->absolutePath, $this->modules($file));
         $calls = [];
         foreach ($this->callSites($content, $scope) as [$offset, $urlExpr, $verbExpr, $defaultVerb, $body]) {
             foreach ($this->pair($scope, $urlExpr, $verbExpr, $defaultVerb, $body) as [$url, $verb]) {
@@ -67,19 +140,55 @@ final class JsExtractor
             }
         }
 
-        return ['nodes' => [$node], 'calls' => $calls];
+        return ['nodes' => $nodes, 'calls' => $calls, 'symbols' => $symbols, 'warnings' => $warnings];
+    }
+
+    /**
+     * A module first, then a script (sloppy-mode code such as `with` or legacy octals); `.cjs` the
+     * other way round and `.mjs` only as a module, as Node reads them.
+     *
+     * @return array{0: ?Program, 1: string}
+     */
+    private static function parse(string $path, string $source): array
+    {
+        $modes = match (true) {
+            (bool) preg_match('/\.c[jt]s$/i', $path) => ['script', 'module'],
+            (bool) preg_match('/\.m[jt]s$/i', $path) => ['module'],
+            default => ['module', 'script'],
+        };
+        $error = '';
+        foreach ($modes as $mode) {
+            try {
+                $program = Peast::latest($source, ['sourceType' => $mode, 'jsx' => true])->parse();
+
+                return [$program, ''];
+            } catch (\Throwable $e) {
+                if ($error === '') {
+                    $position = method_exists($e, 'getPosition') ? $e->getPosition() : null;
+                    $error = $e->getMessage().(is_object($position) && method_exists($position, 'getLine') ? ' (line '.$position->getLine().')' : '');
+                }
+            }
+        }
+
+        return [null, $error];
     }
 
     /**
      * @param  array<int, array{verb: ?string, url: string, runtime?: int, line: int, source?: ?string}>  $calls
+     * @param  ?array<string,mixed>  $symbols  what nodes() read of the file's symbols, null when it did not parse
      * @return array{edges: Edge[], unresolved: UnresolvedRow[]}
      */
-    public function edges(SourceFile $file, array $calls, SqliteStore $store): array
+    public function edges(SourceFile $file, array $calls, SqliteStore $store, ?array $symbols = null): array
     {
         $path = $file->relativePath;
         $fileKey = Key::file($path);
         $edges = [];
         $unresolved = [];
+        if ($symbols !== null) {
+            $resolved = ($this->symbols ??= new JsSymbols($store))->edges($path, $symbols);
+            $edges = $resolved['edges'];
+            $unresolved = $resolved['unresolved'];
+        }
 
         foreach ($calls as $call) {
             $meta = array_filter([

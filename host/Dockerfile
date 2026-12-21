@@ -13,8 +13,12 @@
 
 FROM php:8.4-cli-alpine AS base
 # git: Mapin compares the graph against the project's HEAD (mapin:doctor, the graph block of
-# every answer).
-RUN apk add --no-cache git
+# every answer). libstdc++ and libgcc: what the Node binary below links against.
+RUN apk add --no-cache git libstdc++ libgcc
+# Node, only to remove TypeScript types before Mapin parses a .ts file (module.stripTypeScriptTypes,
+# SPEC.md section 4.9). Pinned, because what strip mode accepts is Node's, not Mapin's. Just the
+# binary: no npm, nothing installed with it.
+COPY --from=node:22.24.0-alpine /usr/local/bin/node /usr/local/bin/node
 
 FROM base AS deps
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer

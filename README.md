@@ -176,6 +176,12 @@ Boost registers its own MCP server. Mapin's is a second one, added the usual way
   matched to the route they request by URL and verb. The URL can be literal or built in the file
   (`` `/books/${id}` ``, a constant of the file); a part known only at runtime matches a route
   parameter.
+- **JavaScript and TypeScript symbols**: the functions, classes and methods of each module, its
+  `require`s, `import`s and exports in both module systems, and the calls between them across
+  files (through a barrel, a default import, `this`, `super`, an inherited method), so `callers`
+  and `impact` answer for JS the way they do for PHP. Tests are marked and left out of `callers`
+  and `impact` unless you ask for them (`--include-tests`). TypeScript is read once Node 22.13+
+  removes its types; without Node those files are skipped with a warning.
 - **Analysis**: Louvain community detection and hub/bridge degree over the call and injection
   graph, run on demand (`mapin:communities`), never during a plain build.
 - **Semantic docs** (opt-in, `mapin:docs --with-llm`): concepts and relations between them,

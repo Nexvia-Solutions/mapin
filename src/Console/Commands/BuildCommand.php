@@ -9,6 +9,7 @@ use Illuminate\Container\Container;
 use Mapin\BuildRunner;
 use Mapin\Extract\Blade\ViewRoots;
 use Mapin\Extract\Contracts\ExtractionContext;
+use Mapin\Extract\Js\TypeStripper;
 use Mapin\Functional\DeclaredAccessProvider;
 use Mapin\Functional\DeclaredMenuProvider;
 use Mapin\Functional\DefaultAccessProvider;
@@ -36,7 +37,7 @@ final class BuildCommand extends Command
         }
 
         $root = base_path();
-        $runner = new BuildRunner;
+        $runner = new BuildRunner(new TypeStripper((string) config('mapin.node', 'node')));
 
         $viewRoots = $this->viewRoots($root);
         $projectPaths = $this->option('paths') !== null

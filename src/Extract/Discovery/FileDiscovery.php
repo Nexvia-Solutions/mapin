@@ -23,6 +23,10 @@ final class FileDiscovery
         'jsx' => 'js',
         'ts' => 'js',
         'tsx' => 'js',
+        'mjs' => 'js',
+        'cjs' => 'js',
+        'mts' => 'js',
+        'cts' => 'js',
     ];
 
     private const ALWAYS_EXCLUDED_DIRS = [

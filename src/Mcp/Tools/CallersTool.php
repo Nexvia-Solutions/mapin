@@ -27,12 +27,13 @@ final class CallersTool implements ToolSpec
             'key' => ['type' => 'string', 'required' => true, 'description' => 'Exact node key, e.g. "method:App\\Services\\Billing::charge"'],
             'depth' => ['type' => 'integer', 'required' => false, 'default' => 1, 'description' => 'How many hops backward to walk'],
             'min_confidence' => ['type' => 'number', 'required' => false, 'default' => 0, 'description' => 'Drop edges below this confidence'],
+            'include_tests' => ['type' => 'boolean', 'required' => false, 'default' => false, 'description' => 'Count what is in test files too (left out by default)'],
         ];
     }
 
     public function handle(array $arguments): array
     {
-        $result = $this->query->callers((string) $arguments['key'], (int) ($arguments['depth'] ?? 1), (float) ($arguments['min_confidence'] ?? 0));
+        $result = $this->query->callers((string) $arguments['key'], (int) ($arguments['depth'] ?? 1), (float) ($arguments['min_confidence'] ?? 0), (bool) ($arguments['include_tests'] ?? false));
 
         return $this->query->envelope('callers', $arguments, $result);
     }

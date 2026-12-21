@@ -185,6 +185,12 @@ forma habitual (ver arriba y [docs/MCP.md](docs/MCP.md)).
   `axios.create()`), unidas a la ruta que piden por URL y verbo. La URL puede ser literal o armada
   en el archivo (`` `/books/${id}` ``, una constante del archivo); lo que solo se sabe en tiempo de
   ejecución se une a un parámetro de la ruta.
+- **Símbolos de JavaScript y TypeScript**: las funciones, clases y métodos de cada módulo, sus
+  `require`, `import` y exports en los dos sistemas de módulos, y las llamadas entre ellos de un
+  archivo a otro (a través de un barrel, un import por default, `this`, `super`, un método
+  heredado), así `callers` e `impact` responden para JS como para PHP. Los tests quedan marcados y
+  fuera de `callers` e `impact` salvo que los pidas (`--include-tests`). TypeScript se lee cuando
+  Node 22.13 o más nuevo le saca los tipos; sin Node esos archivos se saltean con un aviso.
 - **Análisis**: detección de comunidades con Louvain y grado de hub/bridge sobre el grafo de
   llamadas e inyecciones, corrido a demanda (`mapin:communities`), nunca durante un build normal.
 - **Documentación semántica** (opcional, `mapin:docs --with-llm`): conceptos y relaciones entre

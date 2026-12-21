@@ -375,6 +375,8 @@ final class SqliteStore
     public function hydrateIndex(SymbolIndex $index, array $excludeFileIds = []): void
     {
         $exclude = $excludeFileIds === [] ? '' : ' AND file_id NOT IN ('.implode(',', array_fill(0, count($excludeFileIds), '?')).')';
+        // The PHP index only: a JavaScript class or function shares the node types, not the namespace.
+        $exclude .= " AND NOT EXISTS (SELECT 1 FROM files WHERE files.id = nodes.file_id AND files.lang = 'js')";
 
         $classes = $this->pdo->prepare("SELECT key, name, file_id, line, meta FROM nodes WHERE type = 'class'{$exclude}");
         $classes->execute($excludeFileIds);
@@ -429,7 +431,8 @@ final class SqliteStore
             return [];
         }
         $placeholders = implode(',', array_fill(0, count($fileIds), '?'));
-        $stmt = $this->pdo->prepare("SELECT type, name, meta FROM nodes WHERE file_id IN ({$placeholders}) AND type IN ('class', 'function')");
+        $stmt = $this->pdo->prepare("SELECT type, name, meta FROM nodes WHERE file_id IN ({$placeholders}) AND type IN ('class', 'function')
+            AND NOT EXISTS (SELECT 1 FROM files WHERE files.id = nodes.file_id AND files.lang = 'js')");
         $stmt->execute($fileIds);
         $symbols = [];
         foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
@@ -949,8 +952,8 @@ final class SqliteStore
         $class = ltrim($class, '\\');
 
         return $this->selectNodes(
-            "nodes.type = 'method' AND nodes.name = :method AND (nodes.key = :full OR substr(nodes.key, -length(:suffix)) = :suffix)",
-            ['method' => $method, 'full' => 'method:'.$class.'::'.$method, 'suffix' => '\\'.$class.'::'.$method],
+            "nodes.type = 'method' AND nodes.name = :method AND (nodes.key = :full OR substr(nodes.key, -length(:suffix)) = :suffix OR substr(nodes.key, -length(:js)) = :js)",
+            ['method' => $method, 'full' => 'method:'.$class.'::'.$method, 'suffix' => '\\'.$class.'::'.$method, 'js' => '#'.$class.'::'.$method],
         );
     }
 
@@ -1022,7 +1025,7 @@ final class SqliteStore
     public function callersOf(string $key, int $limit = 100): array
     {
         $stmt = $this->pdo->prepare(
-            'SELECT edges.*, callers.key AS from_key, callers.name AS from_name, callers.type AS from_type
+            'SELECT edges.*, callers.key AS from_key, callers.name AS from_name, callers.type AS from_type, callers.meta AS from_meta
              FROM edges JOIN nodes callers ON callers.id = edges.from_id
              JOIN nodes targets ON targets.id = edges.to_id
              WHERE targets.key = ? ORDER BY edges.confidence DESC LIMIT ?',

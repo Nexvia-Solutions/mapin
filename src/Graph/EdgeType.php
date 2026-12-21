@@ -33,6 +33,8 @@ enum EdgeType: string
     case Mentions = 'mentions';
     case RelatesConcept = 'relates_concept';
     case Requests = 'requests';
+    case Imports = 'imports';
+    case Exports = 'exports';
     case ServedBy = 'served_by';
     case Displays = 'displays';
     case Opens = 'opens';
