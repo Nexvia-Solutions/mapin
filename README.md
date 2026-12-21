@@ -109,6 +109,14 @@ uses - an MCP answer and a `mapin:query` answer to the same question never diver
 [docs/MCP.md](docs/MCP.md) for client configuration (Claude Code's `.mcp.json`, Cursor's
 `.cursor/mcp.json`, including the Docker-exec variant for a containerized application).
 
+## Projects that are not a Laravel app
+
+The standalone host in `host/` runs Mapin on a project without booting it: a Node or other
+non-Laravel codebase, or a Laravel app you would rather not start just to index it. It reads the
+project's files, keeps the graph beside them (or wherever you point it) and serves the same CLI and
+MCP tools, from a Docker image or a plain `composer install`. Routes and container bindings need a
+booted app, so a graph built this way does not have them. See [docs/HOST.md](docs/HOST.md).
+
 ## Using Mapin with Laravel Boost
 
 Boost tells your agent what your app has. Mapin tells it what depends on what, before it touches
@@ -199,6 +207,7 @@ The full list, with the reasoning behind each one, is in [SPEC.md section 13](SP
 
 - [docs/MCP.md](docs/MCP.md) - MCP server setup and the full tool list
 - [docs/EXTENDING.md](docs/EXTENDING.md) - adding your own extractor or query tool
+- [docs/HOST.md](docs/HOST.md) - the standalone host: Mapin on a project without booting it
 - [SPEC.md](SPEC.md) - the complete specification: graph model, every extractor and resolution
   rule, the query contract, and a phase-by-phase account of what was built, what was verified
   against a real application, and every real bug found along the way

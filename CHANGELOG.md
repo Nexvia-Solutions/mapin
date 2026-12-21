@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- The standalone host (`host/`, docs/HOST.md): runs every Mapin command, the MCP server included, on a project without booting it, from a Docker image (`host/Dockerfile`, `host/bin/mapin-docker`) or a plain `composer install -d host`. It reads nothing of the project but its files, and keeps its settings in a `mapin.json` at the project root.
+- `config('mapin.boot')`: `false` makes every build unbooted, as `--no-boot` does, and tells `mapin:doctor` and the MCP instructions so.
+
+### Fixed
+
+- `mapin:install-hooks` run in a linked worktree wrote its hooks to `.git/worktrees/<name>/hooks`, which git never runs, so the graph silently stopped updating. It now asks git where the hooks go (`--git-path hooks`), which also follows `core.hooksPath`.
+
 ## [0.7.0] - 2026-12-18
 
 ### Added

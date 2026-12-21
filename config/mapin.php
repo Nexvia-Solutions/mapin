@@ -61,6 +61,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Read the booted application
+    |--------------------------------------------------------------------------
+    |
+    | Routes, container bindings and the Blade compiler come from the running
+    | application. The standalone host (SPEC.md section 9.1) sets this to false:
+    | the application running there is the host, not the project, so what its
+    | router and container hold says nothing about the project. A build then
+    | runs as if --no-boot had been given.
+    |
+    */
+    'boot' => true,
+
+    /*
+    |--------------------------------------------------------------------------
     | Vendor paths indexed for type resolution only
     |--------------------------------------------------------------------------
     |

@@ -114,6 +114,15 @@ pregunta nunca difieren. Ver [docs/MCP.md](docs/MCP.md) para la configuración d
 (`.mcp.json` de Claude Code, `.cursor/mcp.json` de Cursor, incluida la variante con `docker exec`
 para una aplicación en containers).
 
+## Proyectos que no son una app Laravel
+
+El host independiente de `host/` corre Mapin sobre un proyecto sin arrancarlo: un código en Node u
+otro que no es Laravel, o una app Laravel que preferís no levantar solo para indexarla. Lee los
+archivos del proyecto, guarda el grafo al lado (o donde le digas) y ofrece las mismas herramientas
+de CLI y MCP, desde una imagen Docker o con un `composer install` común. Las rutas y los bindings
+del contenedor necesitan la app arrancada, así que un grafo armado así no los tiene. Ver
+[docs/HOST.md](docs/HOST.md) (en inglés).
+
 ## Usar Mapin con Laravel Boost
 
 Boost le cuenta a tu agente qué tiene tu app. Mapin le cuenta qué depende de qué, antes de que toque
@@ -211,6 +220,7 @@ La lista completa, con el razonamiento detrás de cada punto, está en
 
 - [docs/MCP.md](docs/MCP.md) - configuración del servidor MCP y la lista completa de tools
 - [docs/EXTENDING.md](docs/EXTENDING.md) - cómo agregar tu propio extractor o tool de consulta
+- [docs/HOST.md](docs/HOST.md) - el host independiente: Mapin sobre un proyecto sin arrancarlo
 - [SPEC.md](SPEC.md) - la especificación completa (en inglés): modelo del grafo, cada extractor y
   regla de resolución, el contrato de las queries, y un relato fase por fase de qué se construyó,
   qué se verificó contra una aplicación real, y cada bug real encontrado en el camino

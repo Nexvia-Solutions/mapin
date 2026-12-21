@@ -1406,7 +1406,23 @@ php artisan mapin:clear
 
 Every command supports `--json` for machine consumption. Exit code 1 on build errors, 2 on staleness warnings when `--strict` is passed (for CI).
 
-`mapin:install-hooks` (section 1.16) installs `post-commit`/`post-merge` hooks that rebuild in the background - opt-in, not run automatically by anything else in this package.
+`mapin:install-hooks` (section 1.16) installs `post-commit`/`post-merge` hooks that rebuild in the background - opt-in, not run automatically by anything else in this package. They go where git runs them (`git rev-parse --git-path hooks`): for a linked worktree that is the main checkout's hooks, and `core.hooksPath` moves them.
+
+### 9.1 The standalone host
+
+`host/` is a minimal Laravel 13 application that runs every command above on a project it does not boot (docs/HOST.md):
+
+```
+php host/bin/mapin [--project=<folder>] [--graph=<file>] <command> [arguments]
+host/bin/mapin-docker [--project=<folder>] [--graph=<file>] <command> [arguments]   # the same, in the host/Dockerfile image
+host/bin/mapin-docker install-hooks
+```
+
+The project is the application's base path, so paths in answers stay relative to it, but nothing of the project is loaded: the host builds its `Application` by hand rather than through `Application::configure()`, which would read the base path's `bootstrap/providers.php` and `app/Console/Commands`; its package manifest, provider manifest, config and storage are its own; and the environment that matters (`DB_*`, `CACHE_STORE`, ...) is set before Laravel reads anything. `tests/Fixtures/host-project` is a project whose `.env`, `config/`, `vendor/autoload.php`, `bootstrap/` and commands all throw or point nowhere when read, and a build over it must finish.
+
+The host sets `config('mapin.boot')` to `false`: a build runs as with `--no-boot` (the router and container in the process are the host's, not the project's), Blade goes through `DirectiveScanner`, `mapin:doctor` reports the router as not read instead of failing, and the MCP server's instructions say the project is read from its files. What `config/mapin.php` holds in an app, `mapin.json` at the project root holds here (`paths`, `exclude`, `auto_paths`, `vendor_paths`, `memory_limit`); without it the whole project is read minus dot-folders and build output. An unknown key is a warning, a wrong shape stops the run.
+
+`mapin-docker` runs one throwaway container per call: checkout read-only at `/project` (the git common dir of a linked worktree also read-only, at its own path), graph folder writable at `/graph`, no network, a memory cap, the caller's user. Builds on one graph are serialised with `flock`; a build's stdin is closed so it cannot take an MCP client's first message.
 
 ---
 

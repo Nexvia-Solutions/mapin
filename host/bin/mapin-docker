@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Runs the standalone host image (host/Dockerfile) on a project checkout: one throwaway container
+# per call, with the checkout mounted read-only, the graph's folder writable, no network and a
+# memory cap. SPEC.md section 9.1.
+#
+#   mapin-docker [--project=<folder>] [--graph=<file>] <command> [arguments]
+#   mapin-docker [--project=<folder>] [--graph=<file>] install-hooks
+#
+# <command> is any host command: build, find, impact, query, mcp, doctor, stats, ...
+# The project defaults to the git checkout around the current folder; the graph to
+# <project>/.mapin/graph.sqlite.
+#
+# Environment:
+#   MAPIN_IMAGE          image to run (default mapin-host:latest)
+#   MAPIN_DOCKER         docker command (default docker; e.g. "sudo docker")
+#   MAPIN_DOCKER_MEMORY  container memory cap (default 1g)
+#   MAPIN_DOCKER_USER    uid:gid to run as (default the caller's)
+#   MAPIN_UMASK          umask for the graph files, e.g. 0002 for a graph a group shares
+
+set -euo pipefail
+
+image="${MAPIN_IMAGE:-mapin-host:latest}"
+read -r -a docker <<< "${MAPIN_DOCKER:-docker}"
+memory="${MAPIN_DOCKER_MEMORY:-1g}"
+user="${MAPIN_DOCKER_USER:-$(id -u):$(id -g)}"
+
+project="${MAPIN_PROJECT:-}"
+graph="${MAPIN_GRAPH:-}"
+args=()
+for arg in "$@"; do
+    case "$arg" in
+        --project=*) project="${arg#--project=}" ;;
+        --graph=*) graph="${arg#--graph=}" ;;
+        *) args+=("$arg") ;;
+    esac
+done
+if [ "${#args[@]}" -eq 0 ]; then
+    args=(list)
+fi
+
+if [ -z "$project" ]; then
+    project="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+fi
+if [ ! -d "$project" ]; then
+    echo "mapin-docker: the project folder $project does not exist. Pass the folder to read with --project=<folder>, or run mapin-docker from inside it." >&2
+    exit 2
+fi
+project="$(cd "$project" && pwd -P)"
+graph="${graph:-$project/.mapin/graph.sqlite}"
+case "$graph" in
+    /*) ;;
+    *) graph="$(pwd -P)/$graph" ;;
+esac
+graph_dir="$(dirname "$graph")"
+graph_file="$(basename "$graph")"
+
+# install-hooks runs here, not in the container: the checkout is read-only in there. A linked
+# worktree shares the hooks of its main checkout (git --git-path hooks resolves that, and
+# core.hooksPath), so one install covers every worktree; each one keeps its own graph, and the hook
+# only rebuilds a graph that already exists, so a worktree nobody queried gets no .mapin/.
+if [ "${args[0]}" = "install-hooks" ]; then
+    hooks="$(git -C "$project" rev-parse --path-format=absolute --git-path hooks 2>/dev/null)" || {
+        echo "mapin-docker: $project is not a git checkout (or git is not available): there is nowhere to install hooks." >&2
+        exit 1
+    }
+    mkdir -p "$hooks"
+    self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+    # shellcheck disable=SC2016 # the backticks are part of the marker text
+    start='# mapin:auto-build - installed by `mapin:install-hooks`, safe to remove this block by hand'
+    end='# mapin:auto-build end'
+    envs=""
+    for name in MAPIN_IMAGE MAPIN_DOCKER MAPIN_DOCKER_MEMORY MAPIN_DOCKER_USER MAPIN_UMASK; do
+        if [ -n "${!name:-}" ]; then
+            envs+="$name=$(printf '%q' "${!name}") "
+        fi
+    done
+    if [ -n "${MAPIN_GRAPH:-}" ] || [[ " $* " == *" --graph="* ]]; then
+        # A graph outside the checkout (a shared one): always rebuild it, and only it.
+        body="(${envs}nohup $(printf '%q' "$self") --project=\"\$(git rev-parse --show-toplevel)\" --graph=$(printf '%q' "$graph") build > /dev/null 2>&1 &)"
+    else
+        body="(top=\"\$(git rev-parse --show-toplevel)\" && [ -f \"\$top/.mapin/graph.sqlite\" ] && ${envs}nohup $(printf '%q' "$self") --project=\"\$top\" build > /dev/null 2>&1 &)"
+    fi
+    block="$start"$'\n'"$body"$'\n'"$end"
+    for hook in post-commit post-merge; do
+        path="$hooks/$hook"
+        if [ -f "$path" ] && grep -qF "$start" "$path"; then
+            # ENVIRON, not awk -v: -v would read the backslashes in the block as escapes.
+            START="$start" END_="$end" BLOCK="$block" awk '
+                BEGIN { start = ENVIRON["START"]; end = ENVIRON["END_"]; block = ENVIRON["BLOCK"] }
+                $0 == start { print block; skip = 1; next }
+                skip && $0 == end { skip = 0; next }
+                !skip { print }
+            ' "$path" > "$path.mapin-tmp"
+            mv "$path.mapin-tmp" "$path"
+        else
+            [ -f "$path" ] || printf '#!/bin/sh\n' > "$path"
+            printf '\n%s\n' "$block" >> "$path"
+        fi
+        chmod 755 "$path"
+    done
+    echo "mapin-docker: hooks installed in $hooks (post-commit, post-merge)."
+    exit 0
+fi
+
+mkdir -p "$graph_dir"
+mounts=(-v "$project:/project:ro" -v "$graph_dir:/graph")
+# A linked worktree's .git is a file pointing into the main checkout's .git: mount that too, at the
+# same path, so git in the container can follow it.
+common="$(git -C "$project" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+if [ -n "$common" ] && [ -d "$common" ] && [[ "$common/" != "$project/"* ]]; then
+    mounts+=(-v "$common:$common:ro")
+fi
+envs=()
+if [ -n "${MAPIN_UMASK:-}" ]; then
+    envs+=(-e "MAPIN_UMASK=$MAPIN_UMASK")
+fi
+
+run() {
+    "${docker[@]}" run --rm -i --network none --memory "$memory" --user "$user" \
+        "${mounts[@]}" "${envs[@]}" "$image" --graph="/graph/$graph_file" "$@"
+}
+
+# One build at a time per graph: a hook and a manual build (or two hooks) queue up instead of
+# writing the same graph together. A query that finds no graph builds it first.
+# A build never reads stdin: closed here, so the build that comes before an MCP session cannot
+# swallow the client's first message.
+locked_build() {
+    if command -v flock > /dev/null 2>&1; then
+        (flock 9 && run build "$@" < /dev/null) 9> "$graph_dir/.build.lock"
+    else
+        run build "$@" < /dev/null
+    fi
+}
+
+case "${args[0]}" in
+    build | mapin:build)
+        locked_build "${args[@]:1}"
+        ;;
+    list | help | --help | -h | --version | -V)
+        run "${args[@]}"
+        ;;
+    *)
+        if [ ! -f "$graph" ]; then
+            locked_build >&2
+        fi
+        run "${args[@]}"
+        ;;
+esac

@@ -56,7 +56,8 @@ final class BuildCommand extends Command
 
         // View roots are read in both modes: a file's view name must not depend on whether the
         // build that last parsed it was booted, or an incremental build would rename it.
-        $ctx = $this->option('no-boot')
+        // config('mapin.boot') false: the standalone host, whose router and container are its own.
+        $ctx = $this->option('no-boot') || config('mapin.boot') === false
             ? new ExtractionContext($root, booted: false, viewRoots: $viewRoots)
             : new ExtractionContext($root, booted: true, router: $this->laravel->make('router'), container: $container, viewRoots: $viewRoots);
 

@@ -28,13 +28,23 @@ final class InstallHooksCommand extends Command
 
     public function handle(): int
     {
-        $gitDir = trim((string) shell_exec('cd '.escapeshellarg(base_path()).' && git rev-parse --git-dir 2>/dev/null'));
-        if ($gitDir === '') {
+        // --git-path hooks, not --git-dir: in a linked worktree the git dir is
+        // .git/worktrees/<name>, whose hooks/ git never runs (every worktree runs the main
+        // checkout's hooks), and core.hooksPath moves them somewhere else entirely.
+        $root = escapeshellarg(base_path());
+        $hooksDir = trim((string) shell_exec("cd {$root} && git rev-parse --path-format=absolute --git-path hooks 2>/dev/null"));
+        if ($hooksDir === '') {
+            // git older than 2.31 has no --path-format; its --git-path answers relative to base_path().
+            $hooksDir = trim((string) shell_exec("cd {$root} && git rev-parse --git-path hooks 2>/dev/null"));
+            if ($hooksDir !== '' && ! str_starts_with($hooksDir, '/')) {
+                $hooksDir = base_path($hooksDir);
+            }
+        }
+        if ($hooksDir === '') {
             $this->error('Mapin: not a git repository (or git is not available) - nothing to install.');
 
             return 1;
         }
-        $hooksDir = str_starts_with($gitDir, '/') ? $gitDir.'/hooks' : base_path($gitDir.'/hooks');
         if (! is_dir($hooksDir)) {
             @mkdir($hooksDir, 0755, true);
         }

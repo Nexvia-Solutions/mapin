@@ -1,0 +1,123 @@
+# The standalone host
+
+Mapin normally runs inside the Laravel application it reads: `php artisan mapin:build` boots the
+app and takes its routes, container bindings and Blade compiler from it. The standalone host runs
+Mapin on a project **without booting it**. That covers a project that is not a Laravel application
+at all, and one whose own app you would rather not start just to index it.
+
+The host is a small Laravel 13 application of its own (`host/`). It treats the project folder as
+its base path, so every path Mapin reports is relative to the project. It reads nothing else from
+the project: not its `.env`, not its `config/`, not its installed packages, not its
+`bootstrap/providers.php` and not its commands. The only thing it writes is the graph.
+
+## What the graph holds
+
+Without a booted app, a build reads files:
+
+- PHP files: classes, methods, functions and the calls between them, as in a `--no-boot` build.
+- Markdown: sections, links between documents, and mentions of the project's files.
+- Blade templates: the directive scan, not the compiler.
+- JavaScript and TypeScript (`.js`, `.jsx`, `.ts`, `.tsx`): one node per file.
+
+Routes, container bindings and anything else that needs the running application are not there,
+and `mapin:doctor` says so (`router_resolves: not read`) instead of failing.
+
+## Run it with Docker
+
+The image holds PHP, the host and git, and nothing of the project:
+
+```bash
+docker build -f host/Dockerfile -t mapin-host:latest .
+```
+
+`host/bin/mapin-docker` runs that image on a checkout, one throwaway container per call:
+
+```bash
+host/bin/mapin-docker build                     # the checkout around the current folder
+host/bin/mapin-docker find src/routes.js
+host/bin/mapin-docker --project=../other-app doctor
+host/bin/mapin-docker mcp                       # stdio MCP server, for an MCP client
+```
+
+Each call mounts the checkout read-only at `/project` and the graph's folder writable at
+`/graph`. The container runs with no network, a 1 GB memory cap and the caller's own user. The
+graph goes to `<project>/.mapin/graph.sqlite` unless `--graph=<file>` puts it somewhere else
+(add `.mapin/` to the project's `.gitignore`). In a linked worktree, the main checkout's `.git` is
+mounted read-only too, at its own path, so git in the container can still compare the graph
+against HEAD.
+
+Only one build runs at a time per graph: two builds, from a hook and by hand, wait for each other.
+A query or an MCP session that finds no graph builds it first. That build's output goes to stderr,
+so an MCP client only ever reads JSON-RPC on stdout.
+
+| Variable | Default | What it changes |
+|---|---|---|
+| `MAPIN_IMAGE` | `mapin-host:latest` | the image to run |
+| `MAPIN_DOCKER` | `docker` | the docker command, e.g. `sudo docker` |
+| `MAPIN_DOCKER_MEMORY` | `1g` | the container's memory cap |
+| `MAPIN_DOCKER_USER` | the caller's `uid:gid` | the user the container runs as |
+| `MAPIN_UMASK` | PHP's own | e.g. `0002`, for a graph that a group shares |
+
+For an MCP client, point it at the script:
+
+```json
+{
+  "mcpServers": {
+    "mapin": { "command": "/path/to/mapin/host/bin/mapin-docker", "args": ["mcp"] }
+  }
+}
+```
+
+## Keep it up to date
+
+```bash
+host/bin/mapin-docker install-hooks
+```
+
+This installs `post-commit` and `post-merge` hooks that rebuild in the background. They use the
+same block as `mapin:install-hooks`, so a later run of either replaces it instead of adding a
+second one. The hooks go where git runs them (`git rev-parse --git-path hooks`). For a linked
+worktree that is the main checkout's hooks, so one install covers every worktree. Each worktree
+keeps its own graph, and the hook only rebuilds a graph that already exists, so a worktree nobody
+has queried gets no `.mapin/`. With `--graph=<file>` (a graph kept outside the checkout), the hooks
+always rebuild that graph.
+
+## Run it without Docker
+
+```bash
+composer install -d host
+php host/bin/mapin --project=/path/to/project build
+php host/bin/mapin --project=/path/to/project --graph=/tmp/graph.sqlite find src/routes.js
+```
+
+`--project` defaults to `MAPIN_PROJECT`, then the current folder; `--graph` to `MAPIN_STORAGE`,
+then `<project>/.mapin/graph.sqlite`. Commands take their usual name with or without the
+`mapin:` prefix.
+
+## mapin.json
+
+A project can keep a `mapin.json` at its root. It plays the part of `config/mapin.php` in the
+host, which has no `config/` of the project to read:
+
+```json
+{
+  "paths": ["src", "panel/src", "docs"],
+  "exclude": ["src/legacy/*", "*.test.js"]
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `paths` | `[""]` (the whole project) | folders or files to read, relative to the project |
+| `exclude` | dot-folders, `dist/`, `build/`, `coverage/`, `*.min.js` | `fnmatch` globs against the relative path |
+| `auto_paths` | `false` | add the folders `composer.json` autoloads |
+| `vendor_paths` | `[]` | folders under `vendor/` to read for type resolution |
+| `memory_limit` | `1G` | PHP's limit for a build, or `null` to leave it alone |
+
+A key the file sets replaces the default entirely: an `exclude` written in the file is the whole
+exclude list. A key this version does not read is reported on `build` and `doctor` and otherwise
+ignored, so a file written for a newer Mapin still works. A key it reads with a value of the wrong
+shape stops the run with what it expected. Keys starting with `$` (`$schema`, `$comment`) are
+notes and are skipped.
+
+`vendor/`, `node_modules/`, `storage/` and `.git/` are always left out, as in any build.
