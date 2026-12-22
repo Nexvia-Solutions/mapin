@@ -103,3 +103,35 @@ JSX);
     expect($tooDeep['route'] ?? null)->toBeNull()
         ->and(implode(' ', $tooDeep['limits'] ?? []))->toContain('d()');
 });
+
+it('follows a function the handler passes by name to something that runs it', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+function debounce(f) { return f; }
+export default function PlantList() {
+    function load() { axios.get('/garden/plants/data'); }
+    function save() { axios.post('/garden/plants'); }
+    function afterConfirm() { window.confirmar().then(load).catch(save); }
+    function later() { setTimeout(load, 300); }
+    function nextFrame() { requestAnimationFrame(save); }
+    function always() { fetchAll().finally(save); }
+    function calm() { window.lib.calm(save); }
+    return (<div>
+        <button type="button" onClick={afterConfirm}>Confirm</button>
+        <button type="button" onClick={later}>Later</button>
+        <button type="button" onClick={nextFrame}>Next frame</button>
+        <button type="button" onClick={always}>Always</button>
+        <button type="button" onClick={calm}>Calm</button>
+    </div>);
+}
+JSX);
+
+    expect(edgeAction($skeleton, 'Confirm')['routes'] ?? [])->toEqualCanonicalizing(['route:POST /garden/plants', 'route:GET /garden/plants/data'])
+        ->and(edgeAction($skeleton, 'Later')['route'] ?? null)->toBe('route:GET /garden/plants/data')
+        ->and(edgeAction($skeleton, 'Next frame')['route'] ?? null)->toBe('route:POST /garden/plants')
+        ->and(edgeAction($skeleton, 'Always')['route'] ?? null)->toBe('route:POST /garden/plants');
+
+    // A function given to something this reader does not know may run or not: possible.
+    $calm = edgeAction($skeleton, 'Calm');
+    expect($calm['route'] ?? null)->toBeNull()
+        ->and($calm['possible_routes'] ?? [])->toBe(['route:POST /garden/plants']);
+});

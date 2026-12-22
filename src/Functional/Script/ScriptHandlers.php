@@ -29,6 +29,12 @@ final class ScriptHandlers
     /** How many steps (a name to its value, a property, a branch) a URL's value may take. */
     private const MAX_VALUE_STEPS = 16;
 
+    /** Calls that run a function they are given, now or once something they wait for is done. */
+    private const RUNS_WHAT_IT_IS_GIVEN = ['then', 'catch', 'finally', 'setTimeout', 'requestAnimationFrame', 'queueMicrotask', 'requestIdleCallback', 'forEach', 'map', 'flatMap', 'filter', 'find', 'some', 'every', 'reduce'];
+
+    /** Calls that keep a function for later: a listener, a subscription, a timer that repeats. */
+    private const LATER = '/^(?:addEventListener|removeEventListener|setInterval|subscribe|listen|watch|on|once|on[A-Z]\w*)$/';
+
     /** @var array<string, array{0: string[], 1: bool}|null> the strings an argument name holds, by node and scope */
     private array $namedValues = [];
 
@@ -354,16 +360,9 @@ final class ScriptHandlers
                     // more state is not followed into further effects.
                     return null;
                 }
+                $this->passedOn($node, $inner, $via, $possible, $how, $depth, $visited, $out);
                 if ($setter !== null) {
-                    [$state, $owner, $setterName] = $setter;
-                    $component = $owner->component();
-                    if ($component->function !== null) {
-                        foreach ($this->effectsOf($component->function) as [$effect, $deps]) {
-                            if (in_array($state, $deps, true)) {
-                                $this->walk($effect, $component, [...$via, $setterName.' > useEffect'], true, 'effect', $depth + 1, $visited, $out);
-                            }
-                        }
-                    }
+                    $this->toEffects($setter, $via, $depth, $visited, $out);
 
                     return null;
                 }
@@ -384,6 +383,74 @@ final class ScriptHandlers
     }
 
     /**
+     * A state set reaches the effects of its component that watch it, as possible.
+     *
+     * @param  array{0: string, 1: Scope, 2: string}  $setter
+     * @param  string[]  $via
+     * @param  array<int, array<string, array<int, array{0: bool, 1: int}>>>  $visited
+     * @param  array<string,mixed>  $out
+     */
+    private function toEffects(array $setter, array $via, int $depth, array &$visited, array &$out): void
+    {
+        [$state, $owner, $setterName] = $setter;
+        $component = $owner->component();
+        if ($component->function === null) {
+            return;
+        }
+        foreach ($this->effectsOf($component->function) as [$effect, $deps]) {
+            if (in_array($state, $deps, true)) {
+                $this->walk($effect, $component, [...$via, $setterName.' > useEffect'], true, 'effect', $depth + 1, $visited, $out);
+            }
+        }
+    }
+
+    /**
+     * A function the handler gives by name to a call (`x().then(load)`, `setTimeout(load, 300)`):
+     * it runs when one of the calls that run what they are given runs it, so it is followed like
+     * a call; given to anything else, it may run or not, so what it reaches is possible. A
+     * listener it registers (`addEventListener('x', load)`) does not run with the handler, as an
+     * inline one does not.
+     *
+     * @param  string[]  $via
+     * @param  array<int, array<string, array<int, array{0: bool, 1: int}>>>  $visited
+     * @param  array<string,mixed>  $out
+     */
+    private function passedOn(N\CallExpression $call, Scope $inner, array $via, bool $possible, string $how, int $depth, array &$visited, array &$out): void
+    {
+        $callee = ScriptMounts::unwrap($call->getCallee());
+        $runner = match (true) {
+            $callee instanceof N\Identifier => $callee->getName(),
+            $callee instanceof N\MemberExpression && ! $callee->getComputed() => ScriptMounts::propertyName($callee->getProperty()),
+            default => null,
+        };
+        if ($runner !== null && preg_match(self::LATER, $runner) === 1) {
+            return;
+        }
+        $runs = $runner !== null && in_array($runner, self::RUNS_WHAT_IT_IS_GIVEN, true);
+        foreach ($call->getArguments() as $arg) {
+            $arg = ScriptMounts::unwrap($arg);
+            if (! $arg instanceof N\Identifier && ! ($arg instanceof N\MemberExpression && ! $arg->getComputed())) {
+                continue;
+            }
+            $setter = $this->setterOf($arg, $inner);
+            if ($setter !== null) {
+                if ($how !== 'effect') {
+                    $this->toEffects($setter, $via, $depth, $visited, $out);
+                }
+
+                continue;
+            }
+            $next = $this->callableOf($arg, $inner);
+            if ($next === null || ! $next[0] instanceof N\Function_) {
+                continue;
+            }
+            [$f, $s, $name, $p, $h] = $next;
+            $maybe = $possible || $p || ! $runs;
+            $this->walk($f, $s, [...$via, ($runner ?? 'a call').'('.($name ?? 'function').')'], $maybe, $p ? $h : ($runs ? $how : 'callback'), $depth + 1, $visited, $out);
+        }
+    }
+
+    /**
      * Whether `$fn` calls something the walk would follow: a function this reader finds, or a
      * state setter.
      *
@@ -398,7 +465,8 @@ final class ScriptHandlers
             }
             if ($node instanceof N\CallExpression) {
                 $callee = ScriptMounts::unwrap($node->getCallee());
-                if ($this->setterOf($callee, $inner) !== null || ($callee instanceof N\Identifier || $callee instanceof N\MemberExpression) && $this->callableOf($callee, $inner) !== null) {
+                $named = array_filter([$callee, ...array_map(ScriptMounts::unwrap(...), $node->getArguments())], static fn ($n): bool => $n instanceof N\Identifier || $n instanceof N\MemberExpression);
+                if (array_filter($named, fn ($n): bool => $this->setterOf($n, $inner) !== null || $this->callableOf($n, $inner) !== null) !== []) {
                     $found = true;
 
                     return Traverser::STOP_TRAVERSING;
@@ -817,7 +885,7 @@ final class ScriptHandlers
                     $callee instanceof N\MemberExpression && ! $callee->getComputed() => ScriptMounts::propertyName($callee->getProperty()),
                     default => null,
                 };
-                if ($name !== null && preg_match('/^(?:addEventListener|removeEventListener|setInterval|subscribe|listen|watch|on|once|on[A-Z]\w*)$/', $name) === 1) {
+                if ($name !== null && preg_match(self::LATER, $name) === 1) {
                     foreach ($node->getArguments() as $arg) {
                         $mark($arg);
                     }
