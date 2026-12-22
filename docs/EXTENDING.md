@@ -262,9 +262,9 @@ comes back as `found: false`; the candidates are listed as suggestions and never
 ## Fields, actions and the skeleton of a screen
 
 Mapin also reads what each screen asks of its user (SPEC.md sections 4.4 and 4.5): fields, buttons
-and forms, from the Blade source of the screen's view and of every view it includes. There is
-nothing to register for the common case; three settings in `config/mapin.php` under `functional`
-change what it reads:
+and forms, from the Blade source of the screen's view and of every view it includes, and from the
+React components its scripts mount on the page (section 4.4.1). There is nothing to register for
+the common case; four settings in `config/mapin.php` under `functional` change what it reads:
 
 ```php
 'functional' => [
@@ -272,16 +272,29 @@ change what it reads:
     'locale' => null,
 
     // Blade components Mapin should read as fields or buttons, besides the ones it recognises by
-    // name (<x-input>, <x-form.select>, <x-form.control-group.control>, <x-button> ...).
+    // name (<x-input>, <x-form.select>, <x-form.control-group.control>, <x-button> ...). A React
+    // component from a package is drawn as x- plus its name in kebab case: <Select> is x-select.
     'components' => [
         'x-fancy-picker' => 'select',   // select, text, textarea, checkbox, radio, date, file, label, button, form, ignore
         'x-flash'        => 'ignore',
+        'x-select'       => 'select',   // react-select
     ],
 
     // Attributes whose value is the help text of a field.
     'help_attributes' => ['data-help', 'data-ayuda'],
+
+    // React screens: draw the components a view's scripts mount, and follow each button's handler.
+    'scripts' => ['enabled' => true, 'max_depth' => 16, 'handler_depth' => 4],
 ],
 ```
+
+A React screen is read when the view, a view it includes or its layout loads the entry
+(`@vite('resources/js/app.jsx')`) and the entry mounts on an element that view has
+(`createRoot(document.getElementById('orders')).render(<Orders />)`). What a button's handler
+sends is a `submits_to` edge with `via: script`; what it only may send (after a state change an
+effect watches, through a custom hook, one of several values) says `possible: true`, and the
+skeleton lists it apart as `possible_routes`. A condition a piece of the screen shows under is kept
+as written (`shown_when`), never evaluated. TypeScript and Vue entries are named as limits.
 
 A field's label is what the page ties to it: `<label for>`, a wrapping `<label>`, `aria-label`, a
 component's `label="..."` or `:label="__('...')"`. A label that is only close to the field is

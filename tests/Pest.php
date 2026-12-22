@@ -114,6 +114,23 @@ function mapinCopyFieldFixtures(Application $app): void
     File::copyDirectory(__DIR__.'/Fixtures/fields/resources/views', $base.'/resources/views/fld');
 }
 
+function mapinCopyReactFixtures(Application $app): void
+{
+    $base = $app->basePath();
+    File::copyDirectory(__DIR__.'/Fixtures/react-screens/app', $base.'/app/ReactFixture');
+    File::copyDirectory(__DIR__.'/Fixtures/react-screens/resources/views', $base.'/resources/views/rx');
+    File::copyDirectory(__DIR__.'/Fixtures/react-screens/resources/js', $base.'/resources/js/rx');
+}
+
+function mapinCleanupReactFixtures(Application $app): void
+{
+    $base = $app->basePath();
+    File::deleteDirectory($base.'/app/ReactFixture');
+    File::deleteDirectory($base.'/resources/views/rx');
+    File::deleteDirectory($base.'/resources/js/rx');
+    @unlink(config('mapin.storage'));
+}
+
 function mapinCleanupFieldFixtures(Application $app): void
 {
     $base = $app->basePath();

@@ -192,7 +192,15 @@ return [
     |   for another one without a rebuild.
     |
     | 'components': Blade components the field reader should know, as `'x-my-select' => 'select'`
-    |   (select, text, textarea, checkbox, radio, date, file, label, button, form or ignore).
+    |   (select, text, textarea, checkbox, radio, date, file, label, button, form or ignore). A
+    |   React component that comes from a package is drawn as the same kind of tag, its name in
+    |   kebab case (`<Select>` from react-select is `x-select`), so it is declared here too.
+    |
+    | 'scripts': a view whose React entry point (named in the view, an include or its layout)
+    |   mounts a component on one of its elements gets that component drawn there and read like
+    |   its markup: fields, buttons, sections, the condition each one shows under, and the routes
+    |   each button's handler reaches. 'max_depth' caps how deep components are followed and
+    |   'handler_depth' how many calls deep a handler is. Off with 'enabled' => false.
     |
     | 'help_attributes': attributes whose value is the help text of a field. `data-help` is the
     |   convention; `data-ayuda` is the same in Spanish.
@@ -209,6 +217,11 @@ return [
         'locale' => null,
         'components' => [],
         'help_attributes' => ['data-help', 'data-ayuda'],
+        'scripts' => [
+            'enabled' => true,
+            'max_depth' => 16,
+            'handler_depth' => 4,
+        ],
         'menu_providers' => [],
         'access_providers' => [
             DefaultAccessProvider::class,

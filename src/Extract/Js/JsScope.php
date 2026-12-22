@@ -87,9 +87,11 @@ final class JsScope
      * Every URL a call's URL argument can hold, as a path with `{}` for each part only known at
      * runtime, after the client's `baseURL` when it has one. A ternary gives one per branch, tagged with its condition so a verb chosen by the
      * same condition can be paired with it. Null entries are left out: an expression that does not
-     * start with a known path (a variable, a property, `${base}/...` with `base` unknown) gives none.
+     * start with a known path (a variable, a property) gives none. One that starts with a bare name
+     * this file leaves unbound (`${apiPrefix}/orders`, a parameter) gives the rest of the path with
+     * that name as `lead`: the caller's value goes in front of it, so it names no route here.
      *
-     * @return array<int, array{url: string, runtime: int, condition: ?string, branch: ?int}>
+     * @return array<int, array{url: string, runtime: int, condition: ?string, branch: ?int, lead?: string}>
      */
     public function urls(string $expr, ?string $base = null): array
     {
@@ -97,6 +99,14 @@ final class JsScope
         foreach ($this->alternatives($expr) as [$alternative, $condition, $branch]) {
             $pattern = $this->pattern($alternative, 0);
             if ($pattern === null) {
+                $lead = $base === null ? $this->afterLeadingName($alternative) : null;
+                if ($lead !== null) {
+                    $url = self::withoutQuery($lead[1]);
+                    if ($url === '' || str_starts_with($url, '/') && ! str_starts_with($url, '//')) {
+                        $out[] = ['url' => $url, 'runtime' => min($lead[2], substr_count($url, '{}')), 'condition' => $condition, 'branch' => $branch, 'lead' => $lead[0]];
+                    }
+                }
+
                 continue;
             }
             $url = self::withoutQuery($pattern[0]);
@@ -113,6 +123,50 @@ final class JsScope
         }
 
         return $out;
+    }
+
+    /**
+     * `${prefix}/cart` or `prefix + '/cart'`: the bare name the URL starts with, when this file does
+     * not bind it to a value (a parameter the caller fills in), and the pattern of the rest.
+     *
+     * @return ?array{0: string, 1: string, 2: int} the name, the rest of the path, its runtime parts
+     */
+    private function afterLeadingName(string $expr): ?array
+    {
+        $expr = self::unwrap($expr);
+        if (str_starts_with($expr, '`')) {
+            $parts = JsReader::templateParts($expr);
+            if ($parts === null || ($parts[0][0] ?? null) !== 'expr') {
+                return null;
+            }
+            $name = trim($parts[0][1]);
+            $rest = array_map(static fn (array $p): array => [$p[0] === 'expr', $p[1]], array_slice($parts, 1));
+        } elseif (preg_match('/^[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)+$/', $expr) === 1) {
+            $name = $expr;
+            $rest = [];
+        } else {
+            $operands = JsReader::splitTopLevel($expr, '+');
+            if (count($operands) < 2) {
+                return null;
+            }
+            $name = trim(self::unwrap($operands[0]));
+            $rest = array_map(static fn (string $o): array => [true, $o], array_slice($operands, 1));
+        }
+        // A bare name, or a property path of one (`provider.ordersUrl`). Its head may be unbound
+        // here or a constant whose value this file reader could not follow
+        // (`CHANNELS[kind] || CHANNELS.mail`): a caller, or the screen reader, may know it.
+        $path = preg_replace('/\s*\??\.\s*/', '.', $name);
+        $segments = explode('.', (string) $path);
+        if (count($segments) > 4 || array_filter($segments, static fn (string $s): bool => ! self::isIdentifier($s)) !== []) {
+            return null;
+        }
+        $name = (string) $path;
+        if ($rest === []) {
+            return [$name, '', 0];
+        }
+        $pattern = $this->joined($rest, 0);
+
+        return $pattern !== null ? [$name, $pattern[0], $pattern[1]] : null;
     }
 
     /**

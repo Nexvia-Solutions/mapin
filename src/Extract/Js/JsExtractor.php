@@ -124,21 +124,32 @@ final class JsExtractor
                 $warnings[] = $path.': not parsed as JavaScript, its symbols were not read: '.$error;
             }
         }
-        array_unshift($nodes, new Node(NodeType::File, $path, Key::file($path), $path, null, $meta));
-
         $scope = new JsScope($content, $file->absolutePath, $this->modules($file));
         $calls = [];
+        $prefixed = [];
         foreach ($this->callSites($content, $scope) as [$offset, $urlExpr, $verbExpr, $defaultVerb, $body, $base]) {
             foreach ($this->pair($scope, $urlExpr, $verbExpr, $defaultVerb, $body, $base) as [$url, $verb]) {
+                $line = $this->lineAt($content, $offset);
+                if (isset($url['lead'])) {
+                    // The caller's value goes in front: the path names no route in this file, so
+                    // it is kept for whoever follows a call here with that value.
+                    $prefixed[] = array_filter(['line' => $line, 'verb' => $verb, 'lead' => $url['lead'], 'url' => $url['url'], 'runtime' => $url['runtime'] ?: null], static fn ($v): bool => $v !== null);
+
+                    continue;
+                }
                 $calls[] = [
                     'verb' => $verb,
                     'url' => $url['url'],
                     'runtime' => $url['runtime'],
-                    'line' => $this->lineAt($content, $offset),
+                    'line' => $line,
                     'source' => JsReader::stringValue($urlExpr) === null ? self::shortened($urlExpr) : null,
                 ];
             }
         }
+        if ($prefixed !== []) {
+            $meta['js'] = ($meta['js'] ?? []) + ['prefixed_requests' => $prefixed];
+        }
+        array_unshift($nodes, new Node(NodeType::File, $path, Key::file($path), $path, null, $meta));
 
         return ['nodes' => $nodes, 'calls' => $calls, 'symbols' => $symbols, 'warnings' => $warnings];
     }
@@ -196,9 +207,7 @@ final class JsExtractor
                 'url' => $call['url'],
                 'source' => $call['source'] ?? null,
             ], static fn ($v): bool => $v !== null);
-            $target = ($call['runtime'] ?? 0) > 0
-                ? $this->matchShape($call['url'], $call['verb'], $store)
-                : $this->matchUri($call['url'], $call['verb'], $store);
+            $target = $this->routeFor($call['url'], $call['verb'], $call['runtime'] ?? 0, $store);
             if (is_string($target)) {
                 $edges[] = new Edge(EdgeType::Requests, $fileKey, $target, $path, $call['line'], meta: $meta);
             } elseif (is_array($target)) {
@@ -207,6 +216,18 @@ final class JsExtractor
         }
 
         return ['edges' => $edges, 'unresolved' => $unresolved];
+    }
+
+    /**
+     * The route a request reaches: a literal URL by (verb, URL) then URL alone, one with runtime
+     * parts by shape. Also used for a URL put together later, such as a caller's prefix in front of
+     * a `prefixed_requests` entry.
+     *
+     * @return string|string[]|null the route key, the candidates of an ambiguity, or null for no route
+     */
+    public function routeFor(string $url, ?string $verb, int $runtime, SqliteStore $store): string|array|null
+    {
+        return $runtime > 0 ? $this->matchShape($url, $verb, $store) : $this->matchUri($url, $verb, $store);
     }
 
     /**
@@ -419,7 +440,7 @@ final class JsExtractor
      * is unknown. A POST whose body sets `_method` takes the verb it asks for (Laravel's method
      * spoofing), branch by branch the same way.
      *
-     * @return array<int, array{0: array{url: string, runtime: int, condition: ?string, branch: ?int}, 1: ?string}>
+     * @return array<int, array{0: array{url: string, runtime: int, condition: ?string, branch: ?int, lead?: string}, 1: ?string}>
      */
     private function pair(JsScope $scope, string $urlExpr, ?string $verbExpr, ?string $defaultVerb, ?string $body, ?string $base = null): array
     {

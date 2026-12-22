@@ -9,6 +9,9 @@ use Illuminate\Support\Arr;
 use Mapin\Extract\Contracts\ExtractionContext;
 use Mapin\Functional\Contracts\AccessProvider;
 use Mapin\Functional\Contracts\MenuProvider;
+use Mapin\Functional\Script\ScriptModules;
+use Mapin\Functional\Script\ScriptScreens;
+use Mapin\Functional\Script\StoredRequests;
 use Mapin\Functional\Surface\RouteIndex;
 use Mapin\Functional\Surface\SurfaceReader;
 use Mapin\Functional\Translation\ContainerTranslations;
@@ -457,8 +460,10 @@ final class FunctionalLayer
             $translations,
             array_map('strval', (array) ($this->options['components'] ?? [])),
             array_values(array_map('strval', (array) ($this->options['help_attributes'] ?? ['data-help', 'data-ayuda']))),
+            $this->scriptScreens(),
         );
         $routes = new RouteIndex($this->store);
+        $report += ['script_screens' => 0, 'script_actions' => 0, 'script_actions_to_route' => 0];
 
         $surfaces = [];
         $byView = [];
@@ -468,7 +473,7 @@ final class FunctionalLayer
             if ($screen['view'] === null) {
                 continue;
             }
-            $read = $byView[$screen['view']] ??= $reader->read($screen['view']);
+            $read = $byView[$screen['view']] ??= $reader->read($screen['view'], $this->layoutSources($screen['view'], $sources));
 
             foreach ($read['actions'] as &$action) {
                 $found = $routes->resolve($action['target'], $action['kind'] === 'link' ? 'GET' : $action['method']);
@@ -486,6 +491,7 @@ final class FunctionalLayer
                     $action['target_route'] = (string) array_key_first($action['data_routes']);
                     $action['target_via'] = $action['data_routes'][$action['target_route']]['via'];
                 }
+                $action['script_routes'] = self::scriptRoutes($action['script'] ?? null);
             }
             unset($action);
             foreach ($read['forms'] as &$form) {
@@ -506,7 +512,10 @@ final class FunctionalLayer
             $report['fields_with_label_candidate'] += count(array_filter($read['fields'], static fn (array $f): bool => $f['label'] === null && $f['label_candidate'] !== null));
             $report['forms'] += count($read['forms']);
             $report['forms_without_target'] += count(array_filter($read['forms'], static fn (array $f): bool => $f['target_route'] === null && $f['target_name'] === null && $f['target_path'] === null));
-            $report['actions_to_route'] += count(array_filter($read['actions'], static fn (array $a): bool => $a['target_route'] !== null));
+            $report['actions_to_route'] += count(array_filter($read['actions'], static fn (array $a): bool => $a['target_route'] !== null || $a['script_routes'] !== []));
+            $report['script_screens'] += $read['scripts'] !== [] ? 1 : 0;
+            $report['script_actions'] += count(array_filter($read['actions'], static fn (array $a): bool => $a['script'] !== null));
+            $report['script_actions_to_route'] += count(array_filter($read['actions'], static fn (array $a): bool => $a['script_routes'] !== []));
             foreach ($read['unknown_components'] as $tag => $n) {
                 $report['unknown_components'][$tag] = ($report['unknown_components'][$tag] ?? 0) + $n;
             }
@@ -548,7 +557,10 @@ final class FunctionalLayer
         }
         foreach ($surface['actions'] as $action) {
             $key = Key::action($screenId, $action['ident']);
-            $meta = array_filter(Arr::except($action, ['ident', 'target', 'data_targets', 'data_routes']), static fn ($v): bool => $v !== null && $v !== [] && $v !== false);
+            $meta = array_filter(Arr::except($action, ['ident', 'target', 'data_targets', 'data_routes', 'script', 'script_routes']), static fn ($v): bool => $v !== null && $v !== [] && $v !== false);
+            if (($action['script'] ?? null) !== null) {
+                $meta['script'] = self::scriptMeta($action['script']);
+            }
             if (is_array($action['target'])) {
                 $meta['target_name'] = $action['target']['route'];
                 $meta['target_path'] = $action['target']['path'];
@@ -566,7 +578,99 @@ final class FunctionalLayer
             } elseif ($action['target_route'] !== null) {
                 $edges[] = new Edge(EdgeType::SubmitsTo, $key, $action['target_route'], meta: array_filter(['method' => $action['method'], 'via' => $action['kind'] === 'link' ? 'link' : 'form', 'resolved_by' => $action['target_via']]));
             }
+            foreach ($action['script_routes'] ?? [] as $routeKey => $hit) {
+                if ($routeKey === $action['target_route'] || isset($action['data_routes'][$routeKey])) {
+                    continue;
+                }
+                $edges[] = new Edge(EdgeType::SubmitsTo, $key, (string) $routeKey, meta: array_filter(['via' => 'script', 'possible' => $hit['possible'] ?: null, 'how' => $hit['possible'] ? $hit['how'] : null, 'chain' => $hit['chain'], 'at' => $hit['at']], static fn ($v): bool => $v !== null && $v !== []));
+            }
         }
+    }
+
+    /**
+     * The routes a drawn control's handlers reach, one entry per route, in the order the handler
+     * sends them; of two ways to one route, the certain one, then the shorter chain.
+     *
+     * @param  array<string,mixed>|null  $script  what ScriptHandlers answered
+     * @return array<string, array{possible: bool, how: string, chain: string[], at: string}>
+     */
+    private static function scriptRoutes(?array $script): array
+    {
+        $out = [];
+        foreach ($script['requests'] ?? [] as $request) {
+            $entry = ['possible' => (bool) $request['possible'], 'how' => (string) $request['how'], 'chain' => array_values($request['via']), 'at' => $request['file'].':'.$request['line']];
+            $current = $out[$request['route']] ?? null;
+            if ($current === null || [$entry['possible'], count($entry['chain'])] < [$current['possible'], count($current['chain'])]) {
+                $out[$request['route']] = $entry;
+            }
+        }
+
+        // In the order the handler sends them: the first is where the action goes.
+        return $out;
+    }
+
+    /**
+     * What is kept on the action node of what its handlers do: the handler, where the browser is
+     * sent, and the requests whose URL depends on a value this reader could not know.
+     *
+     * @param  array<string,mixed>  $script
+     * @return array<string,mixed>
+     */
+    private static function scriptMeta(array $script): array
+    {
+        return array_filter([
+            'handler' => $script['handler'] !== '' ? $script['handler'] : null,
+            'at' => $script['file'] !== '' ? $script['file'].':'.$script['line'] : null,
+            'navigates' => array_values(array_unique(array_column($script['navigates'], 'url'))),
+            'unbound' => array_values(array_unique(array_map(static fn (array $u): string => '${'.$u['lead'].'}'.$u['url'].' at '.$u['file'].':'.$u['line'], $script['unbound']))),
+            'unresolved' => $script['unresolved'],
+        ], static fn ($v): bool => $v !== null && $v !== []);
+    }
+
+    /**
+     * The scripts reader, or null when `functional.scripts.enabled` is off.
+     */
+    private function scriptScreens(): ?ScriptScreens
+    {
+        $options = (array) ($this->options['scripts'] ?? []);
+        if (! (bool) ($options['enabled'] ?? true)) {
+            return null;
+        }
+
+        return new ScriptScreens(
+            new ScriptModules($this->root, (int) ($options['memory_budget'] ?? 3_000_000)),
+            new StoredRequests($this->store),
+            (int) ($options['max_depth'] ?? 16),
+            (int) ($options['handler_depth'] ?? 4),
+        );
+    }
+
+    /**
+     * The sources of the layouts a view extends, nearest first: the scripts of a screen are often
+     * loaded there.
+     *
+     * @param  array<string, string|null>  $sources  the reader's cache of view sources
+     * @return string[]
+     */
+    private function layoutSources(string $viewName, array &$sources): array
+    {
+        $out = [];
+        $seen = [$viewName => true];
+        $current = $viewName;
+        for ($i = 0; $i < 5 && ($layout = $this->layoutOf($current)) !== null && ! isset($seen[$layout]); $i++) {
+            $seen[$layout] = true;
+            if (! array_key_exists($layout, $sources)) {
+                $path = $this->viewFile($layout);
+                $contents = $path !== null ? @file_get_contents($this->root.'/'.$path) : false;
+                $sources[$layout] = $contents === false ? null : $contents;
+            }
+            if ($sources[$layout] !== null) {
+                $out[] = $sources[$layout];
+            }
+            $current = $layout;
+        }
+
+        return $out;
     }
 
     private function translations(ExtractionContext $ctx): Translations

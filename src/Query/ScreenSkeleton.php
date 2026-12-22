@@ -185,6 +185,8 @@ final class ScreenSkeleton
             'section' => $this->text($m, 'section'),
             'form' => $m['form'] ?? null,
             'repeated' => ($m['in_loop'] ?? false) ? true : null,
+            // A field a script draws only under a condition: the condition, as written in the code.
+            'shown_when' => ($m['conditions'] ?? []) !== [] ? array_values((array) $m['conditions']) : null,
         ]);
     }
 
@@ -194,10 +196,22 @@ final class ScreenSkeleton
      */
     private function action(string $key, int $id, array $m): array
     {
-        $stmt = $this->store->pdo()->prepare("SELECT t.key FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'submits_to' AND e.from_id = ? ORDER BY e.id");
+        $stmt = $this->store->pdo()->prepare("SELECT t.key, e.meta FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'submits_to' AND e.from_id = ? ORDER BY e.id");
         $stmt->execute([$id]);
-        $routes = array_map('strval', $stmt->fetchAll(\PDO::FETCH_COLUMN));
+        $routes = [];
+        $possible = [];
+        foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
+            // What a script's handler only may reach (after a state change, through a hook, one
+            // value of several) is listed apart, never as where the action goes.
+            if (($meta['possible'] ?? false) === true) {
+                $possible[] = (string) $row['key'];
+            } else {
+                $routes[] = (string) $row['key'];
+            }
+        }
         $declared = $m['data_targets'][0] ?? [];
+        $script = (array) ($m['script'] ?? []);
 
         return $this->nonNull([
             'key' => $key,
@@ -212,7 +226,10 @@ final class ScreenSkeleton
             'form' => $m['form'] ?? null,
             'section' => $this->text($m, 'section'),
             'implicit' => ($m['implicit'] ?? false) ? true : null,
-            'by_script' => ($m['js'] ?? false) ? true : null,
+            'by_script' => ($m['js'] ?? false) || $script !== [] ? true : null,
+            'possible_routes' => $possible !== [] ? $possible : null,
+            'navigates_to' => ($script['navigates'] ?? []) !== [] ? $script['navigates'] : null,
+            'shown_when' => ($m['conditions'] ?? []) !== [] ? array_values((array) $m['conditions']) : null,
         ]);
     }
 
@@ -228,12 +245,17 @@ final class ScreenSkeleton
     private function onSave(array $actions): array
     {
         $byRoute = [];
+        $certain = [];
         foreach ($actions as $action) {
-            foreach ($action['routes'] ?? [$action['route'] ?? null] as $route) {
+            $sure = $action['routes'] ?? [$action['route'] ?? null];
+            foreach ([...$sure, ...($action['possible_routes'] ?? [])] as $i => $route) {
                 if (! is_string($route) || preg_match('/^route:([A-Z|]+) /', $route, $m) !== 1 || array_diff(explode('|', $m[1]), ['GET', 'HEAD']) === []) {
                     continue;
                 }
                 $byRoute[$route][] = $action['key'];
+                if ($i < count($sure)) {
+                    $certain[$route] = true;
+                }
             }
         }
         if ($byRoute === []) {
@@ -246,6 +268,9 @@ final class ScreenSkeleton
         foreach ($byRoute as $route => $actionKeys) {
             $found = $effects->forRoute($route);
             $entry = ['route' => $route, 'actions' => array_values(array_unique($actionKeys))];
+            if (! isset($certain[$route])) {
+                $entry['possible'] = true;
+            }
             foreach (self::EFFECT_KINDS as $kind) {
                 $list = array_map(fn (array $e): array => $this->effect($kind, $e, $screens), $found[$kind] ?? []);
                 $list = array_values(array_unique($list, SORT_REGULAR));

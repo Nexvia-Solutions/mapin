@@ -105,6 +105,7 @@ final class BuildCommand extends Command
                 'locale' => config('mapin.functional.locale'),
                 'components' => (array) config('mapin.functional.components', []),
                 'help_attributes' => (array) config('mapin.functional.help_attributes', ['data-help', 'data-ayuda']),
+                'scripts' => (array) config('mapin.functional.scripts', []),
             ], static fn ($v): bool => $v !== null && $v !== []),
         );
 
