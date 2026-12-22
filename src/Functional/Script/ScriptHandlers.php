@@ -565,13 +565,15 @@ final class ScriptHandlers
                 // the callee's URL is each of them. Only a name, and only paths: an id, a state or
                 // a label passed along is no prefix, and binding it would walk the callee once per
                 // value for nothing.
+                /** @var array<int, array{0: string[], 1: bool}|null> $known */
                 $known = $this->namedValues[$scope] ?? [];
                 $memo = spl_object_id($given);
                 if (! array_key_exists($memo, $known)) {
                     $whole = true;
+                    /** @var string[] $values */
                     $values = array_values(array_unique($this->valuesOf($given, $scope, [], $whole, 0)));
                     $paths = $values !== [] && array_filter($values, static fn (string $v): bool => preg_match('#^(/|https?://)#', $v) !== 1) === [];
-                    $known[$memo] = $paths ? [$values, $whole] : null;
+                    $known[$memo] = $paths ? [$values, (bool) $whole] : null;
                     $this->namedValues[$scope] = $known;
                 }
                 if ($known[$memo] !== null) {

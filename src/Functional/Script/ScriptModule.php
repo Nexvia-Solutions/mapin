@@ -114,8 +114,9 @@ final class ScriptModule
                 if ($statement->getKind() !== N\VariableDeclaration::KIND_CONST) {
                     $this->variables[$name] = true;
                 }
-                if ($d->getInit() !== null) {
-                    $this->top[$name] = $d->getInit();
+                $init = ScriptMounts::valueOf($d);
+                if ($init !== null) {
+                    $this->top[$name] = $init;
                     unset($this->unset[$name]);
                 } elseif (! isset($this->top[$name])) {
                     $this->unset[$name] = true;

@@ -46,7 +46,12 @@ final class Scope
     /** @var array<string, array<string, Prop>> `...rest` of the destructured props => the props it holds */
     public array $rest = [];
 
-    /** Every prop the caller gave the component whose props object is `$holder`, or null when it is not one around this scope. */
+    /**
+     * Every prop the caller gave the component whose props object is `$holder`, or null when it is
+     * not one around this scope.
+     *
+     * @return ?array<string, Prop>
+     */
     public function allProps(string $holder): ?array
     {
         for ($s = $this; $s !== null; $s = $s->outer) {
@@ -250,12 +255,6 @@ final class Scope
         return $names;
     }
 
-    /** @return array<string, N\Node> */
-    private function declared(): array
-    {
-        return $this->body()['names'];
-    }
-
     /**
      * What the function's body declares: names and their values, state setters, the `let`s it
      * declares without a value, and the names it declares with `let` or `var` that something
@@ -296,7 +295,7 @@ final class Scope
                 }
                 if ($node instanceof N\VariableDeclarator) {
                     $target = $node->getId();
-                    $init = $node->getInit();
+                    $init = ScriptMounts::valueOf($node);
                     if ($target instanceof N\Identifier && $init === null && ! isset($names[$target->getName()])) {
                         $unset[$target->getName()] = true;
                     } elseif ($target instanceof N\Identifier && $init !== null) {

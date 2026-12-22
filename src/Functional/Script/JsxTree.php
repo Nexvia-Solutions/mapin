@@ -379,7 +379,8 @@ final class JsxTree
             if ($st instanceof N\VariableDeclaration) {
                 foreach ($st->getDeclarations() as $d) {
                     if ($d->getId() instanceof N\Identifier && $d->getId()->getName() === $name) {
-                        $values = $d->getInit() !== null ? [[$d->getInit(), $conds]] : [];
+                        $init = ScriptMounts::valueOf($d);
+                        $values = $init !== null ? [[$init, $conds]] : [];
                     }
                 }
 
@@ -395,7 +396,9 @@ final class JsxTree
             if ($st instanceof N\IfStatement) {
                 [$known, $test] = $this->evaluate($st->getTest(), $scope);
                 $then = $known === false ? null : $this->assignedFlow($name, self::statementsOf($st->getConsequent()), $values, $known === true ? $conds : [...$conds, $test], $scope);
-                $else = $known === true ? null : $this->assignedFlow($name, $st->getAlternate() !== null ? self::statementsOf($st->getAlternate()) : [], $values, $known === false ? $conds : [...$conds, '!('.$test.')'], $scope);
+                /** @var ?N\Statement $alternate Peast types it as always there; an `if` without `else` has none. */
+                $alternate = $st->getAlternate();
+                $else = $known === true ? null : $this->assignedFlow($name, $alternate !== null ? self::statementsOf($alternate) : [], $values, $known === false ? $conds : [...$conds, '!('.$test.')'], $scope);
                 $values = self::joinBranches($values, $then, $else, $test);
 
                 continue;
@@ -589,7 +592,7 @@ final class JsxTree
         $rest = [];
         if ($first instanceof N\ObjectPattern) {
             $taken = [];
-            foreach ($first->getProperties() as $property) {
+            foreach (ScriptMounts::entriesOf($first) as $property) {
                 if ($property instanceof N\RestElement && $property->getArgument() instanceof N\Identifier) {
                     $rest[] = $property->getArgument()->getName();
 
@@ -825,7 +828,7 @@ final class JsxTree
             return null;
         }
         $props = [];
-        foreach ($arg->getProperties() as $property) {
+        foreach (ScriptMounts::entriesOf($arg) as $property) {
             if ($property instanceof N\SpreadElement) {
                 $inner = $this->spreadProps($property->getArgument(), $scope, $hops + 1);
                 if ($inner === null) {

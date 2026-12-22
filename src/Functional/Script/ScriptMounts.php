@@ -411,6 +411,29 @@ final class ScriptMounts
     }
 
     /** A string literal, or a template literal with nothing interpolated. */
+    /** The value a declarator gives its name. Peast types it as always there; `let x;` has none. */
+    public static function valueOf(N\VariableDeclarator $declarator): ?N\Node
+    {
+        /** @var ?N\Node $init */
+        $init = $declarator->getInit();
+
+        return $init;
+    }
+
+    /**
+     * The entries of an object literal or pattern. Peast types them as properties only; a spread
+     * (`{ ...rest }`) is one too.
+     *
+     * @return array<int, mixed>
+     */
+    public static function entriesOf(N\ObjectExpression|N\ObjectPattern $object): array
+    {
+        /** @var array<int, mixed> $entries */
+        $entries = $object->getProperties();
+
+        return $entries;
+    }
+
     public static function stringValue(mixed $node): ?string
     {
         $node = self::unwrap($node);
