@@ -38,6 +38,28 @@ class Panel extends HTMLElement {
     }
 }
 
+// Functions handed in and kept in fields: `this.onTick()` calls a field, not a missing method.
+class Ticker {
+    format = null;
+
+    constructor({ onTick = () => {}, clock }) {
+        this.onTick = onTick;
+        this.clock = clock;
+    }
+
+    tick() {
+        this.onTick(this.clock());
+        return this.format();
+    }
+}
+
+class SlowTicker extends Ticker {
+    slow() {
+        this.onTick();
+        this.rewind();
+    }
+}
+
 export function main() {
     const app = new App();
     app.run(() => whisper);

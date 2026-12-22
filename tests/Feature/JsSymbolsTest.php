@@ -131,6 +131,10 @@ it('reports what should resolve and does not, and stays quiet about packages and
     expect($members)->not->toContain('emit')->not->toContain('attachShadow');
     // The import of `whisper` is reported once, not again for every use of it.
     expect(array_filter($unresolved, static fn (array $u): bool => $u[3] === 'whisper'))->toHaveCount(1);
+    // A function kept in a field (assigned to `this.x`, or a class field), also one a parent
+    // class keeps, is no missing method; a member the class never mentions still is.
+    expect($members)->not->toContain('onTick')->not->toContain('clock')->not->toContain('format')
+        ->toContain('rewind');
 });
 
 it('marks the tests and leaves them out of callers and impact unless asked', function () {

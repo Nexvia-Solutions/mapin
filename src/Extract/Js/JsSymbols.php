@@ -91,6 +91,11 @@ final class JsSymbols
                 $classes[$name]['parent'] = $extends['parent'];
             }
         }
+        foreach ($read['fields'] ?? [] as $class => $names) {
+            if (isset($classes[$class])) {
+                $classes[$class]['fields'] = array_fill_keys($names, true);
+            }
+        }
 
         $packages = [];
         foreach ($read['imports'] as $import) {
@@ -272,6 +277,10 @@ final class JsSymbols
         }
         if (isset($info['methods'][$member])) {
             return ['resolution' => $resolution, 'kind' => 'symbol', 'key' => JsSymbolReader::methodKey($path, $class, $member), 'deps' => $deps, 'expression' => '', 'receiver' => null, 'member' => null];
+        }
+        if (isset($info['fields'][$member])) {
+            // A field: what it holds is only known at runtime (a function handed to the constructor).
+            return ['resolution' => $resolution, ...self::unknown($deps)];
         }
         $parent = $info['parent'] ?? null;
         if (! is_array($parent)) {

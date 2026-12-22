@@ -64,6 +64,9 @@ final class JsSymbolReader
     /** @var list<array<string, mixed>> function scopes, innermost last: name => null | ['binding' => ...] | ['instance' => ...] */
     private array $scopes = [];
 
+    /** @var array<string, array<string, true>> class => names its code assigns to `this.x`, or declares as a field that is no function */
+    private array $fields = [];
+
     private ?string $from = null;
 
     private ?string $className = null;
@@ -86,7 +89,8 @@ final class JsSymbolReader
      *     module_value: ?array<string,mixed>,
      *     calls: list<array{from: ?string, target: array<string,mixed>, line: int, new: bool, expr: string}>,
      *     extends: list<array{class: string, line: int, parent: array<string,mixed>}>,
-     *     bindings: list<array{spec: string, imported: string, const: bool, line: int}>
+     *     bindings: list<array{spec: string, imported: string, const: bool, line: int}>,
+     *     fields: array<string, list<string>>
      * }
      */
     public static function read(string $path, string $source, N\Program $program): array
@@ -105,6 +109,7 @@ final class JsSymbolReader
             'calls' => $reader->calls,
             'extends' => $reader->extends,
             'bindings' => array_values(array_filter($reader->topBindings, static fn (array $b): bool => $b['imported'] !== '*')),
+            'fields' => array_map(static fn (array $names): array => array_keys($names), $reader->fields),
         ];
     }
 
@@ -518,6 +523,9 @@ final class JsSymbolReader
                 $this->from = $this->addSymbol('method', $methodName, $name, $member, $meta);
             } else {
                 $this->from = $classKey;
+                if ($member instanceof N\PropertyDefinition && ! $member->getComputed() && ($field = self::propertyName($member->getKey())) !== null) {
+                    $this->fields[$name][$field] = true;
+                }
             }
             $this->walk($member);
         }
@@ -559,6 +567,16 @@ final class JsSymbolReader
         }
         if ($node instanceof N\VariableDeclarator && $this->scopes !== []) {
             $this->localDeclarator($node);
+        }
+        // `this.onTick = onTick`: a field, which may hold a function the class calls later.
+        if ($node instanceof N\AssignmentExpression && $this->className !== null) {
+            $left = self::unwrap($node->getLeft());
+            if ($left instanceof N\MemberExpression && ! $left->getComputed() && self::unwrap($left->getObject()) instanceof N\ThisExpression) {
+                $field = self::propertyName($left->getProperty());
+                if ($field !== null) {
+                    $this->fields[$this->className][$field] = true;
+                }
+            }
         }
         // NewExpression is a CallExpression in Peast.
         if ($node instanceof N\CallExpression) {

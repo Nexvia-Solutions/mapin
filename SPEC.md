@@ -1319,7 +1319,11 @@ behind it, a name a module of the graph does not export (reported once at the im
 each use), a method missing from a class whose ancestors are all in the graph, and an `import()` or
 `require()` whose specifier is only known at runtime. A class that extends something the graph
 cannot name (a package's class, a global such as `HTMLElement`) may inherit the method, so a
-missing one says nothing; so does a module that builds its exports at runtime or spreads them.
+missing one says nothing; so does a module that builds its exports at runtime or spreads them. A
+member the class or an ancestor keeps in a field (`this.onTick = onTick` anywhere in its code, or a
+class field that is no function) says nothing either: `this.onTick()` calls whatever the field
+holds, often a function handed to the constructor. Found on a desktop client whose classes take
+their callbacks that way: 38 calls had been reported as missing methods.
 
 **Tests.** `*.test.*`, `*.spec.*` and a file under `test/`, `tests/`, `spec/`, `__tests__/`,
 `__mocks__/` or `e2e/` are tests: their nodes carry `test`, and `callers` and `impact` leave them
