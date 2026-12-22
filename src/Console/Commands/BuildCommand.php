@@ -101,6 +101,7 @@ final class BuildCommand extends Command
             $accessProviders,
             array_filter([
                 'authorization' => (array) config('mapin.authorization', []),
+                'routes' => (array) config('mapin.routes', []),
                 'locale' => config('mapin.functional.locale'),
                 'components' => (array) config('mapin.functional.components', []),
                 'help_attributes' => (array) config('mapin.functional.help_attributes', ['data-help', 'data-ayuda']),

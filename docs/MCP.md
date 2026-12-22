@@ -93,7 +93,7 @@ and driven by the same `Mapin\Query\Query` service the CLI uses - an MCP answer 
 | `callees` | What does this call, render, or dispatch? |
 | `impact` | Everything reachable backward from here - routes, views, jobs, commands, methods, functions, classes, JS files; tests only with `include_tests` |
 | `path` | Shortest edge path from one node to another |
-| `route` | A route's handler, middleware, views, models |
+| `route` | A route's handler, middleware, views, models; for an Express route also where it is registered, the routers it is mounted through and the checks its middleware make |
 | `view` | A Blade view's renderer, includes, components, linked routes |
 | `model` | An Eloquent model's table, relations, migrations, observers, call sites |
 | `unresolved` | References the resolver could not link with confidence, for improving code or the resolver itself |

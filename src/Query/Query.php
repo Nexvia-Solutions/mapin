@@ -419,6 +419,11 @@ final class Query
              )",
         );
         $renders->execute([$node['id']]);
+        $handler = $this->store->pdo()->prepare(
+            "SELECT nodes.key FROM edges JOIN nodes ON nodes.id = edges.to_id WHERE edges.type = 'routes_to' AND edges.from_id = ? LIMIT 1",
+        );
+        $handler->execute([$node['id']]);
+        $handlerKey = $handler->fetchColumn();
 
         return QueryResult::found([
             'key' => $node['key'],
@@ -427,7 +432,16 @@ final class Query
             'middleware' => $meta['middleware'] ?? [],
             'domain' => $meta['domain'] ?? null,
             'views' => array_column($renders->fetchAll(\PDO::FETCH_ASSOC), 'view'),
-        ]);
+            'handler' => $handlerKey !== false ? (string) $handlerKey : null,
+        ] + array_filter([
+            // An Express or declared route (SPEC.md section 4.10): where it is registered, the
+            // apps and routers it is mounted through, and the checks its middleware makes.
+            'origin' => $meta['origin'] ?? null,
+            'file' => $meta['file'] ?? null,
+            'line' => $meta['line'] ?? null,
+            'mounted' => $meta['mounted'] ?? null,
+            'controls' => $meta['controls'] ?? null,
+        ], static fn ($v): bool => $v !== null && $v !== []));
     }
 
     /**

@@ -42,7 +42,12 @@ final class ProjectConfig
         'auto_paths' => 'bool',
         'vendor_paths' => 'list',
         'memory_limit' => 'limit',
+        'authorization' => 'authorization',
+        'routes' => 'routes',
     ];
+
+    /** What `authorization` can hold, as in config/mapin.php. */
+    private const AUTHORIZATION_KEYS = ['calls' => 'objects', 'authentication_middleware' => 'list', 'access_middleware' => 'list', 'handler_depth' => 'int'];
 
     /**
      * @param  array<string,mixed>  $config  the values for config('mapin'), defaults filled in
@@ -107,6 +112,41 @@ final class ProjectConfig
             case 'bool':
                 if (! is_bool($value)) {
                     throw new InvalidProjectConfig("Mapin: \"{$key}\" in {$file} must be true or false.");
+                }
+
+                return $value;
+            case 'authorization':
+                if (! is_array($value) || ($value !== [] && array_is_list($value))) {
+                    throw new InvalidProjectConfig("Mapin: \"authorization\" in {$file} must be an object, like {\"calls\": [{\"name\": \"requireRight\", \"checks\": [{\"kind\": \"permission\", \"arg\": 0}]}]}.");
+                }
+                foreach ($value as $inner => $setting) {
+                    $expected = self::AUTHORIZATION_KEYS[$inner] ?? null;
+                    $valid = match ($expected) {
+                        'objects' => is_array($setting) && array_is_list($setting) && array_filter($setting, static fn ($c): bool => is_array($c) && is_string($c['name'] ?? null)) === $setting,
+                        'list' => is_array($setting) && array_is_list($setting) && array_filter($setting, 'is_string') === $setting,
+                        'int' => is_int($setting) && $setting >= 0,
+                        default => false,
+                    };
+                    if (! $valid) {
+                        throw new InvalidProjectConfig($expected === null
+                            ? "Mapin: \"authorization.{$inner}\" in {$file} is not a setting Mapin reads. The ones it reads are: ".implode(', ', array_keys(self::AUTHORIZATION_KEYS)).'.'
+                            : "Mapin: \"authorization.{$inner}\" in {$file} must be ".match ($expected) {
+                                'objects' => 'a list of objects with a "name", like [{"name": "requireRight", "checks": [{"kind": "permission", "arg": 0}]}]',
+                                'list' => 'a list of strings',
+                                default => 'a whole number, 0 or more',
+                            }.'.');
+                    }
+                }
+
+                return $value;
+            case 'routes':
+                if (! is_array($value) || ! array_is_list($value)) {
+                    throw new InvalidProjectConfig("Mapin: \"routes\" in {$file} must be a list, like [{\"method\": \"POST\", \"uri\": \"/webhook\", \"handler\": \"src/webhook.js#handleEvent\"}].");
+                }
+                foreach ($value as $i => $route) {
+                    if (! is_array($route) || ! is_string($route['method'] ?? null) || ! is_string($route['uri'] ?? null)) {
+                        throw new InvalidProjectConfig("Mapin: entry {$i} of \"routes\" in {$file} needs a \"method\" and a \"uri\", like {\"method\": \"POST\", \"uri\": \"/webhook\", \"handler\": \"src/webhook.js#handleEvent\"}.");
+                    }
                 }
 
                 return $value;

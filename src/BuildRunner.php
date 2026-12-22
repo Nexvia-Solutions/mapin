@@ -16,6 +16,7 @@ use Mapin\Extract\Contracts\SourceFile;
 use Mapin\Extract\Contracts\UnresolvedRow;
 use Mapin\Extract\Discovery\FileDiscovery;
 use Mapin\Extract\Discovery\Hasher;
+use Mapin\Extract\Js\ExpressRoutes;
 use Mapin\Extract\Js\JsExtractor;
 use Mapin\Extract\Js\TypeStripper;
 use Mapin\Extract\Markdown\MarkdownExtractor;
@@ -27,6 +28,7 @@ use Mapin\Functional\Contracts\MenuProvider;
 use Mapin\Functional\DefaultAccessProvider;
 use Mapin\Functional\FunctionalLayer;
 use Mapin\Graph\Edge;
+use Mapin\Graph\Node;
 use Mapin\Graph\NodeType;
 use Mapin\Query\GitStatus;
 use Mapin\Resolve\AuthUsers;
@@ -309,6 +311,14 @@ final class BuildRunner
         $totalNodes += $routeNodeCount;
         $totalEdges += $routeEdgeCount;
         $totalEdges += $this->extractBindings($ctx, $index, $store);
+
+        // Express routes (SPEC.md section 4.10) are put together across modules from what pass 1
+        // kept of each one, so they come after it, and before pass 2, where a call from the
+        // browser looks for the route it requests. Their unresolved rows wait for pass 3, which
+        // replaces each resolved file's rows.
+        $express = (new ExpressRoutes($store, (array) ($functional[2]['authorization']['calls'] ?? []), (array) ($functional[2]['routes'] ?? [])))->build();
+        $totalNodes += $this->storeExpressRoutes($store, $express, $countNewNodes, $totalEdges);
+        $warnings = array_merge($warnings, $express['warnings']);
         $routeKeysByName = $store->routeKeysByName();
 
         $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['authorization']['calls'] ?? [])), $this->authUsers($ctx, $index));
@@ -402,6 +412,8 @@ final class BuildRunner
                 $store->replaceSymbolDeps($fileId, $deps);
             }
         });
+
+        $totalUnresolved += $store->transaction(static fn (): int => $store->replaceExpressUnresolved($express['unresolved']));
 
         // Every edge of this build is in: a component no edge points at any more can go.
         $store->deleteOrphanComponents();
@@ -531,6 +543,25 @@ final class BuildRunner
         });
 
         return [$nodeCount, $edgeCount, $fragment->warnings];
+    }
+
+    /**
+     * @param  array{nodes: Node[], edges: Edge[], unresolved: array<string, list<UnresolvedRow>>, warnings: string[]}  $express
+     * @return int new nodes
+     */
+    private function storeExpressRoutes(SqliteStore $store, array $express, callable $countNewNodes, int &$totalEdges): int
+    {
+        return $store->transaction(function () use ($store, $express, $countNewNodes, &$totalEdges): int {
+            $store->clearExpressRoutes(array_map(static fn ($n) => $n->key, $express['nodes']));
+            if ($express['nodes'] === []) {
+                return 0;
+            }
+            $routeNodeIds = $store->upsertNodes($express['nodes'], null);
+            $targetKeys = array_map(static fn ($e) => $e->toKey, $express['edges']);
+            $totalEdges += $store->insertEdges($express['edges'], [...$routeNodeIds, ...$store->nodeIds($targetKeys)], null);
+
+            return $countNewNodes($routeNodeIds);
+        });
     }
 
     /**

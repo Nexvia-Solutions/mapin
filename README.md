@@ -175,7 +175,13 @@ Boost registers its own MCP server. Mapin's is a second one, added the usual way
 - **JavaScript**: `fetch`/`axios`/jQuery `$.ajax` calls (and clients made with `axios.create()`),
   matched to the route they request by URL and verb. The URL can be literal or built in the file
   (`` `/books/${id}` ``, a constant of the file); a part known only at runtime matches a route
-  parameter.
+  parameter. A client's `baseURL` is put in front of the URLs it calls.
+- **Express routes**: the routes of a Node API written with Express, put together across the
+  routers it mounts, with the middleware in front of each one in the order Express runs it, the
+  function that handles it (in place, imported, or passed through a wrapper such as `wrap(fn)`),
+  and the checks a middleware call makes (`requireRight('manage_staff')`) when the project declares
+  them. A route the code does not register with Express can be declared. `route`, `access` and the
+  browser's calls work on them as on Laravel's.
 - **JavaScript and TypeScript symbols**: the functions, classes and methods of each module, its
   `require`s, `import`s and exports in both module systems, and the calls between them across
   files (through a barrel, a default import, `this`, `super`, an inherited method), so `callers`

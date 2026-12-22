@@ -140,6 +140,10 @@ final class FunctionalLayer
                 'middleware' => array_values(array_filter((array) ($meta['middleware'] ?? []), 'is_string')),
                 'action' => isset($meta['action']) ? (string) $meta['action'] : null,
                 'view' => isset($meta['view']) && is_string($meta['view']) ? $meta['view'] : null,
+                // Express and declared routes (SPEC.md section 4.10): where they come from, and the
+                // checks their middleware makes, read when the routes were put together.
+                'origin' => isset($meta['origin']) ? (string) $meta['origin'] : null,
+                'controls' => array_values(array_filter((array) ($meta['controls'] ?? []), 'is_array')),
             ];
         }
 

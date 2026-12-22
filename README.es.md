@@ -184,7 +184,15 @@ forma habitual (ver arriba y [docs/MCP.md](docs/MCP.md)).
 - **JavaScript**: llamadas `fetch`/`axios`/`$.ajax` de jQuery (y clientes hechos con
   `axios.create()`), unidas a la ruta que piden por URL y verbo. La URL puede ser literal o armada
   en el archivo (`` `/books/${id}` ``, una constante del archivo); lo que solo se sabe en tiempo de
-  ejecución se une a un parámetro de la ruta.
+  ejecución se une a un parámetro de la ruta. El `baseURL` de un cliente se pone delante de las URL
+  que llama.
+- **Rutas de Express**: las rutas de una API de Node hecha con Express, armadas a través de los
+  routers que monta, con los middleware que tiene delante cada una en el orden en que Express los
+  corre, la función que la atiende (escrita ahí, importada o pasada por un envoltorio como
+  `wrap(fn)`) y los controles que hace un middleware que es una llamada
+  (`requireRight('manage_staff')`) cuando el proyecto los declara. Una ruta que el código no
+  registra en Express se puede declarar. `route`, `access` y las llamadas del navegador andan sobre
+  ellas igual que sobre las de Laravel.
 - **Símbolos de JavaScript y TypeScript**: las funciones, clases y métodos de cada módulo, sus
   `require`, `import` y exports en los dos sistemas de módulos, y las llamadas entre ellos de un
   archivo a otro (a través de un barrel, un import por default, `this`, `super`, un método

@@ -22,6 +22,9 @@ use Peast\Syntax\Utils;
  */
 final class JsSymbolReader
 {
+    /** What an Express app, router or route answers to besides `use`. */
+    private const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'options', 'head', 'all'];
+
     /** @var list<array{kind: string, name: string, class: ?string, line: int, meta: array<string,mixed>}> */
     private array $symbols = [];
 
@@ -67,6 +70,21 @@ final class JsSymbolReader
     /** @var array<string, array<string, true>> class => names its code assigns to `this.x`, or declares as a field that is no function */
     private array $fields = [];
 
+    /** @var array<string, string> top-level name => `app` or `router`: what `express()` or `express.Router()` made */
+    private array $expressObjects = [];
+
+    /** @var list<array<string,mixed>> every `use` and route registered on those, in source order (SPEC.md section 4.10) */
+    private array $registrations = [];
+
+    /** @var array<string, array<string,mixed>> top-level const => the call it holds (`const requireBoss = requireRight(...)`) */
+    private array $topCalls = [];
+
+    /** @var array<string, string> top-level const => the string it holds */
+    private array $topStrings = [];
+
+    /** @var array<string, int> how many inline handlers took each name, so the next one gets ` (2)` */
+    private array $inlineNames = [];
+
     private ?string $from = null;
 
     private ?string $className = null;
@@ -90,7 +108,8 @@ final class JsSymbolReader
      *     calls: list<array{from: ?string, target: array<string,mixed>, line: int, new: bool, expr: string}>,
      *     extends: list<array{class: string, line: int, parent: array<string,mixed>}>,
      *     bindings: list<array{spec: string, imported: string, const: bool, line: int}>,
-     *     fields: array<string, list<string>>
+     *     fields: array<string, list<string>>,
+     *     express: ?array{objects: array<string,string>, registrations: list<array<string,mixed>>}
      * }
      */
     public static function read(string $path, string $source, N\Program $program): array
@@ -110,6 +129,7 @@ final class JsSymbolReader
             'extends' => $reader->extends,
             'bindings' => array_values(array_filter($reader->topBindings, static fn (array $b): bool => $b['imported'] !== '*')),
             'fields' => array_map(static fn (array $names): array => array_keys($names), $reader->fields),
+            'express' => $reader->expressObjects === [] ? null : ['objects' => $reader->expressObjects, 'registrations' => $reader->registrations],
         ];
     }
 
@@ -310,7 +330,7 @@ final class JsSymbolReader
         }
         if ($statement instanceof N\VariableDeclaration) {
             foreach ($statement->getDeclarations() as $declarator) {
-                $this->topDeclarator($declarator);
+                $this->topDeclarator($declarator, $statement->getKind() === 'const');
             }
 
             return;
@@ -320,14 +340,28 @@ final class JsSymbolReader
             if ($expression instanceof N\AssignmentExpression && $expression->getOperator() === '=' && $this->moduleAssignment($expression, $statement)) {
                 return;
             }
+            if ($expression instanceof N\CallExpression && $this->registration($expression)) {
+                return;
+            }
         }
         $this->walk($statement);
     }
 
-    private function topDeclarator(N\VariableDeclarator $declarator): void
+    private function topDeclarator(N\VariableDeclarator $declarator, bool $const = false): void
     {
         $id = $declarator->getId();
         $init = self::unwrap($declarator->getInit());
+        if ($id instanceof N\Identifier && $init instanceof N\CallExpression) {
+            $made = $this->expressFactory($init);
+            if ($made !== null) {
+                $this->expressObjects[$id->getName()] = $made;
+            } elseif ($const && ! $init instanceof N\NewExpression && $this->requireOf($init) === null) {
+                $this->topCalls[$id->getName()] = $this->handlerArg($init, null);
+            }
+        }
+        if ($id instanceof N\Identifier && $const && ($text = self::stringValue($init)) !== null) {
+            $this->topStrings[$id->getName()] = $text;
+        }
         if ($id instanceof N\Identifier && isset($this->topSymbols[$id->getName()])) {
             $name = $id->getName();
             if ($init instanceof N\ClassExpression) {
@@ -478,6 +512,268 @@ final class JsSymbolReader
         }
 
         return ['value' => true, 'local' => $local];
+    }
+
+    /**
+     * What an `express()`-family call makes: `app` for `express()`, `router` for
+     * `express.Router()` and `Router()` taken from the package, or null for any other call.
+     */
+    private function expressFactory(N\CallExpression $call): ?string
+    {
+        $callee = self::unwrap($call->getCallee());
+        if ($callee instanceof N\CallExpression) {
+            return $this->requireCall($callee) === 'express' ? 'app' : null;
+        }
+        if ($callee instanceof N\Identifier) {
+            $binding = $this->expressBinding($callee);
+
+            return match ($binding) {
+                '*', 'default' => 'app',
+                'Router' => 'router',
+                default => null,
+            };
+        }
+        if (! $callee instanceof N\MemberExpression || $callee->getComputed() || self::propertyName($callee->getProperty()) !== 'Router') {
+            return null;
+        }
+        $object = self::unwrap($callee->getObject());
+        if ($object instanceof N\CallExpression) {
+            return $this->requireCall($object) === 'express' ? 'router' : null;
+        }
+
+        return in_array($this->expressBinding($object), ['*', 'default'], true) ? 'router' : null;
+    }
+
+    /** What a name imports from the `express` package (`*`, `default`, `Router`), or null. */
+    private function expressBinding(mixed $node): ?string
+    {
+        if (! $node instanceof N\Identifier) {
+            return null;
+        }
+        $found = $this->lookup($node->getName());
+        $binding = is_array($found) ? ($found['binding'] ?? null) : null;
+
+        return is_array($binding) && $binding['spec'] === 'express' ? (string) $binding['imported'] : null;
+    }
+
+    /**
+     * `router.get('/x', ...)`, `app.use('/api', ...)`, `router.route('/x').get(...).post(...)`
+     * and the same chained, on an app or router this module made: each one recorded with its
+     * path and what it is given, in order. False when the statement is anything else, which is
+     * then walked like any other.
+     */
+    private function registration(N\CallExpression $call): bool
+    {
+        $chain = [];
+        $node = $call;
+        while ($node instanceof N\CallExpression && ! $node instanceof N\NewExpression) {
+            $callee = self::unwrap($node->getCallee());
+            if (! $callee instanceof N\MemberExpression || $callee->getComputed()) {
+                return false;
+            }
+            $method = self::propertyName($callee->getProperty());
+            if ($method === null) {
+                return false;
+            }
+            array_unshift($chain, [strtolower($method), $node]);
+            $node = self::unwrap($callee->getObject());
+        }
+        if (! $node instanceof N\Identifier || ! isset($this->expressObjects[$node->getName()])) {
+            return false;
+        }
+        $on = $node->getName();
+
+        // Read the whole chain before recording any of it: one call that is not a registration
+        // (`app.get('setting')`, `router.param(...)`) leaves the statement to the plain walk.
+        $route = false;
+        foreach ($chain as $i => [$method, $at]) {
+            $arguments = $at->getArguments();
+            if ($method === 'route') {
+                if ($route || $i !== 0 || count($arguments) !== 1) {
+                    return false;
+                }
+                $route = true;
+
+                continue;
+            }
+            if ($method === 'use') {
+                if ($route || $arguments === []) {
+                    return false;
+                }
+
+                continue;
+            }
+            if (! in_array($method, self::ROUTE_METHODS, true) || count($arguments) < ($route ? 1 : 2)) {
+                return false;
+            }
+        }
+
+        $routePath = [null, null];
+        foreach ($chain as [$method, $at]) {
+            $arguments = $at->getArguments();
+            if ($method === 'route') {
+                $routePath = $this->pathOf($arguments[0]);
+
+                continue;
+            }
+            [$path, $pathText] = $routePath;
+            if ($method !== 'use' && ! $route) {
+                [$path, $pathText] = $this->pathOf($arguments[0]);
+                $arguments = array_slice($arguments, 1);
+            } elseif ($method === 'use' && $this->isPathArgument($arguments[0])) {
+                [$path, $pathText] = $this->pathOf($arguments[0]);
+                $arguments = array_slice($arguments, 1);
+            }
+            $context = ['on' => $on, 'method' => $method, 'path' => $path];
+            $handlers = [];
+            foreach ($arguments as $argument) {
+                $handlers[] = $this->handlerArg($argument, $context);
+            }
+            $this->registrations[] = array_filter([
+                'on' => $on,
+                'method' => $method,
+                'path' => $path,
+                'path_text' => $pathText,
+                'line' => self::line($at),
+                'args' => $handlers,
+            ], static fn ($v): bool => $v !== null);
+        }
+
+        return true;
+    }
+
+    /** Whether the first argument of `use()` is the path it mounts on, not a handler. */
+    private function isPathArgument(mixed $node): bool
+    {
+        $node = self::unwrap($node);
+
+        return $node instanceof N\StringLiteral || $node instanceof N\TemplateLiteral || $node instanceof N\ArrayExpression
+            || $node instanceof N\RegExpLiteral || ($node instanceof N\Identifier && isset($this->topStrings[$node->getName()]));
+    }
+
+    /**
+     * A registration's path: the string, also one a top-level const holds, or null with the
+     * source when it is only known at runtime (a variable, an array of paths, a regular expression).
+     *
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function pathOf(mixed $node): array
+    {
+        $node = self::unwrap($node);
+        $text = self::stringValue($node);
+        if ($text === null && $node instanceof N\Identifier) {
+            $text = $this->topStrings[$node->getName()] ?? null;
+        }
+        if ($text !== null) {
+            return [$text, null];
+        }
+
+        return [null, $node instanceof N\Node ? $this->sourceOf($node) : null];
+    }
+
+    /**
+     * What a registration is given, described so the routes can be put together across modules
+     * later: a function written in place (which becomes a symbol of its own, so the calls in it
+     * belong to it and not to the module), a name of this module or an import, a router, a call
+     * (`wrap(fn)`, `requireRight('x')`) with its string arguments and what it is given, or
+     * just its source. With a null context nothing is recorded: the description of a top-level
+     * const's call, read once more when a registration names the const.
+     *
+     * @param  ?array{on: string, method: string, path: ?string}  $context
+     * @return array<string,mixed>
+     */
+    private function handlerArg(mixed $node, ?array $context): array
+    {
+        $node = self::unwrap($node);
+        if ($node instanceof N\FunctionExpression || $node instanceof N\ArrowFunctionExpression) {
+            if ($context === null) {
+                return ['unnamed' => true, 'text' => 'function'];
+            }
+            $key = $this->addSymbol('function', $this->inlineName($context), null, $node, [...$this->functionMeta($node), 'inline' => true]);
+            $this->symbolBody($key, $node);
+
+            return ['fn' => $key, 'text' => 'function'];
+        }
+        if ($node instanceof N\Identifier) {
+            $name = $node->getName();
+            if (isset($this->expressObjects[$name])) {
+                return ['router' => $name, 'text' => $name];
+            }
+            if (isset($this->topCalls[$name])) {
+                return ['const' => $name, 'value' => $this->topCalls[$name], 'text' => $name];
+            }
+
+            return [...($this->reference($node) ?? []), 'text' => $name];
+        }
+        if ($node instanceof N\MemberExpression && ! $node->getComputed()) {
+            return [...($this->target($node) ?? []), 'text' => self::calleeText($node)];
+        }
+        if ($node instanceof N\CallExpression && ! $node instanceof N\NewExpression) {
+            $spec = $this->requireCall($node);
+            if ($spec !== null) {
+                if ($context !== null) {
+                    $this->imports[] = ['spec' => $spec, 'line' => self::line($node), 'kind' => 'require'];
+                }
+
+                return ['binding' => ['spec' => $spec, 'imported' => '*', 'const' => true, 'line' => self::line($node)], 'text' => $this->sourceOf($node)];
+            }
+            $callee = self::unwrap($node->getCallee());
+            $target = $this->target($callee);
+            if ($context !== null) {
+                if ($target !== null) {
+                    $this->calls[] = ['from' => $this->from, 'target' => $target, 'line' => self::line($node), 'new' => false, 'expr' => self::calleeText($callee)];
+                }
+                if ($callee instanceof N\MemberExpression) {
+                    $this->walk($callee->getObject());
+                } elseif (! $callee instanceof N\Identifier) {
+                    $this->walk($callee);
+                }
+            }
+            $strings = [];
+            $arguments = [];
+            $texts = [];
+            foreach ($node->getArguments() as $argument) {
+                $string = self::stringValue($argument);
+                $strings[] = $string;
+                $arguments[] = $described = $this->handlerArg($argument, $context);
+                $plain = self::unwrap($argument);
+                $texts[] = match (true) {
+                    $string !== null => json_encode($string, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                    $plain instanceof N\ObjectExpression => '{...}',
+                    $plain instanceof N\ArrayExpression => '[...]',
+                    default => (string) ($described['text'] ?? '...'),
+                };
+            }
+
+            // `wrap(function)`, `requireRight("x", {...})`: what the call is, not its whole source.
+            return array_filter([
+                'call' => $target,
+                'callee' => self::calleeText($callee),
+                'strings' => $strings,
+                'args' => $arguments,
+                'text' => self::calleeText($callee).'('.implode(', ', $texts).')',
+            ], static fn ($v): bool => $v !== null);
+        }
+        if ($context !== null) {
+            $this->walk($node);
+        }
+
+        return ['text' => $node instanceof N\Node ? $this->sourceOf($node) : ''];
+    }
+
+    /**
+     * The name of a function written in place in a registration: where it was registered
+     * (`router.get /staff/:id`), and ` (2)`, ` (3)` for the next ones with the same.
+     *
+     * @param  array{on: string, method: string, path: ?string}  $context
+     */
+    private function inlineName(array $context): string
+    {
+        $base = $context['on'].'.'.$context['method'].($context['path'] !== null && $context['path'] !== '' ? ' '.$context['path'] : '');
+        $count = ($this->inlineNames[$base] ?? 0) + 1;
+        $this->inlineNames[$base] = $count;
+
+        return $count === 1 ? $base : $base.' ('.$count.')';
     }
 
     private function symbolBody(?string $key, mixed $function): void

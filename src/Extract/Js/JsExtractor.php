@@ -128,8 +128,8 @@ final class JsExtractor
 
         $scope = new JsScope($content, $file->absolutePath, $this->modules($file));
         $calls = [];
-        foreach ($this->callSites($content, $scope) as [$offset, $urlExpr, $verbExpr, $defaultVerb, $body]) {
-            foreach ($this->pair($scope, $urlExpr, $verbExpr, $defaultVerb, $body) as [$url, $verb]) {
+        foreach ($this->callSites($content, $scope) as [$offset, $urlExpr, $verbExpr, $defaultVerb, $body, $base]) {
+            foreach ($this->pair($scope, $urlExpr, $verbExpr, $defaultVerb, $body, $base) as [$url, $verb]) {
                 $calls[] = [
                     'verb' => $verb,
                     'url' => $url['url'],
@@ -283,9 +283,10 @@ final class JsExtractor
     /**
      * Every HTTP call in the file: its offset, the source of its URL argument, the source of what
      * names its verb (null when the call shape names it, or when nothing does), the verb to use
-     * when that is absent, and the source of the request body (where `_method` would be).
+     * when that is absent, the source of the request body (where `_method` would be), and the
+     * `baseURL` of the axios client it goes through, when it has one.
      *
-     * @return array<int, array{0: int, 1: string, 2: ?string, 3: ?string, 4: ?string}>
+     * @return array<int, array{0: int, 1: string, 2: ?string, 3: ?string, 4: ?string, 5: ?string}>
      */
     private function callSites(string $content, JsScope $scope): array
     {
@@ -293,36 +294,38 @@ final class JsExtractor
 
         // fetch(url, { method }): no `method` key means GET, the Fetch API's own default.
         foreach ($this->heads($content, '/\bfetch\s*\(/') as [$offset, $args]) {
-            $sites[] = [$offset, $args[0], ...$this->verbFromOptions($scope, $args[1] ?? null, ['method'], 'body')];
+            $sites[] = [$offset, $args[0], ...$this->verbFromOptions($scope, $args[1] ?? null, ['method'], 'body'), null];
         }
 
         // client.get(url), client.request({...}), client(url | {...}) for axios and every
         // axios.create() client this file can name.
         $isClient = static fn (array $m): bool => $scope->isClient($m[1]);
         foreach ($this->heads($content, '/(?<![\w$.])(?:(?:window|globalThis)\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\.\s*('.self::CLIENT_VERBS.')\s*\(/i', $isClient) as [$offset, $args, $m]) {
+            $base = $scope->clientBase($m[1]);
             if (strtolower($m[2]) === 'request') {
                 $site = $this->objectForm($scope, $args[0], ['method'], 'data');
                 if ($site !== null) {
-                    $sites[] = [$offset, ...$site];
+                    $sites[] = [$offset, ...$site, $base];
                 }
 
                 continue;
             }
-            $sites[] = [$offset, $args[0], null, strtoupper($m[2]), $args[1] ?? null];
+            $sites[] = [$offset, $args[0], null, strtoupper($m[2]), $args[1] ?? null, $base];
         }
-        foreach ($this->heads($content, '/(?<![\w$.])(?:(?:window|globalThis)\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\(/', $isClient) as [$offset, $args]) {
+        foreach ($this->heads($content, '/(?<![\w$.])(?:(?:window|globalThis)\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\(/', $isClient) as [$offset, $args, $m]) {
+            $base = $scope->clientBase($m[1]);
             $site = $this->objectForm($scope, $args[0], ['method'], 'data');
-            $sites[] = $site !== null ? [$offset, ...$site] : [$offset, $args[0], ...$this->verbFromOptions($scope, $args[1] ?? null, ['method'], 'data')];
+            $sites[] = $site !== null ? [$offset, ...$site, $base] : [$offset, $args[0], ...$this->verbFromOptions($scope, $args[1] ?? null, ['method'], 'data'), $base];
         }
 
         // $.ajax({ url, type | method }) or $.ajax(url, { ... }), GET by default like axios.
         foreach ($this->heads($content, '/(?:\$|\bjQuery)\s*\.\s*ajax\s*\(/') as [$offset, $args]) {
             $site = $this->objectForm($scope, $args[0], ['method', 'type'], 'data');
-            $sites[] = $site !== null ? [$offset, ...$site] : [$offset, $args[0], ...$this->verbFromOptions($scope, $args[1] ?? null, ['method', 'type'], 'data')];
+            $sites[] = $site !== null ? [$offset, ...$site, null] : [$offset, $args[0], ...$this->verbFromOptions($scope, $args[1] ?? null, ['method', 'type'], 'data'), null];
         }
 
         foreach ($this->heads($content, '/(?:\$|\bjQuery)\s*\.\s*(get|post|getJSON)\s*\(/i') as [$offset, $args, $m]) {
-            $sites[] = [$offset, $args[0], null, strtolower($m[1]) === 'post' ? 'POST' : 'GET', $args[1] ?? null];
+            $sites[] = [$offset, $args[0], null, strtolower($m[1]) === 'post' ? 'POST' : 'GET', $args[1] ?? null, null];
         }
 
         return $sites;
@@ -418,9 +421,9 @@ final class JsExtractor
      *
      * @return array<int, array{0: array{url: string, runtime: int, condition: ?string, branch: ?int}, 1: ?string}>
      */
-    private function pair(JsScope $scope, string $urlExpr, ?string $verbExpr, ?string $defaultVerb, ?string $body): array
+    private function pair(JsScope $scope, string $urlExpr, ?string $verbExpr, ?string $defaultVerb, ?string $body, ?string $base = null): array
     {
-        $urls = $scope->urls($urlExpr);
+        $urls = $scope->urls($urlExpr, $base);
         if ($urls === []) {
             return [];
         }

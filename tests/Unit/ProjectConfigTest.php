@@ -72,7 +72,28 @@ it('stops with what to fix when mapin.json cannot be used', function (string $js
     'a path that is not a string' => ['{"paths": ["src", 3]}', 'must be a list of strings'],
     'auto_paths as a string' => ['{"auto_paths": "yes"}', 'must be true or false'],
     'memory_limit as a number' => ['{"memory_limit": 512}', 'PHP memory size'],
+    'authorization as a list' => ['{"authorization": ["calls"]}', '"authorization"'],
+    'a check call with no name' => ['{"authorization": {"calls": [{"checks": []}]}}', 'list of objects with a "name"'],
+    'an authorization key it does not read' => ['{"authorization": {"guards": []}}', '"authorization.guards"'],
+    'handler_depth below 0' => ['{"authorization": {"handler_depth": -1}}', 'a whole number'],
+    'routes as an object' => ['{"routes": {"method": "GET"}}', '"routes"'],
+    'a route with no uri' => ['{"routes": [{"method": "GET"}]}', 'needs a "method" and a "uri"'],
 ]);
+
+it('reads the checks and the declared routes a project keeps in mapin.json', function () {
+    $json = [
+        'authorization' => [
+            'calls' => [['name' => 'requireRight', 'checks' => [['kind' => 'permission', 'arg' => 0]]]],
+            'authentication_middleware' => ['requireUser'],
+        ],
+        'routes' => [['method' => 'POST', 'uri' => '/webhook', 'handler' => 'src/webhook.js#receive']],
+    ];
+    $config = ProjectConfig::load(projectConfigTestRoot(json_encode($json)));
+
+    expect($config->warnings)->toBe([])
+        ->and($config->config['authorization'])->toBe($json['authorization'])
+        ->and($config->config['routes'])->toBe($json['routes']);
+});
 
 it('takes an empty object as the defaults', function () {
     expect(ProjectConfig::load(projectConfigTestRoot('{}'))->config)->toBe(ProjectConfig::DEFAULTS);

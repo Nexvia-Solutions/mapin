@@ -83,7 +83,7 @@ final class RouteAccessAnalyzer
     }
 
     /**
-     * @param  array<string, array<string,mixed>>  $routes  every route: key, id, method, uri, name, middleware, action, handler
+     * @param  array<string, array<string,mixed>>  $routes  every route: key, id, method, uri, name, middleware, action, handler, and for an Express route its origin and controls
      * @param  array<string, string[]>  $viewsByRoute  route key => names of the views its screen renders
      * @return array{routes: array<string, array<string,mixed>>, provider_errors: string[]}
      */
@@ -125,10 +125,16 @@ final class RouteAccessAnalyzer
                 }
                 $handled = [...$handled, ...$access->handledMiddleware];
             }
+            // An Express middleware that is a check `mapin.authorization.calls` declares
+            // (`requireRight('x')`): read when the routes were put together (SPEC.md 4.10).
+            foreach ($route['controls'] ?? [] as $control) {
+                $controls[] = $this->control((string) $control['kind'], (string) $control['name'], 'middleware:'.$control['via'], 'middleware', 'middleware', source: $control['middleware'] ?? null);
+                $handled[] = (string) ($control['middleware'] ?? '');
+            }
 
             $unclassified = [];
             foreach ($middleware as $name) {
-                $kind = $this->classify($name, $handled);
+                $kind = $this->classify($name, $handled, ($route['origin'] ?? null) === 'express');
                 if ($kind === 'access') {
                     $controls[] = $this->control('middleware', $name, 'middleware:'.$this->baseName($name), 'middleware', 'middleware');
                 } elseif ($kind === 'unclassified') {
@@ -539,13 +545,19 @@ final class RouteAccessAnalyzer
 
     /** `access` (a control by itself), `authentication`, `handled` (a provider read it) or `unclassified`. */
     /** @param string[] $handled */
-    private function classify(string $middleware, array $handled): string
+    private function classify(string $middleware, array $handled, bool $express = false): string
     {
         if (in_array($middleware, $handled, true)) {
             return 'handled';
         }
         $base = strtolower($this->baseName($middleware));
         $short = strtolower(substr($base, (int) strrpos('\\'.$base, '\\')));
+        if ($express) {
+            // An Express middleware is listed as the code names it: `auth.requireUser`,
+            // `requireRight("x")`. It is classified by the function's own name.
+            $base = strtolower((string) preg_replace('/\s*\(.*$/s', '', $middleware));
+            $short = substr($base, (int) strrpos('.'.$base, '.'));
+        }
         $authentication = [...self::DEFAULT_AUTHENTICATION, ...array_map('strtolower', (array) ($this->settings['authentication_middleware'] ?? []))];
         if (in_array($base, $authentication, true) || in_array($short, $authentication, true)) {
             return 'authentication';

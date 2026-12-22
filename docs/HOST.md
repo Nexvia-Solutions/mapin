@@ -127,6 +127,8 @@ host, which has no `config/` of the project to read:
 | `auto_paths` | `false` | add the folders `composer.json` autoloads |
 | `vendor_paths` | `[]` | folders under `vendor/` to read for type resolution |
 | `memory_limit` | `1G` | PHP's limit for a build, or `null` to leave it alone |
+| `authorization` | none | the project's own access checks and middleware, as in `config/mapin.php`: `calls`, `authentication_middleware`, `access_middleware`, `handler_depth` (SPEC.md sections 4.6 and 4.10) |
+| `routes` | `[]` | routes the code does not register with Express, each `{"method", "uri", "handler"}` with the handler as `path#name` (SPEC.md section 4.10) |
 
 A key the file sets replaces the default entirely: an `exclude` written in the file is the whole
 exclude list. A key this version does not read is reported on `build` and `doctor` and otherwise
@@ -135,3 +137,29 @@ shape stops the run with what it expected. Keys starting with `$` (`$schema`, `$
 notes and are skipped.
 
 `vendor/`, `node_modules/`, `storage/` and `.git/` are always left out, as in any build.
+
+### Express routes and their checks
+
+The routes of an Express app are read from the code (SPEC.md section 4.10): the apps and routers
+it makes, what it mounts and in what order, the middleware in front of each route and the function
+that handles it. Two keys tell Mapin what the code cannot: which middleware checks what, and the
+routes that are not Express's. An example, for an API whose permission check is
+`requireRight('manage_staff')`, whose login check is `requireUser`, and whose webhook is served by
+a raw `http` server:
+
+```json
+{
+  "authorization": {
+    "calls": [{ "name": "requireRight", "checks": [{ "kind": "permission", "arg": 0 }] }],
+    "authentication_middleware": ["requireUser"]
+  },
+  "routes": [
+    { "method": "POST", "uri": "/webhook", "handler": "src/webhook.js#receive" }
+  ]
+}
+```
+
+With it, `mapin access` lists the permission of every route behind `requireRight(...)`, also
+through a constant that holds the call, counts `requireUser` as authentication, and lists the
+rest of the middleware as unclassified. `mapin route "POST /webhook"` finds the declared route and
+its handler.

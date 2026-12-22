@@ -111,6 +111,7 @@ final class JsSymbols
             'module_value' => $read['module_value'],
             'classes' => $classes,
             'packages' => array_keys($packages),
+            'express' => $read['express'] ?? null,
         ], static fn ($v): bool => $v !== [] && $v !== null)];
     }
 
@@ -234,6 +235,30 @@ final class JsSymbols
         }
 
         return [...$found, 'resolution' => $found['resolution'] ?? $resolution];
+    }
+
+    /**
+     * What a name, an import or `x.member` read by JsSymbolReader stands for, seen from the module
+     * that holds it. The Express routes (SPEC.md section 4.10) put handlers and middleware together
+     * across modules with it, after pass 1, when every module's table is in the graph.
+     *
+     * @param  array<string,mixed>  $target  a reference or call target from JsSymbolReader
+     * @return array{kind: string, key: ?string, resolution: Resolution, deps: string[], expression: string, receiver: ?string, member: ?string}
+     */
+    public function resolveReference(string $path, array $target): array
+    {
+        return $this->resolveCall($path, $target);
+    }
+
+    /**
+     * An export of a module of the graph, through its re-exports: for a route a project declares
+     * with its handler written `path#export`.
+     *
+     * @return array{kind: string, key: ?string, deps: string[], expression: string, receiver: ?string, member: ?string}
+     */
+    public function exported(string $path, string $name): array
+    {
+        return $this->export($path, $name, 0, []);
     }
 
     /**

@@ -231,6 +231,8 @@ return [
     |   holds what it asks about (`kind` is `permission`, `module` or `role`; `arg` is the position,
     |   starting at 0; `action_arg` the position of an action such as `view` or `edit`). Example:
     |       ['name' => 'userMay', 'checks' => [['kind' => 'permission', 'arg' => 0]]],
+    |   The same entry reads an Express middleware that is a call (`requireRight('x')`, or a
+    |   constant that holds one), named by the function's bare name (SPEC.md section 4.10).
     |
     | 'authentication_middleware': route middleware that only checks who you are or shapes the
     |   request, never what you may do. `auth`, `throttle`, `verified` and the like are built in.
@@ -250,6 +252,22 @@ return [
         'access_middleware' => [],
         'handler_depth' => 1,
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Routes the code does not register through a router Mapin reads
+    |--------------------------------------------------------------------------
+    |
+    | Laravel's routes and an Express app's are read by themselves (SPEC.md sections 4.1 and 4.10).
+    | A route served some other way (a raw `http` server, a framework Mapin does not read) can be
+    | declared here, with its handler as `path#name` (the path relative to the project, the name a
+    | function the file declares or exports). It becomes a route node like any other, so a call
+    | from the browser finds it:
+    |     ['method' => 'POST', 'uri' => '/webhook', 'handler' => 'src/webhook.js#handleEvent'],
+    | `middleware` (a list of names) and `name` are optional.
+    |
+    */
+    'routes' => [],
 
     /*
     |--------------------------------------------------------------------------

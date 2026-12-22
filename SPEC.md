@@ -43,7 +43,7 @@ Mapin is static analysis with a read-only peek at the booted container. It does 
 - Eloquent magic by property access (`$order->customer`) unless the receiver type is known; accessors, casts and dynamic scopes.
 - Anything stored in the database: enabled modules per tenant, permissions, feature flags, menu tables.
 - Raw SQL at column level. `DB::table('x')` and `Schema::create('x')` yield table names only.
-- JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL, also a URL the file builds itself (section 4.7), and the functions, classes, methods, imports and calls of JS and TS modules are read the way a PHP file is (section 4.9); component trees, props, `data-*` attributes, types and state flow are out of scope.
+- JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL, also a URL the file builds itself (section 4.7), and the functions, classes, methods, imports and calls of JS and TS modules are read the way a PHP file is (section 4.9), with the routes of an Express app (section 4.10); component trees, props, `data-*` attributes, types and state flow are out of scope.
 - Runtime behaviour: real dead code, executed paths, performance. "No callers found" is never proof that something can be deleted.
 - Third-party code in `vendor/`. References to it become `external` nodes without content.
 - Business meaning. The Markdown module links docs to code; it does not infer intent from code.
@@ -786,7 +786,7 @@ Every node has a unique `key` built from its type and a stable identifier. Keys 
 | `class` | `class:App\Services\Billing` | kind in meta: class, interface, trait, enum, anonymous; `category` derived (see 3.4); `constants` (project classes, only those built from strings, section 4.6) |
 | `method` | `method:App\Services\Billing::charge` | `name` (as declared), `return`, `static`, `params` in meta; the node's `line` is where it is declared (its first attribute's line when it has one, as for a class) |
 | `function` | `function:money` | global and namespaced functions, key in lowercase; `return` in meta; the node's `line` is where it is declared. A JS or TS function is `function:<path>#<name>` (section 4.9), a class `class:<path>#<Name>` and a method `method:<path>#<Class>::<name>`, with `lang: js`, `params`, `async`, `static` and `test` in meta |
-| `route` | `route:GET /admin/orders/{id}` | name, action, middleware, domain in meta; searchable by name |
+| `route` | `route:GET /admin/orders/{id}` | name, action, middleware, domain in meta; searchable by name. An Express route (section 4.10) keeps its URI as Express writes it (`route:GET /api/staff/:id`) and adds `origin` (`express` or `declared`), `file`, `line`, `mounted` and `controls` |
 | `view` | `view:admin.orders.show` | Blade views; file linked via `declares` |
 | `component` | `component:alert` | Blade class or anonymous component |
 | `middleware` | `middleware:auth` | alias; resolved class in meta |
@@ -822,8 +822,8 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `checks_role` | method or view -> role | same, for role checks (`hasRole`, `@role`) |
 | `requires_role` | route or screen -> role | what the route's middleware or handler asks for; one edge per target, with the ways in meta (`mechanisms`, `via`) |
 | `defines_permission` | method -> permission | `Gate::define('name', ...)` |
-| `routes_to` | route -> method or class (invokable) | |
-| `uses_middleware` | route -> middleware | |
+| `routes_to` | route -> method or class (invokable), or JS function (section 4.10) | `via` (the wrapper a handler was handed to), `factory` (the function returns the handler) |
+| `uses_middleware` | route -> middleware | for an Express route: `text`, `order`, `file`, `line`, `via` (the router or app that registered it) |
 | `renders` | method -> view | `view()`, `View::make()`, `response()->view()` |
 | `includes` | view -> view | `directive`: include, includeIf, each, extends |
 | `uses_component` | view -> component | |
@@ -1155,11 +1155,18 @@ project are followed; a package or a bundler alias is not.
 | `LIST_URL`, a constant of the file holding any of the above | its value |
 | `` id ? `/admin/books/${id}` : '/admin/books' `` | both URLs |
 | `` `${base}/books` `` with `base` a parameter, a prop or a property | nothing |
+| `` `${API}/books` `` with `const API = import.meta.env.VITE_API \|\| '/api'` | `/api/books`: an env var with a literal to fall back on reads as the literal (also `process.env.X ?? 'x'`) |
 
 A constant is a name the file declares once with a value and never assigns again, and that is
 never a parameter, a destructured name, a loop variable or an import anywhere in the file. Scope
 is not tracked, so a name used both ways is not read. The query string and the fragment are left
 out. A URL must start with `/` (not `//`); anything else is not this application's.
+
+**Base URL.** A client made with `axios.create({ baseURL })` puts its `baseURL` in front of every
+relative URL it calls, as axios does, when the base is a literal, a constant of the file or an env
+var with a literal to fall back on: `api.get('/staff')` on `baseURL: '/api'` requests `/api/staff`,
+also from a file that imports the client. A base the file cannot read (`window.location.origin`)
+leaves the URL as written, and an absolute URL (`https://...`) is never this application's.
 
 **Verb.** The call's own name (`axios.put`), else the `method` (or jQuery's `type`) of the options,
 also when the options object is a constant of the file. No options, or options without that key,
@@ -1354,6 +1361,92 @@ read-only): a Node project of 163 JS and TS files, all parsed, gives 757 functio
 MB before, when only URLs were read), with 4 unresolved rows, all real: three tests import files
 outside the indexed paths and one `import()` takes a variable.
 
+### 4.10 Express routes
+
+A Node API written with Express has its routes in the JS code, not in a route file Laravel can
+list, so they are put together from the code itself: `JsSymbolReader` (section 4.9) keeps, for
+every module, the apps and routers it makes and what it registers on them, in source order, and
+`ExpressRoutes` joins them across files once every module is in the graph (after pass 1, before
+pass 2, so a call from the browser finds the route it requests). Like Laravel's, Express routes are
+not tied to one file and are rebuilt in full on every build, incremental ones included.
+
+**Apps and routers.** `express()` makes an app; `express.Router()`, and `Router()` imported or
+required from `express`, make a router. Only a name the module binds at its top is followed. An app
+no other app mounts is a root, and its routes are the project's: an app made in a test (section
+4.9) is left out. `app.listen()`, `app.set()` and the rest are not registrations.
+
+**Mounts.** `use(path?, x)` mounts `x` when `x` is an app or a router: a local of the module, an
+export of a module of the graph (`module.exports = router`, `module.exports.router = router`,
+`export default router`, a property of an exported object: `accounts.openRouter`), or a `require()`
+written in place (`app.use('/hooks', require('./hooks').router)`). The path of a route is the paths
+of its mounts joined the way Express joins them (`/api` and `/staff` make `/api/staff`; `/` under
+`/api/reports` is `/api/reports`). `router.route('/notes').get(a).post(b)` registers both verbs on
+one path; `all` is `ANY`.
+
+**Middleware and order.** Every other `use()` argument is middleware, scoped to the path it was
+registered under. Express runs the registrations of an app or router in the order the code makes
+them, and so does this: middleware applies to every route registered after it under its path,
+including the routes of a router mounted later, and not to the ones registered before. That is how
+an open router mounted before `router.use(requireUser)` stays outside the login check while the
+rest of the API is behind it. The arguments of a route before its handler are its own middleware.
+Each becomes a `uses_middleware` edge with the text as written (`requireUser`,
+`requireRight("view_staff")`, `cors({...})`), the order, and the router or app that registered it.
+
+**Handlers.** The last argument of a route is its handler, and `routes_to` points at the function
+the route runs:
+
+| Written as | Handler |
+|---|---|
+| `(req, res) => {}` or `function () {}` in place | a function of its own, `function:<file>#router.get /staff`, whose calls are its, not the module's |
+| `listNotes`, a function of the module or one imported | that function |
+| `const h = ...`, a constant holding a function | the function |
+| `wrap(updateStaff)`, a call given exactly one function | that function, with `via: wrap` |
+| `wrap(async (req, res) => {})` | the function in place, with `via: wrap` |
+| `lockFactory('lock')`, a call given no function | the function that builds the handler, `factory: true`, confidence 0.6 |
+
+A handler from a package (`cors()`), or one this reading cannot name, says nothing.
+
+**Checks.** A middleware that is a call to a function declared in `mapin.authorization.calls`
+(section 4.6) is a check of the route, with the argument the entry names as its target:
+`requireRight('manage_staff')` asks for the permission `manage_staff`. A constant that holds such a
+call is read the same (`const requireBoss = requireRight('manage_staff')`, then
+`router.post(..., requireBoss, ...)`). The match is by the function's own name, so
+`rights.requireRight(...)` matches `requireRight`. The checks are kept in the route's `controls`
+and the access analysis counts them as middleware checks (`mechanism: middleware:requireRight`).
+A middleware named in `authentication_middleware` or `access_middleware` is classified by its last
+dotted segment (`auth.requireUser` is `requireUser`); any other is listed as unclassified, as on the
+Laravel side.
+
+**Declared routes.** A route the code does not register with Express (a raw `http` server, a
+framework Mapin does not read) can be declared in `mapin.routes`: `method`, `uri` and an optional
+`handler` written `path#name` (a function of that module, or one it exports). It becomes a route
+node with `origin: declared`. A declared handler that is not a function of the graph is a build
+warning.
+
+**Unresolved.** What should resolve and does not: a route whose path is only known at runtime
+(kind `route_path`), a `use()` argument taken from a module of the graph that is not there (kind
+`mounts`: it may have been a router), and a handler that names something the graph should have and does not, such as an
+export a module of the graph does not declare (kind `routes_to`). They carry `receiver_hint:
+express`. A handler from a package or a global says nothing, as in section 4.9.
+
+**Shape.** `RouteShape` (section 4.7) reads an Express parameter as a parameter: `:id`, `:id?` and
+`:id(\d+)` are `{}`, so `` api.patch(`/staff/${id}`) `` matches `PATCH /api/staff/:id`.
+
+**Measured** (2026-12-21, invented fixture in `tests/Fixtures/express-app`, and a real project
+read-only): a Node project of 345 files (an Express API and a React panel) gives 107 routes from
+one app and the ten routers it mounts, two levels deep, plus 6 declared ones, all with their handler but one (an
+`OPTIONS` route handled by a package's middleware). 32 routes carry a permission read from a
+middleware call, one of them through a constant. The 97 routes behind the login middleware have it
+and the 4 registered before it do not. The panel's 78 HTTP calls are linked to their routes through
+its client's `baseURL`; what is left out is a client handed in at runtime and a URL whose last
+segment is only known at runtime. The full build takes 5.3 s and leaves no unresolved row of its
+own.
+
+**Limits.** A router or app passed around at runtime (a parameter, a value returned by a function)
+is not followed. A path or a middleware built in a loop is not read. A `requests` edge of a JS file
+that did not change is not re-resolved when only the routes change (an incremental build), as with
+Laravel's routes: `--full` re-links every call.
+
 ## 5. Storage
 
 SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild. `builds`, `query_misses` and `build_warnings` are the history that rebuild carries across instead of dropping (section 1.28).
@@ -1423,7 +1516,7 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 | `callees` | `key`, `depth=1` | what this node calls, renders, dispatches |
 | `impact` | `key`, `depth=3`, `types?`, `min_confidence=0`, `include_tests=false` | reverse reachability grouped by node type: methods, functions, classes, routes, views, jobs, commands, docs, JS files; each item with path length and min confidence. A JS module counts as what it declares, so its impact is who calls into it plus who imports it; what only a test reaches is left out without `include_tests` |
 | `path` | `from`, `to`, `max_depth=6` | shortest edge path |
-| `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions |
+| `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions. `handler` is the first target of `routes_to`; an Express or declared route adds `origin`, `file`, `line`, `mounted` and `controls` (section 4.10) |
 | `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
 | `skeleton` | `screen`, `locale?` | everything the graph knows about one screen in one deterministic document: title, menu paths, module, permissions, forms, fields (label, help, options, section), actions and the route each goes to, neighbouring screens, the limits of what was read, and a fingerprint (section 4.5). Same lookup and ambiguity rules as `screen` |
 | `effects` | `route`, `depth?`, `locale?` | what happens when the route runs: the models and tables it writes, the events, jobs, listeners and observers it wakes, the mails, notifications and outbound HTTP calls, where it redirects and what it tells the user, each with the conditions it runs under and where it is written (section 4.8) |
