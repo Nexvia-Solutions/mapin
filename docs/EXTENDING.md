@@ -284,7 +284,7 @@ the common case; four settings in `config/mapin.php` under `functional` change w
     'help_attributes' => ['data-help', 'data-ayuda'],
 
     // React screens: draw the components a view's scripts mount, and follow each button's handler.
-    'scripts' => ['enabled' => true, 'max_depth' => 16, 'handler_depth' => 4],
+    'scripts' => ['enabled' => true, 'max_depth' => 16, 'handler_depth' => 4, 'memory_budget' => 3_000_000],
 ],
 ```
 
@@ -292,9 +292,11 @@ A React screen is read when the view, a view it includes or its layout loads the
 (`@vite('resources/js/app.jsx')`) and the entry mounts on an element that view has
 (`createRoot(document.getElementById('orders')).render(<Orders />)`). What a button's handler
 sends is a `submits_to` edge with `via: script`; what it only may send (after a state change an
-effect watches, through a custom hook, one of several values) says `possible: true`, and the
-skeleton lists it apart as `possible_routes`. A condition a piece of the screen shows under is kept
-as written (`shown_when`), never evaluated. TypeScript and Vue entries are named as limits.
+effect watches, through a custom hook, a callback given to a call it does not know, one of several
+values) says `possible: true`, and the skeleton lists it apart as `possible_routes`. What a handler
+leaves unknown is in the action's `limits`. A condition a piece of the screen shows under is kept
+as written (`shown_when`), never evaluated. TypeScript and Vue entries, and a component of the
+project that is not found, are named as limits of the screen.
 
 A field's label is what the page ties to it: `<label for>`, a wrapping `<label>`, `aria-label`, a
 component's `label="..."` or `:label="__('...')"`. A label that is only close to the field is

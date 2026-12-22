@@ -199,8 +199,9 @@ return [
     | 'scripts': a view whose React entry point (named in the view, an include or its layout)
     |   mounts a component on one of its elements gets that component drawn there and read like
     |   its markup: fields, buttons, sections, the condition each one shows under, and the routes
-    |   each button's handler reaches. 'max_depth' caps how deep components are followed and
-    |   'handler_depth' how many calls deep a handler is. Off with 'enabled' => false.
+    |   each button's handler reaches. 'max_depth' caps how deep components are followed,
+    |   'handler_depth' how many calls deep a handler is, and 'memory_budget' how many bytes of
+    |   script source stay parsed at once (3,000,000 by default). Off with 'enabled' => false.
     |
     | 'help_attributes': attributes whose value is the help text of a field. `data-help` is the
     |   convention; `data-ayuda` is the same in Spanish.
