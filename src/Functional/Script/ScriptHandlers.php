@@ -127,7 +127,9 @@ final class ScriptHandlers
         /** @var \WeakMap<N\Node, array<string, array<int, array{0: bool, 1: int}>>> $visited */
         $visited = new \WeakMap;
         $this->walk($fn, $fnScope, $name !== null ? [$name] : [], $possible, $how, 0, $visited, $out);
-        // A function met at the depth cap whose calls no shallower way reached: what it calls is not known.
+        // A function met at the depth cap whose calls no shallower way reached: what it calls is not
+        // known. One limit for the handler, naming the first few in the order they were met.
+        $left = [];
         foreach ($out['capped'] as [$cappedFn, $fnName, $at]) {
             $reached = false;
             foreach ($visited[$cappedFn] ?? [] as $states) {
@@ -136,8 +138,14 @@ final class ScriptHandlers
                 }
             }
             if (! $reached) {
-                $out['limits'][] = "the handler is followed {$this->maxDepth} calls deep (handler_depth): what {$fnName} calls at {$at} is not followed";
+                $left[] = "{$fnName} at {$at}";
             }
+        }
+        if ($left !== []) {
+            $named = array_slice($left, 0, 3);
+            $more = count($left) - count($named);
+            $list = $more > 0 ? implode(', ', $named).' and '.$more.' more' : self::andList($named);
+            $out['limits'][] = "the handler is followed {$this->maxDepth} calls deep (handler_depth): what {$list} ".(count($left) === 1 ? 'calls is' : 'call is')." not followed";
         }
         unset($out['capped']);
         $out['limits'] = array_values(array_unique($out['limits']));
@@ -152,6 +160,16 @@ final class ScriptHandlers
     }
 
     /** Whether a route key is only read: `route:GET /x`, `route:GET|HEAD /x`. */
+    /**
+     * @param  string[]  $items
+     */
+    private static function andList(array $items): string
+    {
+        $last = array_pop($items);
+
+        return $items === [] ? (string) $last : implode(', ', $items).' and '.$last;
+    }
+
     private static function reads(string $route): bool
     {
         return preg_match('/^route:([A-Z|]+) /', $route, $m) === 1 && array_diff(explode('|', $m[1]), ['GET', 'HEAD', 'OPTIONS']) === [];

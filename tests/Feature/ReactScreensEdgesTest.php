@@ -104,6 +104,30 @@ JSX);
         ->and(implode(' ', $tooDeep['limits'] ?? []))->toContain('d()');
 });
 
+it('says once for a handler what the depth cap left out, naming each function', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+export default function PlantList() {
+    function e() { axios.post('/garden/plants'); }
+    function d1() { e(); }
+    function d2() { e(); }
+    function d3() { e(); }
+    function d4() { e(); }
+    function d5() { e(); }
+    function hub() { d1(); d2(); d3(); d4(); d5(); }
+    function c() { hub(); }
+    function b() { c(); }
+    function a() { b(); }
+    return (<div>
+        <button type="button" onClick={a}>Wide</button>
+    </div>);
+}
+JSX);
+
+    $wide = edgeAction($skeleton, 'Wide');
+    expect($wide['limits'] ?? [])->toHaveCount(1)
+        ->and($wide['limits'][0])->toContain('d1()')->toContain('d2()')->toContain('d3()')->toContain('2 more');
+});
+
 it('follows a function the handler passes by name to something that runs it', function () {
     $skeleton = edgeScreen(<<<'JSX'
 function debounce(f) { return f; }
