@@ -801,6 +801,37 @@ and the warning names the file, the line and the error.
 type of the value a Closure call returns is not a Closure: `$f = $this->present(...)` gives `$f` no
 type, as before.
 
+### 1.36 Screens a React script draws: measured on a real application (2026-12-22, on the ERP of 1.30 to 1.34, and Bagisto)
+
+Section 4.4.1 on the ERP of 1.30 to 1.34 at a fixed commit (6,307 files, 85 `.jsx` modules, no TypeScript or Vue), comparing a `--full` build of this version against one of the version before, and on Bagisto. Before the reader was written, three screens of the ERP were listed by hand, each field, button and route, as the truth to measure against: two whole screens (a list of numbering series with its modals, and a list of points of sale) and three flows of the point-of-sale screen (add an item, empty the cart, charge), whose main component is 15,000 lines of JSX.
+
+| Measure | Before | After |
+|---|---|---|
+| Fields of the two whole screens found (of 38) | 0 | 38 |
+| Buttons of the two whole screens found (of 57) | 0 | 47 |
+| Fields and buttons found there that are not in the list | | 0 |
+| Their buttons with a route in the list that get all of it (of 16) | 0 | 16 |
+| Point of sale: fields of the three flows found (of 24) | 0 | 18 |
+| Point of sale: buttons drawn in JSX found (of 54) | 0 | 54 |
+| Point of sale: buttons with a route in the list, all / some / none of it (of 22) | 0 / 0 / 22 | 8 / 14 / 0 |
+| Point of sale: actions drawn from JSX that are a clickable element | | 224 of 224 |
+| Screens drawn by React | 0 | 18 |
+| Of the 100 most used screens, those with 3 controls or fewer | 17 | 14 |
+| Actions of the 100 most used screens; with a route | 950; 393 | 1,317; 535 (503 certain) |
+| Skeletons of the 614 screens with no React control that changed | | 3 |
+| Skeletons equal between two builds; graph equal node by node | | 632 of 632; yes |
+| Full build | 99.4 s, 563 MB | 104.1 s, 648 MB |
+
+The 10 buttons of the two whole screens not found are backdrops that close a modal (7) and close buttons of the chrome (2), both left out by rule, and a link of the layout, which is not the screen's. On the point of sale the list also has what a JSX reader cannot see, and is said as a limit instead: keyboard shortcuts bound with `addEventListener` (32), buttons and three fields of dialogs whose body is an HTML string (16 and 3), and three fields that are a `div` with a keyboard handler, not an input. The routes it misses are those a queue replays later from another place (14 of the 22 buttons lack one) and one a dialog's `didOpen` listener sends. The 29 certain routes it lists that the list does not are real: requests the handler makes on the way, two or three calls deeper than the list went.
+
+The 3 skeletons of screens with no React control that changed only gained, in `reached_from`, the point-of-sale screen that now links to them. The 14 screens of the most used with 3 controls or fewer have no React: 6 are hubs or lists of plain links, which section 4.4 does not count as actions, 2 build their links from an array the controller passes, and 6 are small for real (a selector, a form with one button).
+
+Mistakes the measurement caught before this was written up, each fixed with a fixture: a component written as an arrow function was drawn as an unknown tag (Peast's `ArrowFunctionExpression` is no `FunctionExpression`); in a function with several `try { const root = createRoot(el); root.render(...) }` every render read the first `root`; and a first rule that read a control drawn in two places once merged the close button of a modal component used in five modals. It now merges only places that cannot show together.
+
+Two older bugs the screens showed, outside React. A screen's `connections` never had the plain links of its Blade views, because a link is stored from the view's file node and the skeleton looked for it from the view node: screens with at least one `links_to` went from 448 to 536, and links between screens from 761 to 1,187 (the hub of the mobile app from 0 to 11). And a script named only in a comment gave the limit "what that script draws is not read" (3 screens). After both, no screen of the ERP has a limit about a script.
+
+Bagisto has no React. The graph of this version is the same as the one of the version before, node by node and edge by edge, once the random ids Blade compiles for `@once` are set aside; the build took 39.0 s against 40.0 s, 326 MB both.
+
 ## 2. Architecture
 
 Pipeline, run by `mapin:build`:
@@ -1084,6 +1115,8 @@ A view often holds an empty `<div id="app">` and loads a script that draws the s
 - a component wrapped in `memo`, `forwardRef`, `observer` or `withRouter`, the `render()` of a class, an arrow function with an expression body, a `const` that holds JSX, an immediately called function;
 - `cond && <X/>`, `cond ? <A/> : <B/>`, `list.map(i => <Row/>)`: each piece is drawn once, with the condition kept on it as source text (`shown_when`), and a mapped piece is repeated;
 - attributes: `className` and `htmlFor` as `class` and `for`; `value` or `checked` with `onChange` makes a field named by what it binds; `style` that covers the screen marks a backdrop.
+
+The same JSX drawn in two places that never show together (a panel in a phone sheet under `isMobile` and on the page under `!(isMobile)`) is one control, shown under what both places have in common and doing what either does. Two places that can show at once, like a modal component's close button in two modals, are two controls, as a Blade include used twice is. "Never together" is read from the conditions as written: one place needs a condition, or one of its `&&` parts, and the other its exact opposite.
 
 A component from a package (`<Select/>` of a select library) is drawn as `x-` plus its name in kebab case and read through `mapin.functional.components`, like a Blade component. A component it cannot find is a limit with its name. The depth is capped (`functional.scripts.max_depth`, default 16) and a module is parsed once per build (an LRU keeps the memory bounded).
 
