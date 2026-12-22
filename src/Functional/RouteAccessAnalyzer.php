@@ -127,8 +127,9 @@ final class RouteAccessAnalyzer
             }
             // An Express middleware that is a check `mapin.authorization.calls` declares
             // (`requireRight('x')`): read when the routes were put together (SPEC.md 4.10).
+            // One registered under a top-level `if` only runs when the condition holds: weak.
             foreach ($route['controls'] ?? [] as $control) {
-                $controls[] = $this->control((string) $control['kind'], (string) $control['name'], 'middleware:'.$control['via'], 'middleware', 'middleware', source: $control['middleware'] ?? null);
+                $controls[] = $this->control((string) $control['kind'], (string) $control['name'], 'middleware:'.$control['via'], isset($control['when']) ? 'when' : 'middleware', 'middleware', source: $control['middleware'] ?? null);
                 $handled[] = (string) ($control['middleware'] ?? '');
             }
 
@@ -179,8 +180,8 @@ final class RouteAccessAnalyzer
         }
         $controls = array_values($unique);
 
-        $blocking = array_values(array_filter($controls, static fn (array $c): bool => $c['guard'] !== 'value'));
-        $weak = array_values(array_filter($controls, static fn (array $c): bool => $c['guard'] === 'value'));
+        $blocking = array_values(array_filter($controls, static fn (array $c): bool => ! in_array($c['guard'], ['value', 'when'], true)));
+        $weak = array_values(array_filter($controls, static fn (array $c): bool => in_array($c['guard'], ['value', 'when'], true)));
 
         return [
             'route' => $route['key'],

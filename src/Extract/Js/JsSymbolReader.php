@@ -85,6 +85,12 @@ final class JsSymbolReader
     /** @var array<string, int> how many inline handlers took each name, so the next one gets ` (2)` */
     private array $inlineNames = [];
 
+    /** @var list<string> the conditions of the top-level `if`s a statement is under, outermost first */
+    private array $conditions = [];
+
+    /** @var list<array<string,mixed>> registrations on an app or router that only run inside a function or a loop */
+    private array $missed = [];
+
     private ?string $from = null;
 
     private ?string $className = null;
@@ -129,8 +135,34 @@ final class JsSymbolReader
             'extends' => $reader->extends,
             'bindings' => array_values(array_filter($reader->topBindings, static fn (array $b): bool => $b['imported'] !== '*')),
             'fields' => array_map(static fn (array $names): array => array_keys($names), $reader->fields),
-            'express' => $reader->expressObjects === [] ? null : ['objects' => $reader->expressObjects, 'registrations' => $reader->registrations],
+            'express' => $reader->express(),
         ];
+    }
+
+    /**
+     * What the module makes and registers with Express, or null when it does nothing with it.
+     *
+     * @return ?array{objects: array<string,string>, registrations: list<array<string,mixed>>, missed?: list<array<string,mixed>>}
+     */
+    private function express(): ?array
+    {
+        // A registration inside a function counts on an app or router of the module, which may
+        // be made below the function (hoisting), or on one the function makes itself.
+        $missed = [];
+        foreach ($this->missed as $registration) {
+            if ($registration['local'] || isset($this->expressObjects[$registration['on']])) {
+                $missed[$registration['on'].'|'.$registration['line']] ??= $registration;
+            }
+        }
+        if ($this->expressObjects === [] && $missed === []) {
+            return null;
+        }
+
+        return array_filter([
+            'objects' => $this->expressObjects,
+            'registrations' => $this->registrations,
+            'missed' => array_values($missed),
+        ], static fn (array $v, string $k): bool => $k !== 'missed' || $v !== [], ARRAY_FILTER_USE_BOTH);
     }
 
     public static function functionKey(string $path, string $name): string
@@ -344,7 +376,45 @@ final class JsSymbolReader
                 return;
             }
         }
+        if ($statement instanceof N\IfStatement) {
+            $this->conditional($statement);
+
+            return;
+        }
         $this->walk($statement);
+    }
+
+    /**
+     * A top-level `if`: what it registers with Express is read, marked with the condition it
+     * runs under (`!(...)` for the `else`), and everything else is walked as before.
+     */
+    private function conditional(N\IfStatement $if): void
+    {
+        $condition = $if->getTest();
+        $this->walk($condition);
+        $test = $condition instanceof N\Node ? self::clipped($this->sourceOf($condition)) : '?';
+        foreach ([[$if->getConsequent(), $test], [$if->getAlternate(), '!('.$test.')']] as [$branch, $when]) {
+            if (! $branch instanceof N\Node) {
+                continue;
+            }
+            $this->conditions[] = $when;
+            foreach ($branch instanceof N\BlockStatement ? $branch->getBody() : [$branch] as $inner) {
+                $expression = $inner instanceof N\ExpressionStatement ? self::unwrap($inner->getExpression()) : null;
+                if ($inner instanceof N\IfStatement) {
+                    $this->conditional($inner);
+                } elseif (! ($expression instanceof N\CallExpression && $this->registration($expression))) {
+                    $this->walk($inner);
+                }
+            }
+            array_pop($this->conditions);
+        }
+    }
+
+    private static function clipped(string $text): string
+    {
+        $text = (string) preg_replace('/\s+/', ' ', trim($text));
+
+        return strlen($text) > 80 ? substr($text, 0, 77).'...' : $text;
     }
 
     private function topDeclarator(N\VariableDeclarator $declarator, bool $const = false): void
@@ -626,7 +696,7 @@ final class JsSymbolReader
             }
             $context = ['on' => $on, 'method' => $method, 'path' => $path];
             $handlers = [];
-            foreach ($arguments as $argument) {
+            foreach (self::flattened($arguments) as $argument) {
                 $handlers[] = $this->handlerArg($argument, $context);
             }
             $this->registrations[] = array_filter([
@@ -636,18 +706,52 @@ final class JsSymbolReader
                 'path_text' => $pathText,
                 'line' => self::line($at),
                 'args' => $handlers,
+                'when' => $this->conditions === [] ? null : $this->conditions,
             ], static fn ($v): bool => $v !== null);
         }
 
         return true;
     }
 
-    /** Whether the first argument of `use()` is the path it mounts on, not a handler. */
+    /**
+     * Express flattens arrays of handlers at any depth (`[requireUser, requireRight('x')]`), so
+     * each one is read as an argument of its own.
+     *
+     * @param  array<int, mixed>  $arguments
+     * @return list<mixed>
+     */
+    private static function flattened(array $arguments): array
+    {
+        $flat = [];
+        foreach ($arguments as $argument) {
+            $plain = self::unwrap($argument);
+            if ($plain instanceof N\ArrayExpression) {
+                array_push($flat, ...self::flattened(array_values(array_filter($plain->getElements(), static fn ($e): bool => $e !== null))));
+            } else {
+                $flat[] = $argument;
+            }
+        }
+
+        return $flat;
+    }
+
+    /** Whether the first argument of `use()` is the path it mounts on (also an array of paths), not a handler. */
     private function isPathArgument(mixed $node): bool
     {
         $node = self::unwrap($node);
+        if ($node instanceof N\ArrayExpression) {
+            $elements = $node->getElements();
+            foreach ($elements as $element) {
+                $element = self::unwrap($element);
+                if (! $element instanceof N\StringLiteral && ! $element instanceof N\TemplateLiteral && ! $element instanceof N\RegExpLiteral) {
+                    return false;
+                }
+            }
 
-        return $node instanceof N\StringLiteral || $node instanceof N\TemplateLiteral || $node instanceof N\ArrayExpression
+            return $elements !== [];
+        }
+
+        return $node instanceof N\StringLiteral || $node instanceof N\TemplateLiteral
             || $node instanceof N\RegExpLiteral || ($node instanceof N\Identifier && isset($this->topStrings[$node->getName()]));
     }
 
@@ -899,6 +1003,12 @@ final class JsSymbolReader
         $id = $declarator->getId();
         $init = self::unwrap($declarator->getInit());
         $scope = count($this->scopes) - 1;
+        if ($id instanceof N\Identifier && $init instanceof N\CallExpression && ! $init instanceof N\NewExpression && ($kind = $this->expressFactory($init)) !== null) {
+            // `const r = express.Router()` inside a function: what it registers is not placed.
+            $this->scopes[$scope][$id->getName()] = ['express' => $kind];
+
+            return;
+        }
         $required = $this->requireOf($init);
         if ($id instanceof N\Identifier && $required !== null) {
             $this->scopes[$scope][$id->getName()] = ['binding' => ['spec' => $required[0], 'imported' => $required[1] ?? '*', 'const' => true, 'line' => self::line($declarator)]];
@@ -930,6 +1040,9 @@ final class JsSymbolReader
         $callee = self::unwrap($call->getCallee());
         $isNew = $call instanceof N\NewExpression;
         $line = self::line($call);
+        if (! $isNew) {
+            $this->missedRegistration($call);
+        }
 
         $required = $isNew ? null : $this->requireCall($call);
         if ($required !== null) {
@@ -954,6 +1067,62 @@ final class JsSymbolReader
         foreach ($call->getArguments() as $argument) {
             $this->walk($argument);
         }
+    }
+
+    /**
+     * A call that registers a route or a middleware but is not a statement at the top of the
+     * module: inside a function (`function setup() { app.post(...) }`, a callback of `forEach`),
+     * in a loop, or on a router a function makes and returns. Express only runs it when that code
+     * runs, which this reading cannot tell, so it is kept to be reported, never made a route.
+     * Whether the name is an app or router of the module is only known once the module is read.
+     */
+    private function missedRegistration(N\CallExpression $call): void
+    {
+        $chain = [];
+        $node = $call;
+        while ($node instanceof N\CallExpression && ! $node instanceof N\NewExpression) {
+            $callee = self::unwrap($node->getCallee());
+            if (! $callee instanceof N\MemberExpression || $callee->getComputed()) {
+                return;
+            }
+            $method = self::propertyName($callee->getProperty());
+            if ($method === null) {
+                return;
+            }
+            array_unshift($chain, [strtolower($method), $node]);
+            $node = self::unwrap($callee->getObject());
+        }
+        if (! $node instanceof N\Identifier || $chain === []) {
+            return;
+        }
+        $name = $node->getName();
+        $local = false;
+        for ($i = count($this->scopes) - 1; $i >= 0; $i--) {
+            if (array_key_exists($name, $this->scopes[$i])) {
+                $entry = $this->scopes[$i][$name];
+                if (! is_array($entry) || ! isset($entry['express'])) {
+                    return;
+                }
+                $local = true;
+                break;
+            }
+        }
+        [$method, $at] = $chain[count($chain) - 1];
+        $count = count($at->getArguments());
+        $route = $chain[0][0] === 'route';
+        if (! ($method === 'use' && ! $route && $count >= 1) && ! (in_array($method, self::ROUTE_METHODS, true) && $count >= ($route ? 1 : 2))) {
+            return;
+        }
+        $first = $route ? ($chain[0][1]->getArguments()[0] ?? null) : ($method === 'use' ? null : ($at->getArguments()[0] ?? null));
+        [$path, $pathText] = $first !== null ? $this->pathOf($first) : [null, null];
+        $this->missed[] = [
+            'on' => $name,
+            'local' => $local,
+            'method' => $method,
+            'path' => $path ?? $pathText,
+            'line' => self::line($at),
+            'text' => self::clipped($this->sourceOf($call)),
+        ];
     }
 
     /**

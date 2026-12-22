@@ -48,6 +48,9 @@ final class ExpressRoutes
     /** @var array<string, list<array<string,mixed>>> "path#local" => registrations on that app or router */
     private array $registrations = [];
 
+    /** @var array<string, list<array<string,mixed>>> path => registrations inside a function or a loop, which are not placed */
+    private array $missed = [];
+
     /** @var array<string, array{name: string, checks: list<array{kind: string, arg: int}>}> lowercase function name => declared check */
     private array $checks = [];
 
@@ -126,6 +129,13 @@ final class ExpressRoutes
                 }
             }
         }
+        foreach ($this->missed as $path => $registrations) {
+            foreach ($registrations as $registration) {
+                $method = (string) $registration['method'];
+                $member = $method === 'use' ? 'use' : (self::VERBS[$method] ?? strtoupper($method)).(isset($registration['path']) ? ' '.$registration['path'] : '');
+                $this->unresolved($path, (int) $registration['line'], 'registers', (string) $registration['text'], $member);
+            }
+        }
         $this->declaredRoutes();
 
         return ['nodes' => array_values($this->nodes), 'edges' => $this->edges, 'unresolved' => $this->unresolved, 'warnings' => $this->warnings];
@@ -147,6 +157,10 @@ final class ExpressRoutes
                     $this->registrations[$path.'#'.$registration['on']][] = $registration;
                 }
             }
+            $missed = array_values(array_filter((array) ($meta['js']['express']['missed'] ?? []), 'is_array'));
+            if ($missed !== []) {
+                $this->missed[$path] = $missed;
+            }
         }
         ksort($this->modules);
     }
@@ -159,8 +173,9 @@ final class ExpressRoutes
      * @param  list<array<string,mixed>>  $stack
      * @param  list<string>  $via  the apps and routers on the way, as `path:local`
      * @param  array<string, true>  $seen  routers already open on this path, against a cycle
+     * @param  list<string>  $when  the conditions of the top-level `if`s the mounts on the way are under
      */
-    private function mount(string $object, string $prefix, array &$stack, array $via, array $seen): void
+    private function mount(string $object, string $prefix, array &$stack, array $via, array $seen, array $when = []): void
     {
         if (isset($seen[$object]) || count($seen) > self::MAX_DEPTH) {
             return;
@@ -176,19 +191,21 @@ final class ExpressRoutes
             }
             $here = self::join($prefix, (string) ($registration['path'] ?? ''));
             $args = (array) ($registration['args'] ?? []);
+            $conditions = [...$when, ...array_map('strval', (array) ($registration['when'] ?? []))];
+            $condition = $conditions === [] ? [] : ['when' => $conditions];
             if ($registration['method'] === 'use') {
                 foreach ($args as $arg) {
                     $router = $this->routerOf($path, $arg);
                     if ($router !== null) {
                         [$routerPath, $routerLocal] = explode('#', $router, 2);
-                        $this->mount($router, $here, $stack, [...$via, $routerPath.':'.$routerLocal], $seen);
+                        $this->mount($router, $here, $stack, [...$via, $routerPath.':'.$routerLocal], $seen, $conditions);
 
                         continue;
                     }
                     if (isset($arg['binding']) && $this->isMissingModule($path, $arg)) {
                         $this->unresolved($path, $line, 'mounts', (string) ($arg['text'] ?? ''), null);
                     }
-                    $stack[] = $this->middleware($path, $arg, $line) + ['scope' => $here];
+                    $stack[] = $this->middleware($path, $arg, $line) + ['scope' => $here] + $condition;
                 }
 
                 continue;
@@ -200,9 +217,9 @@ final class ExpressRoutes
             $handler = array_pop($args);
             $chain = array_values(array_filter($stack, static fn (array $m): bool => self::under($here, (string) $m['scope'])));
             foreach ($args as $arg) {
-                $chain[] = $this->middleware($path, $arg, $line);
+                $chain[] = $this->middleware($path, $arg, $line) + $condition;
             }
-            $this->route($verb, $here, $path, $line, $chain, $this->handler($path, $handler), $handler, $via);
+            $this->route($verb, $here, $path, $line, $chain, $this->handler($path, $handler), $handler, $via, $conditions);
         }
     }
 
@@ -211,8 +228,9 @@ final class ExpressRoutes
      * @param  ?array{key: string, resolution: Resolution, confidence: float, via: ?string, deps: string[], factory: bool}  $handler
      * @param  array<string,mixed>  $handlerArg
      * @param  list<string>  $via
+     * @param  list<string>  $when  the conditions it is registered under: it exists only when they hold
      */
-    private function route(string $verb, string $uri, string $path, int $line, array $chain, ?array $handler, array $handlerArg, array $via): void
+    private function route(string $verb, string $uri, string $path, int $line, array $chain, ?array $handler, array $handlerArg, array $via, array $when = []): void
     {
         $handlerText = (string) ($handlerArg['text'] ?? '');
         $key = Key::route($verb, $uri);
@@ -230,7 +248,8 @@ final class ExpressRoutes
         $controls = [];
         foreach ($chain as $order => $middleware) {
             foreach ($middleware['controls'] ?? [] as $control) {
-                $controls[] = $control + ['middleware' => $middleware['text']];
+                // A check registered under an `if` only runs when the condition holds.
+                $controls[] = $control + ['middleware' => $middleware['text']] + (isset($middleware['when']) ? ['when' => $middleware['when']] : []);
             }
             if (isset($middleware['key'])) {
                 $this->edges[] = new Edge(EdgeType::UsesMiddleware, $key, (string) $middleware['key'], null, null, $middleware['resolution'], (float) $middleware['confidence'], array_filter([
@@ -239,6 +258,7 @@ final class ExpressRoutes
                     'file' => $middleware['file'],
                     'line' => $middleware['line'],
                     'via' => $middleware['via'] ?? null,
+                    'when' => $middleware['when'] ?? null,
                 ], static fn ($v): bool => $v !== null), $middleware['deps']);
             }
         }
@@ -262,6 +282,7 @@ final class ExpressRoutes
             'line' => $line,
             'mounted' => $via,
             'controls' => $controls,
+            'when' => $when,
         ], static fn ($v): bool => $v !== null && $v !== []));
     }
 

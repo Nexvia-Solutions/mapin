@@ -15,6 +15,8 @@ app.use("/admin", require("./admin"));
 app.use("/api", gate);
 app.use("/api", api);
 
+app.use("/extras", require("./extras"));
+
 app.use((req, res) => res.status(404).end());
 
 app.listen(3000);

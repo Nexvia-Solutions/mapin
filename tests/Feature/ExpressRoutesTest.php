@@ -75,6 +75,10 @@ it('puts the routes of every app together across the routers it mounts', functio
         'route:GET /api/notes',
         'route:GET /api/reports',
         'route:GET /api/staff',
+        'route:GET /extras/after',
+        'route:GET /extras/audit',
+        'route:GET /extras/closed',
+        'route:GET /extras/demo',
         'route:GET /gone',
         'route:GET /health',
         'route:GET /w/daily',
@@ -163,11 +167,51 @@ it('reads a check written as a middleware call, also through a constant that hol
 it('reports a path only known at runtime and a declared handler that is not there', function () {
     $store = expressBuild($this->project);
 
-    $rows = $store->pdo()->query("SELECT f.path, u.kind, u.expression FROM unresolved u JOIN files f ON f.id = u.file_id WHERE u.receiver_hint = 'express'")->fetchAll(PDO::FETCH_NUM);
+    $rows = $store->pdo()->query("SELECT f.path, u.kind, u.expression FROM unresolved u JOIN files f ON f.id = u.file_id WHERE u.receiver_hint = 'express' AND u.kind <> 'registers'")->fetchAll(PDO::FETCH_NUM);
     expect($rows)->toBe([['src/api.js', 'route_path', 'dynamicPath']]);
 
     $warnings = $store->pdo()->query('SELECT warning FROM build_warnings')->fetchAll(PDO::FETCH_COLUMN);
     expect(implode("\n", $warnings))->toContain('express: the handler of GET /gone in mapin.routes, src/webhook.js#nothing, is not a function of the graph');
+});
+
+it('flattens an array of middleware, as Express does, and reads the checks in it', function () {
+    $routes = expressRoutes(expressBuild($this->project));
+
+    expect($routes['route:GET /extras/audit']['middleware'])->toBe(['logger.requestId', 'requireUser', 'requireRight("see_audit")'])
+        ->and($routes['route:GET /extras/audit']['controls'][0]['name'])->toBe('see_audit');
+});
+
+it('reads a route registered under a top-level if, marked with its condition', function () {
+    $store = expressBuild($this->project);
+    $routes = expressRoutes($store);
+
+    expect($routes['route:GET /extras/demo']['when'])->toBe(['process.env.DEMO'])
+        ->and($routes['route:GET /extras/closed']['when'])->toBe(['!(process.env.DEMO)', 'process.env.CLOSED'])
+        ->and($routes['route:GET /extras/after'])->not->toHaveKey('when');
+    expect(expressHandlers($store)['route:GET /extras/demo'])->toBe('function:src/extras.js#demo');
+
+    // A check that only runs when the condition holds is listed, not counted as protection.
+    $access = (new Query($store, $this->project))->access(['route' => 'route:GET /extras/demo'])->result['route'];
+    expect($access['protected'])->toBeFalse()
+        ->and($access['weak'][0]['name'])->toBe('demo')
+        ->and($access['weak'][0]['guard'])->toBe('when');
+    expect((new Query($store, $this->project))->route('GET /extras/demo')->result['when'])->toBe(['process.env.DEMO']);
+});
+
+it('reports a registration inside a function, in a loop or on a router a function makes, with its line', function () {
+    $store = expressBuild($this->project);
+
+    $rows = $store->pdo()->query(
+        "SELECT f.path, u.line, u.member, u.expression FROM unresolved u JOIN files f ON f.id = u.file_id WHERE u.receiver_hint = 'express' AND u.kind = 'registers' ORDER BY u.line",
+    )->fetchAll(PDO::FETCH_NUM);
+
+    expect($rows)->toBe([
+        ['src/extras.js', 21, 'POST /later', 'router.post("/later", audit)'],
+        ['src/extras.js', 26, 'GET "/loop-" + n', 'router.get("/loop-" + n, audit)'],
+        ['src/extras.js', 31, 'GET /made', 'made.get("/made", audit)'],
+    ]);
+    // None of them is made a route, and a parameter named router is not the module's.
+    expect(expressRoutes($store))->not->toHaveKey('route:POST /extras/later')->not->toHaveKey('route:GET /extras/made/made');
 });
 
 it('links the calls of the panel through the client baseURL', function () {

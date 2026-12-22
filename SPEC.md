@@ -1082,7 +1082,7 @@ not another check of the route. The result per route is stored in meta
 
 **Guard.** A check in the handler is `strict` when it stops the request (a statement, `abort_if`,
 `authorize`), `branch` when it decides an `if` or a ternary (also through an assignment in the
-condition: `if ($denied = $this->rejection())`), `value` when its result is only returned or stored. A `value` check is reported as weak and does not count as protection. A helper's
+condition: `if ($denied = $this->rejection())`), `value` when its result is only returned or stored. A `value` check is reported as weak and does not count as protection, and so is a `when` check, an Express middleware registered under a top-level `if` (section 4.10). A helper's
 `value` check takes the gate of the call that reached it: `strict` through `abort_if(! $this->may())`,
 however the method that makes that call was reached (an abort stops the request from anywhere),
 `branch` through an `if`, and nothing (weak) when the call's result is only returned or stored.
@@ -1388,9 +1388,26 @@ registered under. Express runs the registrations of an app or router in the orde
 them, and so does this: middleware applies to every route registered after it under its path,
 including the routes of a router mounted later, and not to the ones registered before. That is how
 an open router mounted before `router.use(requireUser)` stays outside the login check while the
-rest of the API is behind it. The arguments of a route before its handler are its own middleware.
-Each becomes a `uses_middleware` edge with the text as written (`requireUser`,
+rest of the API is behind it. The arguments of a route before its handler are its own middleware. Arrays are flattened at any
+depth, as Express does (`[requireUser, requireRight('see')]` is two middleware), except an array
+of strings given to `use()`, which is a list of paths. Each becomes a `uses_middleware` edge with the text as written (`requireUser`,
 `requireRight("view_staff")`, `cors({...})`), the order, and the router or app that registered it.
+
+**Conditions.** A registration under an `if` at the top of the module (`if (process.env.DEMO) {
+app.get(...) }`) is read, and the route keeps the condition in `when` (`!(...)` for an `else`,
+one entry per nested `if`). A router mounted under one passes the condition on to its routes, and a
+middleware under one passes it on to the routes it applies to. A check that only runs when a
+condition holds is listed as weak (`guard: when`) and does not count as protection: whether the
+condition holds is only known when the module loads.
+
+**What is not placed.** A registration that is not a statement at the top of the module, or of a
+top-level `if`, is not made a route: inside a function (`function setup() { app.post(...) }`), in a
+callback (`paths.forEach((p) => app.get(p, h))`), in a loop, or on a router a function makes and
+returns (`function make() { const r = express.Router(); r.get(...); return r; }`). Express only
+runs it when that code runs, which a reading of the code cannot tell. Each is an unresolved row of
+kind `registers` with its line and the verb and path as written, so a route is never left out
+without a trace. A parameter or a local that only shares the name of the module's app is not
+reported.
 
 **Handlers.** The last argument of a route is its handler, and `routes_to` points at the function
 the route runs:
@@ -1423,8 +1440,8 @@ framework Mapin does not read) can be declared in `mapin.routes`: `method`, `uri
 node with `origin: declared`. A declared handler that is not a function of the graph is a build
 warning.
 
-**Unresolved.** What should resolve and does not: a route whose path is only known at runtime
-(kind `route_path`), a `use()` argument taken from a module of the graph that is not there (kind
+**Unresolved.** What should resolve and does not: a registration that is not placed (kind
+`registers`, above), a route whose path is only known at runtime (kind `route_path`), a `use()` argument taken from a module of the graph that is not there (kind
 `mounts`: it may have been a router), and a handler that names something the graph should have and does not, such as an
 export a module of the graph does not declare (kind `routes_to`). They carry `receiver_hint:
 express`. A handler from a package or a global says nothing, as in section 4.9.
@@ -1443,7 +1460,8 @@ segment is only known at runtime. The full build takes 5.3 s and leaves no unres
 own.
 
 **Limits.** A router or app passed around at runtime (a parameter, a value returned by a function)
-is not followed. A path or a middleware built in a loop is not read. A `requests` edge of a JS file
+is not followed: what a function registers on one is a `registers` row, not a route. A constant
+holding an array of middleware is not expanded. A `requests` edge of a JS file
 that did not change is not re-resolved when only the routes change (an incremental build), as with
 Laravel's routes: `--full` re-links every call.
 

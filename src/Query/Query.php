@@ -435,12 +435,14 @@ final class Query
             'handler' => $handlerKey !== false ? (string) $handlerKey : null,
         ] + array_filter([
             // An Express or declared route (SPEC.md section 4.10): where it is registered, the
-            // apps and routers it is mounted through, and the checks its middleware makes.
+            // apps and routers it is mounted through, the checks its middleware makes, and the
+            // conditions of the top-level `if`s it is registered under.
             'origin' => $meta['origin'] ?? null,
             'file' => $meta['file'] ?? null,
             'line' => $meta['line'] ?? null,
             'mounted' => $meta['mounted'] ?? null,
             'controls' => $meta['controls'] ?? null,
+            'when' => $meta['when'] ?? null,
         ], static fn ($v): bool => $v !== null && $v !== []));
     }
 
