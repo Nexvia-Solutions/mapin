@@ -43,6 +43,40 @@ final class Scope
     /** @var string[] destructured props this place did not give and that have no default: they are undefined */
     public array $absent = [];
 
+    /** @var array<string, array<string, Prop>> `...rest` of the destructured props => the props it holds */
+    public array $rest = [];
+
+    /** Every prop the caller gave the component whose props object is `$holder`, or null when it is not one around this scope. */
+    public function allProps(string $holder): ?array
+    {
+        for ($s = $this; $s !== null; $s = $s->outer) {
+            if ($s->propsName !== null && $s->propsName === $holder) {
+                return $s->all;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The props a `...rest` of a component around this scope holds.
+     *
+     * @return ?array<string, Prop>
+     */
+    public function restProps(string $name): ?array
+    {
+        for ($s = $this; $s !== null; $s = $s->outer) {
+            if (isset($s->rest[$name])) {
+                return $s->rest[$name];
+            }
+            if (isset($s->props[$name]) || in_array($name, $s->absent, true)) {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
     /** Whether `$holder` is the props object of a component around this scope. */
     public function holdsProps(string $holder): bool
     {

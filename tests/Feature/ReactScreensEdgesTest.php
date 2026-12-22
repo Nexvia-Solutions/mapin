@@ -215,3 +215,35 @@ JSX);
     }
     expect(edgeAction($skeleton, 'Fixed')['route'] ?? null)->toBe('route:POST /garden/plants');
 });
+
+it('reads the props a component gets through a spread', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+function Box({ onSave, label, ...rest }) {
+    return (<div>
+        {onSave && <button type="button" onClick={onSave}>Spread {label}</button>}
+        {label ? <input type="text" aria-label="Spread field" /> : null}
+        <Inner {...rest} />
+    </div>);
+}
+function Inner({ onRemove }) {
+    return onRemove ? <button type="button" onClick={onRemove}>Rest</button> : null;
+}
+function Unknown({ onOpen }) {
+    return (<div>{onOpen && <button type="button" onClick={onOpen}>Unread spread</button>}</div>);
+}
+export default function PlantList() {
+    const props = { onSave: () => axios.post('/garden/plants'), label: 'Plant' };
+    return (<div>
+        <Box {...props} onRemove={(id) => axios.delete(`/garden/plants/${id}`)} />
+        <Unknown {...window.gardenConfig} />
+    </div>);
+}
+JSX);
+
+    expect(edgeAction($skeleton, 'Spread Plant')['route'] ?? null)->toBe('route:POST /garden/plants')
+        ->and(edgeAction($skeleton, 'Rest')['route'] ?? null)->toBe('route:DELETE /garden/plants/{id}')
+        ->and(array_column($skeleton['fields'], 'label'))->toContain('Spread field');
+
+    // A spread this reader cannot read may give any prop: the button is there, under its condition.
+    expect(edgeAction($skeleton, 'Unread spread')['shown_when'] ?? null)->toBe(['onOpen']);
+});

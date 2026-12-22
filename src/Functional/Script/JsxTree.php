@@ -59,6 +59,9 @@ final class JsxTree
     /** @var array<string, int> */
     private array $packageComponents = [];
 
+    /** The key a spread this reader cannot read leaves among the props: any prop may have been given. */
+    private const OPEN_PROPS = '...';
+
     /** @var array<int, true> component and helper functions being drawn, to stop a cycle */
     private array $stack = [];
 
@@ -587,11 +590,21 @@ final class JsxTree
         if ($first instanceof N\AssignmentPattern) {
             $first = $first->getLeft();
         }
+        // Props a spread may have given without this reader seeing them are unknown, not absent.
+        $open = isset($props[self::OPEN_PROPS]);
+        $rest = [];
         if ($first instanceof N\ObjectPattern) {
+            $taken = [];
             foreach ($first->getProperties() as $property) {
+                if ($property instanceof N\RestElement && $property->getArgument() instanceof N\Identifier) {
+                    $rest[] = $property->getArgument()->getName();
+
+                    continue;
+                }
                 if (! $property instanceof N\Property) {
                     continue;
                 }
+                $taken[] = ScriptMounts::propertyName($property->getKey());
                 $key = ScriptMounts::propertyName($property->getKey());
                 $value = $property->getValue();
                 $default = null;
@@ -604,12 +617,15 @@ final class JsxTree
                 }
                 if (isset($props[$key])) {
                     $bound[$value->getName()] = $props[$key];
-                } elseif ($default !== null) {
+                } elseif ($default !== null && ! $open) {
                     $literal = ScriptMounts::stringValue($default);
                     $bound[$value->getName()] = $literal !== null ? Prop::literal($literal) : new Prop(null, $default instanceof N\Node ? $default : null, $defined);
-                } else {
+                } elseif (! $open) {
                     $absent[] = $value->getName();
                 }
+            }
+            if ($rest !== []) {
+                $rest = array_fill_keys($rest, array_diff_key($props, array_flip(array_filter($taken, 'is_string'))));
             }
         } elseif ($first instanceof N\Identifier) {
             $propsName = $first->getName();
@@ -617,6 +633,7 @@ final class JsxTree
         $outer = $defined->function !== null ? $defined : null;
         $scope = new Scope($defined->module, $fn, $bound, $propsName, $outer, $defined->loops, $props);
         $scope->absent = $absent;
+        $scope->rest = $rest;
         foreach ($this->returnsOf($fn, $scope) as [$expr, $returnConds]) {
             $this->draw($expr, $scope, $parent, [...$conds, ...$returnConds], $depth);
         }
@@ -714,6 +731,16 @@ final class JsxTree
     {
         $props = [];
         foreach ($opening->getAttributes() as $attribute) {
+            if ($attribute instanceof N\JSX\JSXSpreadAttribute) {
+                // <Box {...props} />: the props of an object this reader can read; any prop at
+                // all when it cannot.
+                $spread = $this->spreadProps($attribute->getArgument(), $scope);
+                foreach ($spread ?? [self::OPEN_PROPS => Prop::literal('...')] as $key => $prop) {
+                    $props[$key] = $prop;
+                }
+
+                continue;
+            }
             if (! $attribute instanceof N\JSX\JSXAttribute) {
                 continue;
             }
@@ -734,6 +761,59 @@ final class JsxTree
         $meaningful = array_values(array_filter($children, static fn ($c): bool => ! ($c instanceof N\JSX\JSXText && trim((string) $c->getValue()) === '')));
         if ($meaningful !== []) {
             $props['children'] = new Prop(null, null, $scope, $meaningful, true);
+        }
+
+        return $props;
+    }
+
+    /**
+     * The props a spread gives: the properties of an object literal (written there, or held by a
+     * name that is never given another one), the props of the component the spread sits in
+     * (`{...props}`), or the rest of its destructured props (`{...rest}`). Null when it is none of
+     * those.
+     *
+     * @return ?array<string, Prop>
+     */
+    private function spreadProps(mixed $arg, Scope $scope, int $hops = 0): ?array
+    {
+        $arg = ScriptMounts::unwrap($arg);
+        if ($hops > 4) {
+            return null;
+        }
+        if ($arg instanceof N\Identifier) {
+            $name = $arg->getName();
+            $own = $scope->allProps($name) ?? $scope->restProps($name);
+            if ($own !== null) {
+                return $own;
+            }
+            $found = $scope->lookup($name, $this->modules);
+            if (isset($found['node'], $found['scope']) && ! isset($found['reassigned'])) {
+                return $this->spreadProps($found['node'], $found['scope'], $hops + 1);
+            }
+
+            return null;
+        }
+        if (! $arg instanceof N\ObjectExpression) {
+            return null;
+        }
+        $props = [];
+        foreach ($arg->getProperties() as $property) {
+            if ($property instanceof N\SpreadElement) {
+                $inner = $this->spreadProps($property->getArgument(), $scope, $hops + 1);
+                if ($inner === null) {
+                    return null;
+                }
+                $props = [...$props, ...$inner];
+
+                continue;
+            }
+            $key = $property instanceof N\Property && ! $property->getComputed() ? ScriptMounts::propertyName($property->getKey()) : null;
+            if ($key === null) {
+                return null;
+            }
+            $value = ScriptMounts::unwrap($property->getValue());
+            $literal = ScriptMounts::stringValue($value);
+            $props[$key] = $literal !== null ? Prop::literal($literal) : new Prop(null, $value instanceof N\Node ? $value : null, $scope);
         }
 
         return $props;
