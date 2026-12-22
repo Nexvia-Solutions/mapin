@@ -21,7 +21,7 @@ final class Scope
      * What each function's body declares, kept while the function is: a module the memory budget
      * drops takes its entries with it, and a node parsed later never reads another one's.
      *
-     * @var ?\WeakMap<N\Node, array{names: array<string, N\Node>, setters: array<string, string>}>
+     * @var ?\WeakMap<N\Node, array{names: array<string, N\Node>, setters: array<string, string>, unset: array<string, true>, reassigned: array<string, true>}>
      */
     private static ?\WeakMap $declared = null;
 
@@ -78,9 +78,11 @@ final class Scope
     }
 
     /**
-     * What a name stands for here.
+     * What a name stands for here. `reassigned` says the name is given another value after it is
+     * declared (`let base = '/a'; if (x) base = '/b';`): `node` is then only its first value, and
+     * a `let` with none has no `node` at all.
      *
-     * @return ?array{prop?: Prop, node?: N\Node, scope?: Scope, import?: array{module: string, name: string}, unknown?: true, absent?: true}
+     * @return ?array{prop?: Prop, node?: N\Node, scope?: Scope, import?: array{module: string, name: string}, unknown?: true, absent?: true, reassigned?: true}
      */
     public function lookup(string $name, ScriptModules $modules): ?array
     {
@@ -92,9 +94,9 @@ final class Scope
                 return ['absent' => true];
             }
             if ($s->function !== null) {
-                $declared = $s->declared();
-                if (isset($declared[$name])) {
-                    return ['node' => $declared[$name], 'scope' => $s];
+                $body = $s->body();
+                if (isset($body['names'][$name]) || isset($body['unset'][$name])) {
+                    return self::declaredAs($body['names'][$name] ?? null, $s, isset($body['reassigned'][$name]));
                 }
                 if (in_array($name, $s->params(), true)) {
                     return ['unknown' => true];
@@ -102,8 +104,8 @@ final class Scope
             }
         }
         $module = $this->module;
-        if (isset($module->top[$name])) {
-            return ['node' => $module->top[$name], 'scope' => new self($module)];
+        if (isset($module->top[$name]) || isset($module->unset[$name])) {
+            return self::declaredAs($module->top[$name] ?? null, new self($module), isset($module->reassigned[$name]));
         }
         if (isset($module->imports[$name])) {
             $import = $module->imports[$name];
@@ -123,6 +125,51 @@ final class Scope
         }
 
         return null;
+    }
+
+    /**
+     * A name declared here: its value, and whether it gets others later. A `let` that is never
+     * given one is undefined.
+     *
+     * @return array{node?: N\Node, scope?: Scope, absent?: true, reassigned?: true}
+     */
+    private static function declaredAs(?N\Node $value, self $scope, bool $reassigned): array
+    {
+        if ($value === null && ! $reassigned) {
+            return ['absent' => true];
+        }
+
+        return array_filter(['node' => $value, 'scope' => $scope, 'reassigned' => $reassigned ?: null], static fn ($v): bool => $v !== null);
+    }
+
+    /**
+     * The names among `$declared` that something assigns to, anywhere inside `$where` (a nested
+     * function or a callback included): a name that may hold another value than the one it was
+     * declared with.
+     *
+     * @param  array<string, true>  $declared
+     * @return array<string, true>
+     */
+    public static function reassignedIn(N\Node $where, array $declared): array
+    {
+        if ($declared === []) {
+            return [];
+        }
+        $out = [];
+        $where->traverse(function (N\Node $node) use ($declared, &$out) {
+            $target = match (true) {
+                $node instanceof N\AssignmentExpression => ScriptMounts::unwrap($node->getLeft()),
+                $node instanceof N\UpdateExpression => ScriptMounts::unwrap($node->getArgument()),
+                default => null,
+            };
+            if ($target instanceof N\Identifier && isset($declared[$target->getName()])) {
+                $out[$target->getName()] = true;
+            }
+
+            return null;
+        });
+
+        return $out;
     }
 
     /** The setter of a state variable declared in this component, and the reverse. */
@@ -175,12 +222,18 @@ final class Scope
         return $this->body()['names'];
     }
 
-    /** @return array{names: array<string, N\Node>, setters: array<string, string>} */
-    private function body(): array
+    /**
+     * What the function's body declares: names and their values, state setters, the `let`s it
+     * declares without a value, and the names it declares with `let` or `var` that something
+     * gives another value.
+     *
+     * @return array{names: array<string, N\Node>, setters: array<string, string>, unset: array<string, true>, reassigned: array<string, true>}
+     */
+    public function body(): array
     {
         $fn = $this->function;
         if ($fn === null) {
-            return ['names' => [], 'setters' => []];
+            return ['names' => [], 'setters' => [], 'unset' => [], 'reassigned' => []];
         }
         self::$declared ??= new \WeakMap;
         if (isset(self::$declared[$fn])) {
@@ -188,9 +241,11 @@ final class Scope
         }
         $names = [];
         $setters = [];
+        $unset = [];
+        $variables = [];
         $body = $fn instanceof N\Function_ ? $fn->getBody() : null;
         if ($body instanceof N\BlockStatement) {
-            $body->traverse(function (N\Node $node) use ($body, &$names, &$setters) {
+            $body->traverse(function (N\Node $node) use ($body, &$names, &$setters, &$unset, &$variables) {
                 if ($node !== $body && ($node instanceof N\Function_ || $node instanceof N\Class_)) {
                     if ($node instanceof N\FunctionDeclaration && $node->getId() !== null) {
                         $names[$node->getId()->getName()] ??= $node;
@@ -198,10 +253,19 @@ final class Scope
 
                     return Traverser::DONT_TRAVERSE_CHILD_NODES;
                 }
+                if ($node instanceof N\VariableDeclaration && $node->getKind() !== N\VariableDeclaration::KIND_CONST) {
+                    foreach ($node->getDeclarations() as $d) {
+                        if ($d->getId() instanceof N\Identifier) {
+                            $variables[$d->getId()->getName()] = true;
+                        }
+                    }
+                }
                 if ($node instanceof N\VariableDeclarator) {
                     $target = $node->getId();
                     $init = $node->getInit();
-                    if ($target instanceof N\Identifier && $init !== null) {
+                    if ($target instanceof N\Identifier && $init === null && ! isset($names[$target->getName()])) {
+                        $unset[$target->getName()] = true;
+                    } elseif ($target instanceof N\Identifier && $init !== null) {
                         $names[$target->getName()] ??= $init;
                     } elseif ($target instanceof N\ArrayPattern && $init !== null && self::isHook($init, 'useState', 'useReducer')) {
                         $elements = $target->getElements();
@@ -222,8 +286,14 @@ final class Scope
                 return null;
             });
         }
+        $unset = array_diff_key($unset, $names);
 
-        return self::$declared[$fn] = ['names' => $names, 'setters' => $setters];
+        return self::$declared[$fn] = [
+            'names' => $names,
+            'setters' => $setters,
+            'unset' => $unset,
+            'reassigned' => $body instanceof N\BlockStatement ? self::reassignedIn($body, $variables) : [],
+        ];
     }
 
     /** `useState(...)`, `React.useState(...)`. */

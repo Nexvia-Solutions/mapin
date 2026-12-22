@@ -62,6 +62,9 @@ final class JsxTree
     /** @var array<int, true> component and helper functions being drawn, to stop a cycle */
     private array $stack = [];
 
+    /** @var array<string, true> names whose assigned values are being drawn (function id|name), to stop a cycle */
+    private array $assigning = [];
+
     private int $nodes = 0;
 
     /** @var \WeakMap<N\Node, bool> whether a node has JSX in it, kept with the node */
@@ -245,6 +248,12 @@ final class JsxTree
 
             return;
         }
+        // useMemo(() => <Rows/>, [deps]): what the function returns is the value.
+        if (Scope::isHook($call, 'useMemo') && isset($args[0]) && $this->isFunction($args[0])) {
+            $this->drawFunction($args[0], $scope, $parent, $conds, $depth, 0);
+
+            return;
+        }
         // createPortal(<Modal/>, document.body)
         if (($callee instanceof N\Identifier && $callee->getName() === 'createPortal' || $method === 'createPortal') && isset($args[0])) {
             $this->draw($args[0], $scope, $parent, $conds, $depth);
@@ -265,8 +274,9 @@ final class JsxTree
 
                 return;
             }
-            if (isset($found['node'], $found['scope']) && $this->isFunction($found['node']) && $this->hasJsx($found['node'])) {
-                $this->drawFunction($found['node'], $found['scope'], $parent, $conds, $depth, 0);
+            $helper = isset($found['node']) ? $this->callbackOf($found['node']) : null;
+            if ($helper !== null && isset($found['scope']) && $this->hasJsx($helper)) {
+                $this->drawFunction($helper, $found['scope'], $parent, $conds, $depth, 0);
 
                 return;
             }
@@ -285,8 +295,9 @@ final class JsxTree
         $fn = ScriptMounts::unwrap($fn);
         if ($fn instanceof N\Identifier) {
             $found = $scope->lookup($fn->getName(), $this->modules);
-            if (isset($found['node'], $found['scope']) && $this->isFunction($found['node'])) {
-                [$fn, $scope] = [$found['node'], $found['scope']];
+            $helper = isset($found['node']) ? $this->callbackOf($found['node']) : null;
+            if ($helper !== null && isset($found['scope'])) {
+                [$fn, $scope] = [$helper, $found['scope']];
             } else {
                 return;
             }
@@ -311,6 +322,9 @@ final class JsxTree
 
             return;
         }
+        if (isset($found['reassigned'], $found['scope']) && $this->drawAssigned($name, $found['scope'], $parent, $conds, $depth)) {
+            return;
+        }
         if (isset($found['node'], $found['scope']) && ! $this->isFunction($found['node']) && $this->hasJsx($found['node']) && ! isset($this->stack[spl_object_id($found['node'])])) {
             // const content = <div/>; ... {content}
             $this->stack[spl_object_id($found['node'])] = true;
@@ -320,6 +334,158 @@ final class JsxTree
             return;
         }
         $this->text($parent, Text::variable($name));
+    }
+
+    /**
+     * `let content; if (a) content = <A/>; else content = <B/>;`: each value the name can hold
+     * where it is drawn, with the conditions that give it that value. False when none of them
+     * has JSX, for the caller to write the name as text.
+     *
+     * @param  string[]  $conds
+     */
+    private function drawAssigned(string $name, Scope $declared, HtmlNode $parent, array $conds, int $depth): bool
+    {
+        $where = $declared->function ?? $declared->module->program;
+        $key = spl_object_id($where).'|'.$name;
+        if (isset($this->assigning[$key]) || $depth >= $this->maxDepth) {
+            return false;
+        }
+        $body = $where instanceof N\Function_ ? $where->getBody() : $where;
+        $statements = $body instanceof N\BlockStatement || $body instanceof N\Program ? $body->getBody() : [];
+        $values = array_values(array_filter($this->assignedFlow($name, $statements, [], [], $declared), fn (array $v): bool => $this->hasJsx($v[0])));
+        if ($values === []) {
+            return false;
+        }
+        $this->assigning[$key] = true;
+        foreach ($values as [$value, $valueConds]) {
+            $this->draw($value, $declared, $parent, [...$conds, ...$valueConds], $depth + 1);
+        }
+        unset($this->assigning[$key]);
+
+        return true;
+    }
+
+    /**
+     * The values `$name` may hold after `$statements`, each with the conditions it holds it
+     * under: an `if` gives the value its branch assigns its test, and a value an `if` leaves in
+     * one branch only the test of that branch. An assignment this reader does not follow step by
+     * step (in a loop, a `switch`, a callback) is one more value it may hold.
+     *
+     * @param  array<int, mixed>  $statements
+     * @param  array<int, array{0: N\Node, 1: string[]}>  $values
+     * @param  string[]  $conds
+     * @return array<int, array{0: N\Node, 1: string[]}>
+     */
+    private function assignedFlow(string $name, array $statements, array $values, array $conds, Scope $scope): array
+    {
+        foreach ($statements as $st) {
+            if ($st instanceof N\VariableDeclaration) {
+                foreach ($st->getDeclarations() as $d) {
+                    if ($d->getId() instanceof N\Identifier && $d->getId()->getName() === $name) {
+                        $values = $d->getInit() !== null ? [[$d->getInit(), $conds]] : [];
+                    }
+                }
+
+                continue;
+            }
+            $expr = $st instanceof N\ExpressionStatement ? ScriptMounts::unwrap($st->getExpression()) : null;
+            if ($expr instanceof N\AssignmentExpression && $expr->getOperator() === '='
+                && $expr->getLeft() instanceof N\Identifier && $expr->getLeft()->getName() === $name) {
+                $values = [[$expr->getRight(), $conds]];
+
+                continue;
+            }
+            if ($st instanceof N\IfStatement) {
+                [$known, $test] = $this->evaluate($st->getTest(), $scope);
+                $then = $known === false ? null : $this->assignedFlow($name, self::statementsOf($st->getConsequent()), $values, $known === true ? $conds : [...$conds, $test], $scope);
+                $else = $known === true ? null : $this->assignedFlow($name, $st->getAlternate() !== null ? self::statementsOf($st->getAlternate()) : [], $values, $known === false ? $conds : [...$conds, '!('.$test.')'], $scope);
+                $values = self::joinBranches($values, $then, $else, $test);
+
+                continue;
+            }
+            if ($st instanceof N\BlockStatement) {
+                $values = $this->assignedFlow($name, $st->getBody(), $values, $conds, $scope);
+
+                continue;
+            }
+            if ($st instanceof N\Node) {
+                $st->traverse(function (N\Node $node) use ($name, $conds, &$values) {
+                    if ($node instanceof N\AssignmentExpression && $node->getOperator() === '='
+                        && $node->getLeft() instanceof N\Identifier && $node->getLeft()->getName() === $name) {
+                        $values[] = [$node->getRight(), $conds];
+                    }
+
+                    return null;
+                });
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * The values after an `if`: one both branches keep stays as it was; one a branch replaced is
+     * held only under the other branch's test.
+     *
+     * @param  array<int, array{0: N\Node, 1: string[]}>  $before
+     * @param  ?array<int, array{0: N\Node, 1: string[]}>  $then  null when the test is known false
+     * @param  ?array<int, array{0: N\Node, 1: string[]}>  $else  null when the test is known true
+     * @return array<int, array{0: N\Node, 1: string[]}>
+     */
+    private static function joinBranches(array $before, ?array $then, ?array $else, string $test): array
+    {
+        if ($then === null || $else === null) {
+            return $then ?? $else ?? $before;
+        }
+        $ids = static fn (array $list): array => array_flip(array_map(static fn (array $v): int => spl_object_id($v[0]), $list));
+        $inThen = $ids($then);
+        $inElse = $ids($else);
+        $old = $ids($before);
+        $out = [];
+        foreach ($before as [$value, $valueConds]) {
+            $id = spl_object_id($value);
+            if (isset($inThen[$id], $inElse[$id])) {
+                $out[] = [$value, $valueConds];
+            } elseif (isset($inThen[$id])) {
+                $out[] = [$value, [...$valueConds, $test]];
+            } elseif (isset($inElse[$id])) {
+                $out[] = [$value, [...$valueConds, '!('.$test.')']];
+            }
+        }
+        foreach ([...$then, ...$else] as $entry) {
+            if (! isset($old[spl_object_id($entry[0])])) {
+                $out[] = $entry;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * The function a helper name stands for: the function itself, or the one `useCallback()` (or
+     * a `useMemo()` that returns a function) wraps.
+     */
+    private function callbackOf(N\Node $node): ?N\Node
+    {
+        $node = ScriptMounts::unwrap($node);
+        if ($this->isFunction($node)) {
+            return $node;
+        }
+        if ($node instanceof N\CallExpression && Scope::isHook($node, 'useCallback', 'useMemo')) {
+            $fn = ScriptMounts::unwrap($node->getArguments()[0] ?? null);
+            if (! $this->isFunction($fn)) {
+                return null;
+            }
+            if (Scope::isHook($node, 'useCallback')) {
+                return $fn;
+            }
+            // useMemo(() => (row) => <Row/>): the function the memo returns.
+            $inner = $fn instanceof N\ArrowFunctionExpression && $fn->getExpression() ? ScriptMounts::unwrap($fn->getBody()) : null;
+
+            return $this->isFunction($inner) ? $inner : null;
+        }
+
+        return null;
     }
 
     /** @param string[] $conds */

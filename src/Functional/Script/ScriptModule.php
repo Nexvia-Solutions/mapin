@@ -25,6 +25,15 @@ final class ScriptModule
     /** The default export when it is not a name (`export default function () {}`, `export default memo(X)`). */
     public ?N\Node $defaultValue = null;
 
+    /** @var array<string, true> top-level `let`s declared without a value */
+    public array $unset = [];
+
+    /** @var array<string, true> top-level `let`s and `var`s something gives another value, anywhere in the module */
+    public array $reassigned = [];
+
+    /** @var array<string, true> */
+    private array $variables = [];
+
     public readonly ScriptSource $text;
 
     public function __construct(
@@ -36,6 +45,8 @@ final class ScriptModule
         foreach ($program->getBody() as $statement) {
             $this->index($statement);
         }
+        $this->reassigned = Scope::reassignedIn($program, $this->variables);
+        $this->variables = [];
     }
 
     private function index(mixed $statement): void
@@ -96,8 +107,18 @@ final class ScriptModule
         }
         if ($statement instanceof N\VariableDeclaration) {
             foreach ($statement->getDeclarations() as $d) {
-                if ($d->getId() instanceof N\Identifier && $d->getInit() !== null) {
-                    $this->top[$d->getId()->getName()] = $d->getInit();
+                if (! $d->getId() instanceof N\Identifier) {
+                    continue;
+                }
+                $name = $d->getId()->getName();
+                if ($statement->getKind() !== N\VariableDeclaration::KIND_CONST) {
+                    $this->variables[$name] = true;
+                }
+                if ($d->getInit() !== null) {
+                    $this->top[$name] = $d->getInit();
+                    unset($this->unset[$name]);
+                } elseif (! isset($this->top[$name])) {
+                    $this->unset[$name] = true;
                 }
             }
         }

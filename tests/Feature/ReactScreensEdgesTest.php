@@ -151,3 +151,39 @@ it('reads the same screens when the memory budget drops every module between rea
     expect($read())->toBe($whole)
         ->and(count($whole['actions']))->toBeGreaterThan(3);
 });
+
+it('draws the JSX a component keeps in useMemo, in a useCallback helper and in a let it assigns later', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+export default function PlantList() {
+    const [open, setOpen] = useState(false);
+    const [mode, setMode] = useState('list');
+    const rows = useMemo(() => <button type="button">Memo</button>, [open]);
+    const renderRow = useCallback(() => <button type="button">Callback</button>, []);
+    let content;
+    if (open) {
+        content = <button type="button">Let A</button>;
+    } else if (mode === 'grid') {
+        content = <button type="button">Let B</button>;
+    } else {
+        content = <button type="button">Let C</button>;
+    }
+    let footer = <button type="button">Footer</button>;
+    if (mode === 'none') {
+        footer = null;
+    }
+    return (<div>{rows}{renderRow()}{content}{footer}<button type="button">Normal</button></div>);
+}
+JSX);
+
+    $shown = [];
+    foreach ($skeleton['actions'] as $action) {
+        $shown[$action['label']] = $action['shown_when'] ?? [];
+    }
+
+    expect(array_keys($shown))->toEqualCanonicalizing(['Memo', 'Callback', 'Let A', 'Let B', 'Let C', 'Footer', 'Normal'])
+        ->and($shown['Let A'])->toBe(['open'])
+        ->and($shown['Let B'])->toBe(['!(open)', "mode === 'grid'"])
+        ->and($shown['Let C'])->toBe(['!(open)', "!(mode === 'grid')"])
+        ->and($shown['Footer'])->toBe(["!(mode === 'none')"])
+        ->and($shown['Memo'])->toBe([]);
+});
