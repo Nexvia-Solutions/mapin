@@ -49,7 +49,7 @@ final class ScriptMounts
             $scope = self::enclosing($node, $functions) ?? $module->program;
             if ($rootVariable !== null) {
                 // `root.render(...)`: a mount only when `root` holds what `createRoot(el)` returned.
-                $init = self::unwrap(self::initOf($rootVariable, $scope) ?? self::initOf($rootVariable, $module->program));
+                $init = self::unwrap(self::initBefore($rootVariable, $scope, $node) ?? self::initOf($rootVariable, $module->program));
                 if (! $init instanceof N\CallExpression || ! self::isCreateRoot($init)) {
                     return;
                 }
@@ -164,6 +164,51 @@ final class ScriptMounts
     }
 
     /** The value a `const`/`let`/`var` of this name is first given in `$where`, not inside a nested function. */
+    /**
+     * The value `$name` holds where `$use` reads it: the closest declaration before it in a block
+     * that holds the use. Several `try { const root = createRoot(a); root.render(...) }` in one
+     * function each read their own `root`.
+     */
+    private static function initBefore(string $name, N\Node $where, N\Node $use): ?N\Node
+    {
+        $at = $use->getLocation()->getStart()->getIndex();
+        $blocks = [];
+        $declarations = [];
+        $where->traverse(function (N\Node $node) use ($name, $where, &$blocks, &$declarations) {
+            if ($node !== $where && $node instanceof N\Function_) {
+                return Traverser::DONT_TRAVERSE_CHILD_NODES;
+            }
+            if ($node instanceof N\BlockStatement || $node instanceof N\Program) {
+                $blocks[] = [$node->getLocation()->getStart()->getIndex(), $node->getLocation()->getEnd()->getIndex()];
+            }
+            if ($node instanceof N\VariableDeclarator && $node->getId() instanceof N\Identifier && $node->getId()->getName() === $name && $node->getInit() instanceof N\Node) {
+                $declarations[] = [$node->getLocation()->getStart()->getIndex(), $node->getInit()];
+            }
+
+            return null;
+        });
+        $best = null;
+        $bestAt = -1;
+        foreach ($declarations as [$start, $init]) {
+            if ($start >= $at || $start <= $bestAt) {
+                continue;
+            }
+            $inner = null;
+            foreach ($blocks as $block) {
+                if ($block[0] <= $start && $start < $block[1] && ($inner === null || $block[1] - $block[0] < $inner[1] - $inner[0])) {
+                    $inner = $block;
+                }
+            }
+            if ($inner !== null && ($at < $inner[0] || $at >= $inner[1])) {
+                continue;
+            }
+            $best = $init;
+            $bestAt = $start;
+        }
+
+        return $best;
+    }
+
     public static function initOf(string $name, N\Node $where): ?N\Node
     {
         $found = null;

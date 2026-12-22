@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import Select from 'react-select';
-import { Modal, Pager } from './ui';
+import { Badge, Modal, Pager } from './ui';
+import Waiting from './Waiting';
 import { removePlant, savePlant } from './api';
 
 const API = window.__garden_mobile ? '/m/garden' : '/garden';
@@ -69,6 +70,8 @@ export default function PlantList({ home }) {
             <button type="button" onClick={() => removePlant(API, 0)}>Remove the first</button>
             {window.innerWidth < 600 ? <Toolbar compact onAdd={() => setShowNew(true)} /> : <Toolbar onAdd={save} />}
             {showNew && <Toolbar compact onAdd={save} />}
+            <Badge count={3} onOpen={() => setShowNew(true)} />
+            <Waiting />
             <table>
                 <tbody>
                     {plants.map((p) => (

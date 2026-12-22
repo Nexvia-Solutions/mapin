@@ -9,6 +9,11 @@ class PlantController
         return view('rx.plants.index');
     }
 
+    public function help()
+    {
+        return view('rx.plants.help');
+    }
+
     public function typed()
     {
         return view('rx.plants.typed');

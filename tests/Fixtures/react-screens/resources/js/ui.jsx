@@ -20,3 +20,7 @@ export function Modal({ title, onClose, children }) {
         </div>
     );
 }
+
+export const Badge = ({ count, onOpen }) => (
+    <button type="button" className="badge" onClick={onOpen}>{count} waiting</button>
+);

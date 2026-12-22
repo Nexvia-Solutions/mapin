@@ -21,6 +21,7 @@ beforeEach(function () {
 
     Route::get('/garden/plants', [PlantController::class, 'index'])->name('plants.index');
     Route::get('/garden/typed', [PlantController::class, 'typed'])->name('plants.typed');
+    Route::get('/garden/help', [PlantController::class, 'help'])->name('plants.help');
     Route::get('/garden/plants/data', [PlantController::class, 'data'])->name('plants.data');
     Route::get('/garden/plants/{id}', [PlantController::class, 'show'])->name('plants.show');
     Route::post('/garden/plants', [PlantController::class, 'store'])->name('plants.store');
@@ -129,6 +130,20 @@ it('reads a control drawn in two places that never show together once, and one i
     expect(implode(' ', $add['shown_when'] ?? []))->not->toContain('innerWidth')
         // Either place's handler: the desktop one saves.
         ->and($add['route'] ?? null)->toBe('route:POST /garden/plants');
+});
+
+it('follows a component written as an arrow function, also one a module exports by name', function () {
+    $labels = collect(reactSkeleton('plants.index')['actions'])->pluck('label');
+
+    expect($labels)->toContain('3 waiting')
+        ->and($labels)->toContain('Water now');
+});
+
+it('mounts each root on its own element when several in one function share a name', function () {
+    $help = reactSkeleton('plants.help');
+
+    expect(collect($help['actions'])->pluck('label'))->toContain('Water now')
+        ->and($help['limits'] ?? [])->toBe([]);
 });
 
 it('names a TypeScript entry as a limit instead of reading it, once', function () {

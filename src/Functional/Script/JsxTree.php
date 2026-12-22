@@ -492,7 +492,8 @@ final class JsxTree
         if ($hops > 4) {
             return null;
         }
-        if ($node instanceof N\FunctionDeclaration || $node instanceof N\FunctionExpression) {
+        // A declaration, an expression or an arrow: Peast's arrow is no FunctionExpression.
+        if ($node instanceof N\Function_) {
             return ['fn' => $node, 'scope' => $scope, 'class' => false];
         }
         if ($node instanceof N\ClassDeclaration || $node instanceof N\ClassExpression) {
