@@ -39,6 +39,9 @@ final class JsxTree
     /** An element whose inline style covers the screen (`position: fixed` with `inset: 0`): a modal's backdrop. */
     public const OVERLAY_ATTR = 'data-mapin-overlay';
 
+    /** An element whose click only closes something (`onClose`, `setOpen(false)`, a click on itself and not its content). */
+    public const CLOSES_ATTR = 'data-mapin-closes';
+
     public const CONTROLLED_ATTR = 'data-mapin-controlled';
 
     public const CONDITION_SEPARATOR = "\x1f";
@@ -968,6 +971,9 @@ final class JsxTree
                         // Every action event of the element, space separated: `onMouseDown` that
                         // only keeps the focus and `onClick` that does the work are both kept.
                         $attrs[self::HANDLER_ATTR] = trim(($attrs[self::HANDLER_ATTR] ?? '').' '.$this->handler($expr, $scope, $jsxName));
+                        if (self::closes($scope->module->text->text($expr, 200))) {
+                            $attrs[self::CLOSES_ATTR] = '';
+                        }
                     } elseif ($jsxName === 'onChange' && ! isset($attrs[self::CHANGE_ATTR])) {
                         $attrs[self::CHANGE_ATTR] = (string) $this->handler($expr, $scope, $jsxName);
                     }
@@ -1178,7 +1184,8 @@ final class JsxTree
                 return [true, ''];
             }
             if ($prop->text !== null) {
-                return [! in_array($prop->text, ['', 'false', '0'], true), ''];
+                // Text is a string in the browser: "false" and "0" are true, only "" is false.
+                return [$prop->text !== '', ''];
             }
             if ($prop->expr !== null && $prop->scope !== null && $hops < 4) {
                 if ($this->isFunction($prop->expr)) {
@@ -1416,6 +1423,12 @@ final class JsxTree
      * `e => e.stopPropagation()`, `(e) => e.preventDefault()`: a handler that only keeps the event
      * from going further does nothing of its own (a modal's box, a button that keeps the focus).
      */
+    /** Whether a handler, as written, closes something: what a modal's backdrop does when clicked. */
+    private static function closes(string $handler): bool
+    {
+        return preg_match('/currentTarget|\b(?:on)?(?:close|hide|dismiss)\w*|\bset\w*\(\s*(?:false|null)\s*\)/i', $handler) === 1;
+    }
+
     private static function onlyStopsTheEvent(mixed $expr): bool
     {
         $expr = ScriptMounts::unwrap($expr);

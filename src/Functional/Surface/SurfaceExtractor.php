@@ -736,14 +736,19 @@ final class SurfaceExtractor
         return trim((string) preg_replace('/\s+/u', ' ', implode(' ', $parts)));
     }
 
-    /** A modal's backdrop: drawn over the whole screen, or a class that says so. */
+    /**
+     * A modal's backdrop: drawn over the whole screen, or a class that says so. An `overlay`
+     * class is a backdrop only when its click closes something: `card-img-overlay` is a card's
+     * content, and its click does what the card does.
+     */
     private function isBackdrop(HtmlNode $el): bool
     {
         if ($el->has(JsxTree::OVERLAY_ATTR) || $el->attr('role') === 'presentation') {
             return true;
         }
         foreach ($el->classes() as $class) {
-            if (preg_match('/(^|[-_])(backdrop|overlay)($|[-_])|^modal$/', $class) === 1) {
+            if (preg_match('/(^|[-_])backdrop($|[-_])|^modal$/', $class) === 1
+                || preg_match('/(^|[-_])overlay($|[-_])/', $class) === 1 && $el->has(JsxTree::CLOSES_ATTR)) {
                 return true;
             }
         }

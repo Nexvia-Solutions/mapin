@@ -300,3 +300,59 @@ JSX);
         ->toContain('NoSuchPart')
         ->not->toContain('some-picker');
 });
+
+it('keeps two places of one control apart unless every pair of them can never show at once', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+function One() { return <button type="button">One</button>; }
+function Two() { return <button type="button">Two</button>; }
+export default function PlantList() {
+    const [a, setA] = useState(0);
+    const [b, setB] = useState(0);
+    const [c, setC] = useState(0);
+    return (<div>
+        {a ? <One /> : b ? <One /> : <One />}
+        {(a && b || c) && <Two />}
+        {!a && <Two />}
+    </div>);
+}
+JSX);
+
+    $labels = array_count_values(array_column($skeleton['actions'], 'label'));
+    // One of three branches always shows: one control. `a && b || c` and `!a` can show together: two.
+    expect($labels['One'] ?? 0)->toBe(1)
+        ->and($labels['Two'] ?? 0)->toBe(2);
+});
+
+it('reads a prop written as text the way the browser does: any text but an empty one is true', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+function Panel({ open, label }) {
+    return (<div>{open && <button type="button">{label}</button>}</div>);
+}
+export default function PlantList() {
+    return (<div>
+        <Panel open="false" label="Written false" />
+        <Panel open="0" label="Written zero" />
+        <Panel open="" label="Empty" />
+        <Panel open={false} label="Boolean false" />
+    </div>);
+}
+JSX);
+
+    expect(array_column($skeleton['actions'], 'label'))->toEqualCanonicalizing(['Written false', 'Written zero']);
+});
+
+it('drops an overlay that closes its modal and keeps one that is content', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+export default function PlantList({ onClose }) {
+    const [open, setOpen] = useState(true);
+    return (<div>
+        <div className="card"><div className="card-img-overlay" onClick={() => axios.get('/garden/plants/data')}>Plant photo</div></div>
+        <div className="garden-overlay" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
+            <button type="button">Inside the modal</button>
+        </div>
+    </div>);
+}
+JSX);
+
+    expect(array_column($skeleton['actions'], 'label'))->toEqualCanonicalizing(['Plant photo', 'Inside the modal']);
+});

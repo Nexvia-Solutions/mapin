@@ -116,6 +116,8 @@ final class SurfaceReader
     {
         $out = [];
         $bySource = [];
+        /** @var array<int, array<int, array<int, mixed>>> $members the conditions of every place merged into each kept item */
+        $members = [];
         foreach ($items as $item) {
             if (! isset($item['conditions']) || preg_match('/\.(jsx?|mjs)$/', (string) $item['view']) !== 1) {
                 $out[] = $item;
@@ -125,9 +127,14 @@ final class SurfaceReader
             $id = json_encode(array_map(static fn (string $k) => $item[$k] ?? null, $identity));
             $conditions = array_values((array) $item['conditions']);
             foreach ($bySource[$id] ?? [] as $at) {
-                if (! self::exclusive((array) $out[$at]['conditions'], $conditions)) {
-                    continue;
+                // One control only when this place can never show together with any place already
+                // merged into it: `a ? X : b ? X : X` is one, `a ? X : Y` beside `b && X` is not.
+                foreach ($members[$at] as $member) {
+                    if (! self::exclusive($member, $conditions)) {
+                        continue 2;
+                    }
                 }
+                $members[$at][] = $conditions;
                 $out[$at]['conditions'] = array_values(array_intersect((array) $out[$at]['conditions'], $conditions));
                 if (isset($item['handler'])) {
                     $handlers = [...preg_split('/\s+/', (string) ($out[$at]['handler'] ?? '')) ?: [], ...preg_split('/\s+/', (string) $item['handler']) ?: []];
@@ -136,6 +143,7 @@ final class SurfaceReader
 
                 continue 2;
             }
+            $members[count($out)] = [$conditions];
             $bySource[$id][] = count($out);
             $out[] = $item;
         }
@@ -145,7 +153,11 @@ final class SurfaceReader
 
     /**
      * Whether two places can never show at once: one needs a condition, or one of its `&&`
-     * parts, the other needs the exact opposite of. Read as written, never evaluated.
+     * parts, the other needs the exact opposite of. Read as written, never evaluated. A condition
+     * with a `||` outside parentheses needs none of its parts on its own, so it is not split.
+     *
+     * The conditions are compared as text: a name in one component and the same name in another
+     * are taken for one (SPEC.md section 4.4.1).
      *
      * @param  array<int, mixed>  $a
      * @param  array<int, mixed>  $b
@@ -156,7 +168,7 @@ final class SurfaceReader
             $out = [];
             foreach ($conditions as $c) {
                 $out[] = trim((string) $c);
-                foreach (explode(' && ', (string) $c) as $part) {
+                foreach (self::andParts((string) $c) as $part) {
                     $out[] = trim($part);
                 }
             }
@@ -179,6 +191,49 @@ final class SurfaceReader
         }
 
         return false;
+    }
+
+    /**
+     * The parts of `a && b && c` that must all hold, split only outside parentheses and strings;
+     * none when the condition has a `||` or `??` outside them.
+     *
+     * @return string[]
+     */
+    private static function andParts(string $condition): array
+    {
+        $parts = [];
+        $depth = 0;
+        $quote = null;
+        $start = 0;
+        $length = strlen($condition);
+        for ($i = 0; $i < $length; $i++) {
+            $ch = $condition[$i];
+            if ($quote !== null) {
+                if ($ch === '\\') {
+                    $i++;
+                } elseif ($ch === $quote) {
+                    $quote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '"' || $ch === "'" || $ch === '`') {
+                $quote = $ch;
+            } elseif ($ch === '(' || $ch === '[' || $ch === '{') {
+                $depth++;
+            } elseif ($ch === ')' || $ch === ']' || $ch === '}') {
+                $depth--;
+            } elseif ($depth === 0 && ($ch === '|' || $ch === '?') && ($condition[$i + 1] ?? '') === $ch) {
+                return [];
+            } elseif ($depth === 0 && $ch === '&' && ($condition[$i + 1] ?? '') === '&') {
+                $parts[] = substr($condition, $start, $i - $start);
+                $start = $i + 2;
+                $i++;
+            }
+        }
+        $parts[] = substr($condition, $start);
+
+        return count($parts) > 1 ? $parts : [];
     }
 
     /**
