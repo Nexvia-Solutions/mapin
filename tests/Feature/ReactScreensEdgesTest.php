@@ -1,0 +1,105 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Route;
+use ReactFixture\PlantController;
+
+/**
+ * SPEC.md section 4.4.1, the cases a review of the first version found: each one a control or a
+ * route that went missing, or showed as certain, without a limit saying so. Every test writes a
+ * small screen of its own over the garden fixture.
+ */
+beforeEach(function () {
+    mapinCopyReactFixtures($this->app);
+    config(['mapin.paths' => ['app/ReactFixture', 'resources/views/rx', 'resources/js/rx']]);
+    Route::get('/garden/plants', [PlantController::class, 'index'])->name('plants.index');
+    Route::get('/garden/plants/data', [PlantController::class, 'data'])->name('plants.data');
+    Route::post('/garden/plants', [PlantController::class, 'store'])->name('plants.store');
+    Route::delete('/garden/plants/{id}', [PlantController::class, 'destroy'])->name('plants.destroy');
+});
+
+afterEach(function () {
+    mapinCleanupReactFixtures($this->app);
+});
+
+const EDGE_HEAD = "import React, { useEffect, useState, useMemo, useCallback } from 'react';\nimport axios from 'axios';\n";
+
+const EDGE_MAIN = "import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport PlantList from './PlantList';\ncreateRoot(document.getElementById('plants-app')).render(<PlantList />);\n";
+
+/**
+ * Writes the screen's component (and, when given, its entry and view), builds, and returns the
+ * skeleton of plants.index.
+ *
+ * @return array<string,mixed>
+ */
+function edgeScreen(string $component, ?string $main = null, ?string $view = null): array
+{
+    $base = app()->basePath();
+    file_put_contents($base.'/resources/js/rx/PlantList.jsx', EDGE_HEAD.$component);
+    file_put_contents($base.'/resources/js/rx/main.jsx', $main ?? EDGE_MAIN);
+    file_put_contents($base.'/resources/views/rx/plants/index.blade.php', "@extends('rx.layouts.app')\n@section('content')\n".($view ?? '<div id="plants-app"></div>')."\n@endsection\n");
+    Artisan::call('mapin:build', ['--full' => true]);
+    Artisan::call('mapin:skeleton', ['screen' => 'plants.index', '--json' => true]);
+
+    return json_decode(Artisan::output(), true)['result'];
+}
+
+/**
+ * @param  array<string,mixed>  $skeleton
+ * @return array<string,mixed>
+ */
+function edgeAction(array $skeleton, string $label): array
+{
+    foreach ($skeleton['actions'] as $action) {
+        if (($action['label'] ?? null) === $label) {
+            return $action;
+        }
+    }
+
+    return [];
+}
+
+it('keeps a route certain when the handler also reaches it through an effect, and follows a function it already met at the depth cap', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+export default function PlantList() {
+    const [page, setPage] = useState(1);
+    useEffect(() => { load(); }, [page]);
+    function load() { axios.get('/garden/plants/data'); }
+    function a() { b(); }
+    function b() { c(); }
+    function c() { d(); }
+    function d() { e(); }
+    function e() { axios.post('/garden/plants'); }
+    function reload() {
+        setPage(2);
+        load();
+    }
+    function deepFirst() {
+        a();
+        d();
+    }
+    function tooDeep() { a(); }
+    return (<div>
+        <button type="button" onClick={reload}>Reload</button>
+        <button type="button" onClick={deepFirst}>Deep first</button>
+        <button type="button" onClick={tooDeep}>Too deep</button>
+    </div>);
+}
+JSX);
+
+    // setPage() reaches load() through the effect (possible), then the handler calls it itself.
+    $reload = edgeAction($skeleton, 'Reload');
+    expect($reload['route'] ?? null)->toBe('route:GET /garden/plants/data')
+        ->and($reload['possible_routes'] ?? [])->not->toContain('route:GET /garden/plants/data');
+
+    // d() is first met four calls deep, where the walk stops; the direct call to it goes on.
+    expect(edgeAction($skeleton, 'Deep first')['route'] ?? null)->toBe('route:POST /garden/plants')
+        ->and(edgeAction($skeleton, 'Deep first')['limits'] ?? [])->toBe([]);
+
+    // Where nothing else reaches past the cap, the action says what was not followed.
+    $tooDeep = edgeAction($skeleton, 'Too deep');
+    expect($tooDeep['route'] ?? null)->toBeNull()
+        ->and(implode(' ', $tooDeep['limits'] ?? []))->toContain('d()');
+});

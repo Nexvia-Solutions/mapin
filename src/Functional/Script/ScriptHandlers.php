@@ -48,7 +48,7 @@ final class ScriptHandlers
      * Every handler of one element (`onMouseDown` and `onClick`), merged: what any of them reaches.
      *
      * @param  array<int, array{expr: N\Node, scope: Scope, event: string}>  $handlers
-     * @return array{handler: string, file: string, line: int, requests: array<int, array<string,mixed>>, navigates: array<int, array<string,mixed>>, unbound: array<int, array<string,mixed>>, unresolved: ?string}
+     * @return array{handler: string, file: string, line: int, requests: array<int, array<string,mixed>>, navigates: array<int, array<string,mixed>>, unbound: array<int, array<string,mixed>>, unresolved: ?string, limits: string[]}
      */
     public function resolveAll(array $handlers): array
     {
@@ -64,10 +64,11 @@ final class ScriptHandlers
             foreach (['requests', 'navigates', 'unbound'] as $list) {
                 $merged[$list] = [...$merged[$list], ...$one[$list]];
             }
+            $merged['limits'] = array_values(array_unique([...$merged['limits'], ...$one['limits']]));
             $merged['unresolved'] = $merged['unresolved'] !== null && $one['unresolved'] !== null ? $merged['unresolved'] : null;
         }
         if ($merged === null) {
-            return ['handler' => '', 'file' => '', 'line' => 0, 'requests' => [], 'navigates' => [], 'unbound' => [], 'unresolved' => 'no handler'];
+            return ['handler' => '', 'file' => '', 'line' => 0, 'requests' => [], 'navigates' => [], 'unbound' => [], 'unresolved' => 'no handler', 'limits' => []];
         }
         $requests = [];
         foreach ($merged['requests'] as $request) {
@@ -84,7 +85,7 @@ final class ScriptHandlers
 
     /**
      * @param  array{expr: N\Node, scope: Scope, event: string}  $handler
-     * @return array{handler: string, file: string, line: int, requests: array<int, array{route: string, verb: ?string, url: ?string, file: string, line: int, via: string[], possible: bool, how: string}>, navigates: array<int, array{url: string, file: string, line: int}>, unbound: array<int, array{lead: string, url: string, file: string, line: int}>, unresolved: ?string}
+     * @return array{handler: string, file: string, line: int, requests: array<int, array{route: string, verb: ?string, url: ?string, file: string, line: int, via: string[], possible: bool, how: string}>, navigates: array<int, array{url: string, file: string, line: int}>, unbound: array<int, array{lead: string, url: string, file: string, line: int}>, unresolved: ?string, limits: string[]}
      */
     public function resolve(array $handler): array
     {
@@ -97,16 +98,33 @@ final class ScriptHandlers
             'navigates' => [],
             'unbound' => [],
             'unresolved' => null,
+            'limits' => [],
+            'capped' => [],
         ];
         $callable = $this->callableOf($handler['expr'], $scope);
         if ($callable === null) {
             $out['unresolved'] = 'the handler is not a function this reader can find';
+            unset($out['capped']);
 
             return $out;
         }
         [$fn, $fnScope, $name, $possible, $how] = $callable;
         $visited = [];
         $this->walk($fn, $fnScope, $name !== null ? [$name] : [], $possible, $how, 0, $visited, $out);
+        // A function met at the depth cap whose calls no shallower way reached: what it calls is not known.
+        foreach ($out['capped'] as $id => [$fnName, $at]) {
+            $reached = false;
+            foreach ($visited[$id] ?? [] as $states) {
+                foreach ($states as [, $depth]) {
+                    $reached = $reached || $depth < $this->maxDepth;
+                }
+            }
+            if (! $reached) {
+                $out['limits'][] = "the handler is followed {$this->maxDepth} calls deep (handler_depth): what {$fnName} calls at {$at} is not followed";
+            }
+        }
+        unset($out['capped']);
+        $out['limits'] = array_values(array_unique($out['limits']));
         $out['requests'] = array_values($out['requests']);
         $out['navigates'] = array_values($out['navigates']);
         $out['unbound'] = array_values($out['unbound']);
@@ -254,19 +272,26 @@ final class ScriptHandlers
     }
 
     /**
+     * A function is walked again when a later way to it is surer or shallower than every earlier
+     * one: met first after a state change (possible) and then called by the handler itself, it is
+     * certain; met first at the depth cap and then one call away, what it calls is followed.
+     *
      * @param  string[]  $via
-     * @param  array<string, true>  $visited
+     * @param  array<int, array<string, array<int, array{0: bool, 1: int}>>>  $visited  function id => bindings => how it was walked (possible, depth)
      * @param  array<string,mixed>  $out
      * @param  array<string, array{0: string[], 1: bool}>  $bindings  the parameters of `$fn` the call gave one or more strings, and whether those are all it can be
      */
     private function walk(N\Node $fn, Scope $scope, array $via, bool $possible, string $how, int $depth, array &$visited, array &$out, array $bindings = []): void
     {
         ksort($bindings);
-        $id = spl_object_id($fn).'|'.json_encode($bindings);
-        if (isset($visited[$id])) {
-            return;
+        $id = spl_object_id($fn);
+        $bound = (string) json_encode($bindings);
+        foreach ($visited[$id][$bound] ?? [] as [$wasPossible, $wasDepth]) {
+            if ((! $wasPossible || $possible) && $wasDepth <= $depth) {
+                return;
+            }
         }
-        $visited[$id] = true;
+        $visited[$id][$bound][] = [$possible, $depth];
         $path = $scope->module->path;
         $from = ScriptSource::line($fn);
         $to = ScriptSource::endLine($fn);
@@ -308,11 +333,15 @@ final class ScriptHandlers
                 $out['unbound'][$request['lead'].'|'.$path.':'.$request['line']] = ['lead' => $request['lead'], 'url' => $request['url'], 'file' => $path, 'line' => $request['line']];
             }
         }
+        $skip = array_flip(array_column($later, 2));
         if ($depth >= $this->maxDepth) {
+            if ($this->callsOn($fn, $inner, $skip)) {
+                $out['capped'][$id] ??= [($via !== [] ? end($via) : 'the handler').'()', $path.':'.$from];
+            }
+
             return;
         }
 
-        $skip = array_flip(array_column($later, 2));
         $fn->traverse(function (N\Node $node) use ($inner, $via, $possible, $how, $depth, &$visited, &$out, $path, $skip, $bindings) {
             if (isset($skip[spl_object_id($node)])) {
                 return Traverser::DONT_TRAVERSE_CHILD_NODES;
@@ -352,6 +381,34 @@ final class ScriptHandlers
 
             return null;
         });
+    }
+
+    /**
+     * Whether `$fn` calls something the walk would follow: a function this reader finds, or a
+     * state setter.
+     *
+     * @param  array<int, int>  $skip  the functions inside `$fn` that do not run with it
+     */
+    private function callsOn(N\Node $fn, Scope $inner, array $skip): bool
+    {
+        $found = false;
+        $fn->traverse(function (N\Node $node) use ($inner, $skip, &$found) {
+            if (isset($skip[spl_object_id($node)])) {
+                return Traverser::DONT_TRAVERSE_CHILD_NODES;
+            }
+            if ($node instanceof N\CallExpression) {
+                $callee = ScriptMounts::unwrap($node->getCallee());
+                if ($this->setterOf($callee, $inner) !== null || ($callee instanceof N\Identifier || $callee instanceof N\MemberExpression) && $this->callableOf($callee, $inner) !== null) {
+                    $found = true;
+
+                    return Traverser::STOP_TRAVERSING;
+                }
+            }
+
+            return null;
+        });
+
+        return $found;
     }
 
     /** @param  array<int, array{0: int, 1: int, 2: int}>  $ranges */

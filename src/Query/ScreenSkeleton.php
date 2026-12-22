@@ -230,7 +230,29 @@ final class ScreenSkeleton
             'possible_routes' => $possible !== [] ? $possible : null,
             'navigates_to' => ($script['navigates'] ?? []) !== [] ? $script['navigates'] : null,
             'shown_when' => ($m['conditions'] ?? []) !== [] ? array_values((array) $m['conditions']) : null,
+            'limits' => ($limits = self::actionLimits($script)) !== [] ? $limits : null,
         ]);
+    }
+
+    /**
+     * What a script's handler leaves unknown, said on the action so the screen never reads as
+     * complete when it is not: a handler this reader cannot find, a request whose URL starts with
+     * a value it does not know, a call it did not follow.
+     *
+     * @param  array<string,mixed>  $script  the action's `script` meta
+     * @return string[]
+     */
+    private static function actionLimits(array $script): array
+    {
+        $out = [];
+        if (is_string($script['unresolved'] ?? null)) {
+            $out[] = $script['unresolved'];
+        }
+        foreach ((array) ($script['unbound'] ?? []) as $unbound) {
+            $out[] = "a request's URL starts with a value this reader does not know: {$unbound}";
+        }
+
+        return [...$out, ...array_values((array) ($script['limits'] ?? []))];
     }
 
     /**

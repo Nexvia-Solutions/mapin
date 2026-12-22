@@ -611,7 +611,8 @@ final class FunctionalLayer
 
     /**
      * What is kept on the action node of what its handlers do: the handler, where the browser is
-     * sent, and the requests whose URL depends on a value this reader could not know.
+     * sent, the requests whose URL depends on a value this reader could not know, and what it did
+     * not follow (`limits`).
      *
      * @param  array<string,mixed>  $script
      * @return array<string,mixed>
@@ -624,6 +625,7 @@ final class FunctionalLayer
             'navigates' => array_values(array_unique(array_column($script['navigates'], 'url'))),
             'unbound' => array_values(array_unique(array_map(static fn (array $u): string => '${'.$u['lead'].'}'.$u['url'].' at '.$u['file'].':'.$u['line'], $script['unbound']))),
             'unresolved' => $script['unresolved'],
+            'limits' => array_values($script['limits'] ?? []),
         ], static fn ($v): bool => $v !== null && $v !== []);
     }
 
