@@ -20,6 +20,7 @@ All notable changes to this project are documented here. Format loosely follows
 
 ### Fixed
 
+- A view that names a script only in a comment (`{{-- drawn by OrderList.jsx --}}`, `// as in OrderList.jsx`) no longer gets the limit "the view loads OrderList.jsx: what that script draws is not read".
 - A screen's `connections` missed every plain link of its Blade views (`<a href="{{ route('orders.index') }}">`): the link is stored from the view's file node and the skeleton looked for it from the view node, so `links_to` and `reached_from` only had the screens a button or a form goes to. They have the links too now, as SPEC.md section 4.5 says. Each skeleton with such a link gets a new fingerprint.
 - `mapin:install-hooks` run in a linked worktree wrote its hooks to `.git/worktrees/<name>/hooks`, which git never runs, so the graph silently stopped updating. It now asks git where the hooks go (`--git-path hooks`), which also follows `core.hooksPath`.
 - A project file that makes a Closure out of a method, a static method or a function

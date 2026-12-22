@@ -193,7 +193,10 @@ final class SurfaceReader
      */
     private function withScriptDrawn(array $limits, string $source, array $read = []): array
     {
-        if (preg_match_all('/[\w\/.\-]+\.(?:jsx|tsx|vue)\b/', $source, $m) > 0) {
+        // A name in a comment (`{{-- drawn by OrderList.jsx --}}`, `// as in OrderList.jsx`) is
+        // no script the view loads.
+        $code = (string) preg_replace(['/\{\{--.*?--\}\}/s', '/<!--.*?-->/s', '#/\*.*?\*/#s', '#(?<![:\'"\w\\\\/])//[^\n]*#'], ' ', $source);
+        if (preg_match_all('/[\w\/.\-]+\.(?:jsx|tsx|vue)\b/', $code, $m) > 0) {
             $entries = array_unique($m[0]);
             // `OrderList.jsx` in a comment and the full path in the code are one entry point.
             $entries = array_filter($entries, static fn (string $e): bool => count(array_filter($entries, static fn (string $o): bool => $o !== $e && str_ends_with($o, '/'.$e))) === 0);
