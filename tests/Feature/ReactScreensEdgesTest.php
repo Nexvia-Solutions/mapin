@@ -247,3 +247,28 @@ JSX);
     // A spread this reader cannot read may give any prop: the button is there, under its condition.
     expect(edgeAction($skeleton, 'Unread spread')['shown_when'] ?? null)->toBe(['onOpen']);
 });
+
+it('mounts each root on the element its own block names', function () {
+    $main = <<<'JSX'
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import PlantList, { Other } from './PlantList';
+document.addEventListener('DOMContentLoaded', () => {
+    {
+        const el = document.getElementById('not-here');
+        if (el) createRoot(el).render(<PlantList />);
+    }
+    {
+        const el = document.getElementById('other-app');
+        if (el) createRoot(el).render(<Other />);
+    }
+});
+JSX;
+    $skeleton = edgeScreen(
+        "export function Other() { return <button type=\"button\">Other button</button>; }\nexport default function PlantList() { return <button type=\"button\">List button</button>; }\n",
+        $main,
+        '<div id="plants-app"></div><div id="other-app"></div>',
+    );
+
+    expect(array_column($skeleton['actions'], 'label'))->toBe(['Other button']);
+});

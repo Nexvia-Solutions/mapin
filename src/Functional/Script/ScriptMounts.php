@@ -64,7 +64,7 @@ final class ScriptMounts
                 return;
             }
             $around = self::conditionsAround($node, $scope, $ifs, $module, $elementExpr);
-            foreach (self::candidates($name, $scope, $module) as [$component, $condition]) {
+            foreach (self::candidates($name, $scope, $module, $node) as [$component, $condition]) {
                 $all = array_values(array_filter([...$around, $condition]));
                 $mounts[] = ['element' => $element, 'line' => ScriptSource::line($node), 'component' => $component, 'condition' => $all !== [] ? implode(' && ', $all) : null, 'props' => $opening];
             }
@@ -152,18 +152,16 @@ final class ScriptMounts
             return null;
         }
         if ($expr instanceof N\Identifier && $depth < 3) {
-            foreach ([$scope, $program] as $where) {
-                $init = self::initOf($expr->getName(), $where);
-                if ($init !== null) {
-                    return self::elementId($init, $scope, $program, $depth + 1);
-                }
+            // The declaration this use reads: two blocks with their own `const el` mount on their own element.
+            $init = self::initBefore($expr->getName(), $scope, $expr) ?? self::initOf($expr->getName(), $program);
+            if ($init !== null) {
+                return self::elementId($init, $scope, $program, $depth + 1);
             }
         }
 
         return null;
     }
 
-    /** The value a `const`/`let`/`var` of this name is first given in `$where`, not inside a nested function. */
     /**
      * The value `$name` holds where `$use` reads it: the closest declaration before it in a block
      * that holds the use. Several `try { const root = createRoot(a); root.render(...) }` in one
@@ -209,6 +207,7 @@ final class ScriptMounts
         return $best;
     }
 
+    /** The value a `const`/`let`/`var` of this name is first given in `$where`, not inside a nested function. */
     public static function initOf(string $name, N\Node $where): ?N\Node
     {
         $found = null;
@@ -235,12 +234,12 @@ final class ScriptMounts
      *
      * @return array<int, array{0: string, 1: ?string}>
      */
-    private static function candidates(string $name, N\Node $scope, ScriptModule $module): array
+    private static function candidates(string $name, N\Node $scope, ScriptModule $module, N\Node $use): array
     {
         if (str_contains($name, '.') || isset($module->top[$name]) && ! $module->top[$name] instanceof N\Identifier || isset($module->imports[$name])) {
             return [[$name, null]];
         }
-        $init = self::initOf($name, $scope);
+        $init = self::initBefore($name, $scope, $use) ?? self::initOf($name, $scope);
         if (! $init instanceof N\Identifier) {
             return [[$name, null]];
         }
