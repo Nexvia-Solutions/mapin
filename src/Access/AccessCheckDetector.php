@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin\Access;
 
+use Mapin\Extract\Php\Calls;
 use PhpParser\Error;
 use PhpParser\Node;
 use PhpParser\Parser;
@@ -106,6 +107,10 @@ final class AccessCheckDetector
     {
         // Every constant this call reads, its action included, is a dependency of the checks it yields.
         $this->reads = [];
+        if (Calls::makesClosure($node)) {
+            // `$this->authorize(...)` makes a Closure: nothing is checked where it is written.
+            return [];
+        }
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             return $this->fromMethodCall($node, $typeOf, $print);
         }
@@ -127,7 +132,7 @@ final class AccessCheckDetector
      */
     public function controllerMiddleware(Node $node, callable $print): ?array
     {
-        if (! $node instanceof Node\Expr\MethodCall || ! $node->name instanceof Node\Identifier) {
+        if (! $node instanceof Node\Expr\MethodCall || ! $node->name instanceof Node\Identifier || Calls::makesClosure($node)) {
             return null;
         }
         $this->reads = [];
@@ -135,7 +140,7 @@ final class AccessCheckDetector
         $except = [];
         $call = $node;
         while ($call instanceof Node\Expr\MethodCall && $call->name instanceof Node\Identifier && in_array(strtolower($call->name->toString()), ['only', 'except'], true)) {
-            [$names] = $this->literals($call->args[0]->value ?? null);
+            [$names] = $this->literals((Calls::args($call)[0] ?? null)?->value);
             if (strtolower($call->name->toString()) === 'only') {
                 $only = $names;
             } else {
@@ -143,12 +148,12 @@ final class AccessCheckDetector
             }
             $call = $call->var;
         }
-        if (! $call instanceof Node\Expr\MethodCall || ! $call->name instanceof Node\Identifier || strtolower($call->name->toString()) !== 'middleware' || ! $this->isThis($call->var)) {
+        if (! $call instanceof Node\Expr\MethodCall || ! $call->name instanceof Node\Identifier || strtolower($call->name->toString()) !== 'middleware' || ! $this->isThis($call->var) || Calls::makesClosure($call)) {
             return null;
         }
 
         $checks = [];
-        $value = $call->args[0]->value ?? null;
+        $value = (Calls::args($call)[0] ?? null)?->value;
         foreach ($value instanceof Node\Expr\Array_ ? $value->items : [new Node\ArrayItem($value ?? new Node\Scalar\String_(''))] as $item) {
             $expr = $item->value ?? null;
             if ($expr instanceof Node\Scalar\String_) {
@@ -192,19 +197,19 @@ final class AccessCheckDetector
         $line = $node->getStartLine();
 
         if ($this->isThis($node->var) && in_array($name, ['authorize', 'authorizeforuser'], true)) {
-            return $this->abilityChecks($node->args, $name === 'authorizeforuser' ? 1 : 0, AccessCheck::KIND_PERMISSION, 'authorize', $line, $print, model: true);
+            return $this->abilityChecks(Calls::args($node), $name === 'authorizeforuser' ? 1 : 0, AccessCheck::KIND_PERMISSION, 'authorize', $line, $print, model: true);
         }
         if (in_array($name, self::GATE_METHODS, true) && $this->isGateReceiver($node->var, $typeOf)) {
-            return $this->abilityChecks($node->args, 0, AccessCheck::KIND_PERMISSION, $name === 'authorize' ? 'authorize' : 'gate', $line, $print, model: true);
+            return $this->abilityChecks(Calls::args($node), 0, AccessCheck::KIND_PERMISSION, $name === 'authorize' ? 'authorize' : 'gate', $line, $print, model: true);
         }
         if (in_array($name, self::CAN_METHODS, true)) {
-            return $this->abilityChecks($node->args, 0, AccessCheck::KIND_PERMISSION, 'can', $line, $print, model: true);
+            return $this->abilityChecks(Calls::args($node), 0, AccessCheck::KIND_PERMISSION, 'can', $line, $print, model: true);
         }
         if (in_array($name, self::SPATIE_PERMISSION_METHODS, true)) {
-            return $this->abilityChecks($node->args, 0, AccessCheck::KIND_PERMISSION, 'spatie_permission', $line, $print);
+            return $this->abilityChecks(Calls::args($node), 0, AccessCheck::KIND_PERMISSION, 'spatie_permission', $line, $print);
         }
         if (in_array($name, self::SPATIE_ROLE_METHODS, true)) {
-            return $this->abilityChecks($node->args, 0, AccessCheck::KIND_ROLE, 'spatie_role', $line, $print, splitPipes: true);
+            return $this->abilityChecks(Calls::args($node), 0, AccessCheck::KIND_ROLE, 'spatie_role', $line, $print, splitPipes: true);
         }
 
         return $this->configuredChecks($name, null, $node, $print);
@@ -223,10 +228,10 @@ final class AccessCheckDetector
 
         if ($classLower === self::GATE_FACADE) {
             if (in_array($name, self::GATE_METHODS, true)) {
-                return $this->abilityChecks($node->args, 0, AccessCheck::KIND_PERMISSION, $name === 'authorize' ? 'authorize' : 'gate', $line, $print, model: true);
+                return $this->abilityChecks(Calls::args($node), 0, AccessCheck::KIND_PERMISSION, $name === 'authorize' ? 'authorize' : 'gate', $line, $print, model: true);
             }
             if ($name === 'define') {
-                return $this->abilityChecks($node->args, 0, AccessCheck::KIND_DEFINE, 'gate_define', $line, $print);
+                return $this->abilityChecks(Calls::args($node), 0, AccessCheck::KIND_DEFINE, 'gate_define', $line, $print);
             }
 
             return [];
@@ -239,13 +244,12 @@ final class AccessCheckDetector
      * @param  Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|Node\Expr\StaticCall|Node\Expr\FuncCall  $call
      * @return AccessCheck[]
      */
-    private function configuredChecks(string $name, ?string $classLower, Node $call, callable $print): array
+    private function configuredChecks(string $name, ?string $classLower, Node\Expr\CallLike $call, callable $print): array
     {
         if (! isset($this->configured[$name])) {
             return [];
         }
-        /** @var Node\Arg[] $args */
-        $args = $call->args;
+        $args = Calls::args($call);
         $result = [];
         foreach ($this->configured[$name] as $declared) {
             if ($declared['class'] !== null && $declared['class'] !== $classLower) {
@@ -337,9 +341,9 @@ final class AccessCheckDetector
         }
         if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name && strtolower($expr->name->toString()) === 'array_merge') {
             $names = [];
-            $complete = $expr->args !== [];
-            foreach ($expr->args as $arg) {
-                [$inner, $ok] = $arg instanceof Node\Arg ? $this->literals($arg->value, $splitPipes, $context, $depth + 1) : [[], false];
+            $complete = Calls::args($expr) !== [];
+            foreach (Calls::args($expr) as $arg) {
+                [$inner, $ok] = $this->literals($arg->value, $splitPipes, $context, $depth + 1);
                 $names = [...$names, ...$inner];
                 $complete = $complete && $ok;
             }
@@ -401,7 +405,7 @@ final class AccessCheckDetector
     private function isGateReceiver(Node\Expr $receiver, callable $typeOf): bool
     {
         if ($receiver instanceof Node\Expr\FuncCall && $receiver->name instanceof Node\Name && strtolower($receiver->name->toString()) === 'app') {
-            $arg = $receiver->args[0]->value ?? null;
+            $arg = (Calls::args($receiver)[0] ?? null)?->value;
 
             return $arg instanceof Node\Expr\ClassConstFetch && $arg->class instanceof Node\Name
                 && in_array(strtolower(ltrim($arg->class->toString(), '\\')), self::GATE_FQCNS, true);

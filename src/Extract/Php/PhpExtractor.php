@@ -40,6 +40,9 @@ final class PhpExtractor implements Extractor
     /** @var array<string, array<string, ?string>> relativePath => function name => return type */
     private array $functionMetas = [];
 
+    /** @var array<string, true> files whose declarations could not be read: left out like an unparseable one */
+    private array $unreadable = [];
+
     public function __construct()
     {
         $this->parser = (new ParserFactory)->createForNewestSupportedVersion();
@@ -66,20 +69,36 @@ final class PhpExtractor implements Extractor
             return new Fragment;
         }
 
+        // A visitor that fails on this file is stopped there instead of stopping the build
+        // (GuardedVisitor): declarations read halfway are dropped with the file, as for a parse
+        // error; facts read halfway are dropped and the declarations kept.
+        unset($this->unreadable[$file->relativePath]);
         $declarations = new DeclarationVisitor($file->relativePath, $file->isProject);
         $facts = new MethodFactsVisitor;
+        $guardedDeclarations = new GuardedVisitor($declarations);
+        $guardedFacts = new GuardedVisitor($facts);
         $traverser = new NodeTraverser;
         $traverser->addVisitor(new NameResolver);
-        $traverser->addVisitor($declarations);
+        $traverser->addVisitor($guardedDeclarations);
         if ($file->isProject) {
-            $traverser->addVisitor($facts);
+            $traverser->addVisitor($guardedFacts);
         }
         $traverser->traverse($stmts);
 
+        $failed = $guardedDeclarations->warning($file->relativePath);
+        if ($failed !== null) {
+            $this->unreadable[$file->relativePath] = true;
+            unset($this->classMetas[$file->relativePath], $this->functionMetas[$file->relativePath]);
+
+            return new Fragment(warnings: [$failed]);
+        }
         $this->classMetas[$file->relativePath] = $declarations->classes;
         $this->functionMetas[$file->relativePath] = $declarations->functions;
 
-        return $this->buildFragment($file, $declarations, $facts->facts);
+        $fragment = $this->buildFragment($file, $declarations, $guardedFacts->failure === null ? $facts->facts : []);
+        $factsFailed = $guardedFacts->warning($file->relativePath);
+
+        return $factsFailed === null ? $fragment : new Fragment($fragment->nodes, $fragment->edges, [...$fragment->warnings, $factsFailed]);
     }
 
     /**
@@ -90,7 +109,7 @@ final class PhpExtractor implements Extractor
      */
     public function statementsFor(SourceFile $file): ?array
     {
-        if ($file->lang !== 'php') {
+        if ($file->lang !== 'php' || isset($this->unreadable[$file->relativePath])) {
             return null;
         }
 

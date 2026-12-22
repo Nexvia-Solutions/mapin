@@ -304,7 +304,7 @@ final class BuildRunner
 
         $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['authorization']['calls'] ?? [])), $this->authUsers($ctx, $index));
 
-        $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved): void {
+        $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved, &$warnings): void {
             // Pass 2: resolve each file's calls/instantiates/etc, but still don't look up target
             // node IDs yet - an extraNode (view, table, component) created while resolving one
             // file could be the target of an edge from a file resolved earlier in this same loop.
@@ -352,6 +352,7 @@ final class BuildRunner
                 if ($stmts !== null) {
                     $resolved = $resolver->resolveFile($file->relativePath, $stmts);
                     $edges = array_merge($edges, $resolved['edges']);
+                    $warnings = [...$warnings, ...$resolved['warnings']];
                     $unresolved = $bladeExtractor instanceof BladeExtractor && $file->lang === 'blade'
                         ? $bladeExtractor->filterRuntimeNoise($resolved['unresolved'])
                         : $resolved['unresolved'];
