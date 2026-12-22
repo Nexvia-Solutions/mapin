@@ -90,12 +90,6 @@ final class ScriptScreens
         return ['entries' => array_keys($entries), 'named' => array_values(array_unique([...array_keys($entries), ...$named, ...$this->tree->drawnModules()])), 'drawn' => $drawn, 'limits' => [...$limits, ...$this->tree->limits()]];
     }
 
-    /** @return array<string, int> components of a package drawn as a tag, by name */
-    public function packageComponents(): array
-    {
-        return $this->tree?->packageComponents() ?? [];
-    }
-
     /**
      * What a drawn control's handlers reach, by the handler ids the extractor read off it.
      *

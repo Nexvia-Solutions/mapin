@@ -284,3 +284,19 @@ it('does not draw a script the view only names in a comment', function () {
     expect(array_column($skeleton['actions'], 'label'))->toBe(['New'])
         ->and(implode(' ', array_column($skeleton['limits'] ?? [], 'detail')))->not->toContain('old.jsx');
 });
+
+it('says when a component the project imports is not found, and not for one from a package', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+import Missing from './NotThere';
+import { NoSuchPart } from './ui';
+import Picker from 'some-picker';
+export default function PlantList() {
+    return (<div><Missing /><NoSuchPart /><Picker /><button type="button">Kept</button></div>);
+}
+JSX);
+
+    $details = implode("\n", array_column($skeleton['limits'] ?? [], 'detail'));
+    expect($details)->toContain('Missing')->toContain('./NotThere')
+        ->toContain('NoSuchPart')
+        ->not->toContain('some-picker');
+});

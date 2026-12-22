@@ -56,9 +56,6 @@ final class JsxTree
     /** @var array<string, array{kind: string, detail: string}> */
     private array $limits = [];
 
-    /** @var array<string, int> */
-    private array $packageComponents = [];
-
     /** The key a spread this reader cannot read leaves among the props: any prop may have been given. */
     private const OPEN_PROPS = '...';
 
@@ -84,12 +81,6 @@ final class JsxTree
     public function limits(): array
     {
         return array_values($this->limits);
-    }
-
-    /** @return array<string, int> components drawn as a tag because they come from a package */
-    public function packageComponents(): array
-    {
-        return $this->packageComponents;
     }
 
     /** Draws what `render(<Component ...props />)` mounts, inside the element it mounts on. */
@@ -555,7 +546,7 @@ final class JsxTree
             $this->limit('depth:'.$name, "the component {$name} is nested more than {$this->maxDepth} components deep: it is not drawn");
         }
         if ($resolved === null) {
-            $this->packageComponents[$name] = ($this->packageComponents[$name] ?? 0) + 1;
+            $this->notFound($name, $scope);
         }
         // A component this reader does not draw stays a tag, with its literal props as attributes.
         $attrs = $this->attributes($attributes, $scope, $name);
@@ -668,6 +659,40 @@ final class JsxTree
         }
 
         return $this->componentOf($found['node'], $found['scope'], $hops);
+    }
+
+    /**
+     * Why a component name of the project is not drawn: imported from a file that is not there or
+     * does not export it, through an alias this reader does not follow, or declared nowhere. A
+     * component a package exports stays a tag without a limit: the screen reads it by its kind
+     * (`functional.components`), as a Blade component.
+     */
+    private function notFound(string $name, Scope $scope): void
+    {
+        $local = explode('.', $name, 2)[0];
+        $found = $scope->lookup($local, $this->modules);
+        $import = $scope->module->imports[$local] ?? null;
+        $where = $scope->module->path;
+        if (isset($found['import']) && $import !== null) {
+            $spec = $import['spec'];
+            $relative = str_starts_with($spec, '.') || str_starts_with($spec, '/');
+            if ($relative && $found['import']['module'] === $spec) {
+                $this->limit('missing:'.$where.':'.$local, "{$name} is imported from {$spec} in {$where}, which is not found: it is not drawn");
+            } elseif ($relative && $found['import']['name'] !== '*') {
+                $this->limit('missing:'.$where.':'.$local, "{$found['import']['module']} does not export {$import['imported']}, which {$where} imports as {$local}: it is not drawn");
+            } elseif ($relative) {
+                $this->limit('missing:'.$where.':'.$name, "{$found['import']['module']} does not export ".explode('.', $name, 2)[1].", which {$where} uses as {$name}: it is not drawn");
+            } elseif (preg_match('#^[@~\#]/#', $spec) === 1) {
+                $this->limit('missing:'.$where.':'.$local, "{$name} is imported from {$spec} in {$where}, through an alias this reader does not follow: it is not drawn");
+            }
+
+            return;
+        }
+        if ($found === null) {
+            $this->limit('missing:'.$where.':'.$local, "{$name} is not declared or imported in {$where}: it is not drawn");
+        } elseif (isset($found['node']) && ! isset($found['prop'])) {
+            $this->limit('missing:'.$where.':'.$local, "{$name} stands for {$scope->module->text->text($found['node'], 60)} in {$where}, which this reader does not follow to a component: it is not drawn");
+        }
     }
 
     /** @return ?array{fn: N\Node, scope: Scope, class: bool} */
