@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-22
+
 ### Fixed
 
 - A project file that makes a Closure out of a method, a static method or a function
@@ -599,7 +601,8 @@ explicit `axios.get`/`axios.post` verb in favor of guessing from the URL alone; 
 own CI, which had never actually been run against real GitHub infrastructure until this release
 was being prepared, and needed three separate real fixes once it was.
 
-[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.7.0...main
+[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.7.1...main
+[0.7.1]: https://github.com/Nexvia-Solutions/mapin/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.4.0...v0.5.0
