@@ -35,20 +35,29 @@ final class ScriptHandlers
     /** Calls that keep a function for later: a listener, a subscription, a timer that repeats. */
     private const LATER = '/^(?:addEventListener|removeEventListener|setInterval|subscribe|listen|watch|on|once|on[A-Z]\w*)$/';
 
-    /** @var array<string, array{0: string[], 1: bool}|null> the strings an argument name holds, by node and scope */
-    private array $namedValues = [];
+    /*
+     * What is remembered of a node is kept with the node: a module the memory budget drops takes
+     * its entries with it, so a node parsed later never reads what another one held.
+     */
 
-    /** @var array<int, array<string, true>> by function node */
-    private array $leadParams = [];
+    /** @var \WeakMap<Scope, array<int, array{0: string[], 1: bool}|null>> scope => argument node id => the strings it holds (the scope keeps its module, and so the node, alive) */
+    private \WeakMap $namedValues;
 
-    /** @var array<int, array<int, array{0: N\Node, 1: string[]}>> component function id => its effects and what they watch */
-    private array $effects = [];
+    /** @var \WeakMap<N\Node, array<string, true>> function node => the names in front of its requests' URLs */
+    private \WeakMap $leadParams;
+
+    /** @var \WeakMap<N\Node, array<int, array{0: N\Node, 1: string[]}>> component function => its effects and what they watch */
+    private \WeakMap $effects;
 
     public function __construct(
         private readonly ScriptModules $modules,
         private readonly ScriptRequests $requests,
         private readonly int $maxDepth = 4,
-    ) {}
+    ) {
+        $this->namedValues = new \WeakMap;
+        $this->leadParams = new \WeakMap;
+        $this->effects = new \WeakMap;
+    }
 
     /**
      * Every handler of one element (`onMouseDown` and `onClick`), merged: what any of them reaches.
@@ -115,12 +124,13 @@ final class ScriptHandlers
             return $out;
         }
         [$fn, $fnScope, $name, $possible, $how] = $callable;
-        $visited = [];
+        /** @var \WeakMap<N\Node, array<string, array<int, array{0: bool, 1: int}>>> $visited */
+        $visited = new \WeakMap;
         $this->walk($fn, $fnScope, $name !== null ? [$name] : [], $possible, $how, 0, $visited, $out);
         // A function met at the depth cap whose calls no shallower way reached: what it calls is not known.
-        foreach ($out['capped'] as $id => [$fnName, $at]) {
+        foreach ($out['capped'] as [$cappedFn, $fnName, $at]) {
             $reached = false;
-            foreach ($visited[$id] ?? [] as $states) {
+            foreach ($visited[$cappedFn] ?? [] as $states) {
                 foreach ($states as [, $depth]) {
                     $reached = $reached || $depth < $this->maxDepth;
                 }
@@ -283,21 +293,23 @@ final class ScriptHandlers
      * certain; met first at the depth cap and then one call away, what it calls is followed.
      *
      * @param  string[]  $via
-     * @param  array<int, array<string, array<int, array{0: bool, 1: int}>>>  $visited  function id => bindings => how it was walked (possible, depth)
+     * @param  \WeakMap<N\Node, array<string, array<int, array{0: bool, 1: int}>>>  $visited  function => bindings => how it was walked (possible, depth)
      * @param  array<string,mixed>  $out
      * @param  array<string, array{0: string[], 1: bool}>  $bindings  the parameters of `$fn` the call gave one or more strings, and whether those are all it can be
      */
-    private function walk(N\Node $fn, Scope $scope, array $via, bool $possible, string $how, int $depth, array &$visited, array &$out, array $bindings = []): void
+    private function walk(N\Node $fn, Scope $scope, array $via, bool $possible, string $how, int $depth, \WeakMap $visited, array &$out, array $bindings = []): void
     {
         ksort($bindings);
         $id = spl_object_id($fn);
         $bound = (string) json_encode($bindings);
-        foreach ($visited[$id][$bound] ?? [] as [$wasPossible, $wasDepth]) {
+        $walked = $visited[$fn] ?? [];
+        foreach ($walked[$bound] ?? [] as [$wasPossible, $wasDepth]) {
             if ((! $wasPossible || $possible) && $wasDepth <= $depth) {
                 return;
             }
         }
-        $visited[$id][$bound][] = [$possible, $depth];
+        $walked[$bound][] = [$possible, $depth];
+        $visited[$fn] = $walked;
         $path = $scope->module->path;
         $from = ScriptSource::line($fn);
         $to = ScriptSource::endLine($fn);
@@ -342,13 +354,13 @@ final class ScriptHandlers
         $skip = array_flip(array_column($later, 2));
         if ($depth >= $this->maxDepth) {
             if ($this->callsOn($fn, $inner, $skip)) {
-                $out['capped'][$id] ??= [($via !== [] ? end($via) : 'the handler').'()', $path.':'.$from];
+                $out['capped'][$id] ??= [$fn, ($via !== [] ? end($via) : 'the handler').'()', $path.':'.$from];
             }
 
             return;
         }
 
-        $fn->traverse(function (N\Node $node) use ($inner, $via, $possible, $how, $depth, &$visited, &$out, $path, $skip, $bindings) {
+        $fn->traverse(function (N\Node $node) use ($inner, $via, $possible, $how, $depth, $visited, &$out, $path, $skip, $bindings) {
             if (isset($skip[spl_object_id($node)])) {
                 return Traverser::DONT_TRAVERSE_CHILD_NODES;
             }
@@ -387,10 +399,10 @@ final class ScriptHandlers
      *
      * @param  array{0: string, 1: Scope, 2: string}  $setter
      * @param  string[]  $via
-     * @param  array<int, array<string, array<int, array{0: bool, 1: int}>>>  $visited
+     * @param  \WeakMap<N\Node, array<string, array<int, array{0: bool, 1: int}>>>  $visited
      * @param  array<string,mixed>  $out
      */
-    private function toEffects(array $setter, array $via, int $depth, array &$visited, array &$out): void
+    private function toEffects(array $setter, array $via, int $depth, \WeakMap $visited, array &$out): void
     {
         [$state, $owner, $setterName] = $setter;
         $component = $owner->component();
@@ -412,10 +424,10 @@ final class ScriptHandlers
      * inline one does not.
      *
      * @param  string[]  $via
-     * @param  array<int, array<string, array<int, array{0: bool, 1: int}>>>  $visited
+     * @param  \WeakMap<N\Node, array<string, array<int, array{0: bool, 1: int}>>>  $visited
      * @param  array<string,mixed>  $out
      */
-    private function passedOn(N\CallExpression $call, Scope $inner, array $via, bool $possible, string $how, int $depth, array &$visited, array &$out): void
+    private function passedOn(N\CallExpression $call, Scope $inner, array $via, bool $possible, string $how, int $depth, \WeakMap $visited, array &$out): void
     {
         $callee = ScriptMounts::unwrap($call->getCallee());
         $runner = match (true) {
@@ -498,19 +510,19 @@ final class ScriptHandlers
      */
     private function leadParams(N\Function_ $fn, string $path): array
     {
-        $id = spl_object_id($fn);
-        if (! isset($this->leadParams[$id])) {
+        if (! isset($this->leadParams[$fn])) {
             $from = ScriptSource::line($fn);
             $to = ScriptSource::endLine($fn);
-            $this->leadParams[$id] = [];
+            $names = [];
             foreach ($this->requests->prefixedIn($path) as $request) {
                 if ($request['line'] >= $from && $request['line'] <= $to) {
-                    $this->leadParams[$id][explode('.', $request['lead'])[0]] = true;
+                    $names[explode('.', $request['lead'])[0]] = true;
                 }
             }
+            $this->leadParams[$fn] = $names;
         }
 
-        return $this->leadParams[$id];
+        return $this->leadParams[$fn];
     }
 
     /**
@@ -553,15 +565,17 @@ final class ScriptHandlers
                 // the callee's URL is each of them. Only a name, and only paths: an id, a state or
                 // a label passed along is no prefix, and binding it would walk the callee once per
                 // value for nothing.
-                $memo = spl_object_id($given).'|'.spl_object_id($scope);
-                if (! array_key_exists($memo, $this->namedValues)) {
+                $known = $this->namedValues[$scope] ?? [];
+                $memo = spl_object_id($given);
+                if (! array_key_exists($memo, $known)) {
                     $whole = true;
                     $values = array_values(array_unique($this->valuesOf($given, $scope, [], $whole, 0)));
                     $paths = $values !== [] && array_filter($values, static fn (string $v): bool => preg_match('#^(/|https?://)#', $v) !== 1) === [];
-                    $this->namedValues[$memo] = $paths ? [$values, $whole] : null;
+                    $known[$memo] = $paths ? [$values, $whole] : null;
+                    $this->namedValues[$scope] = $known;
                 }
-                if ($this->namedValues[$memo] !== null) {
-                    $bound[$param->getName()] = $this->namedValues[$memo];
+                if ($known[$memo] !== null) {
+                    $bound[$param->getName()] = $known[$memo];
                 }
             }
         }
@@ -935,9 +949,8 @@ final class ScriptHandlers
      */
     private function effectsOf(N\Node $component): array
     {
-        $id = spl_object_id($component);
-        if (isset($this->effects[$id])) {
-            return $this->effects[$id];
+        if (isset($this->effects[$component])) {
+            return $this->effects[$component];
         }
         $list = [];
         $component->traverse(function (N\Node $node) use (&$list) {
@@ -963,6 +976,6 @@ final class ScriptHandlers
             return null;
         });
 
-        return $this->effects[$id] = $list;
+        return $this->effects[$component] = $list;
     }
 }

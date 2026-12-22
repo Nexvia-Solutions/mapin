@@ -64,13 +64,15 @@ final class JsxTree
 
     private int $nodes = 0;
 
-    /** @var array<int, bool> */
-    private array $jsxCache = [];
+    /** @var \WeakMap<N\Node, bool> whether a node has JSX in it, kept with the node */
+    private \WeakMap $jsxCache;
 
     public function __construct(
         private readonly ScriptModules $modules,
         private readonly int $maxDepth = 16,
-    ) {}
+    ) {
+        $this->jsxCache = new \WeakMap;
+    }
 
     /** @return array<int, array{kind: string, detail: string}> */
     public function limits(): array
@@ -1106,9 +1108,8 @@ final class JsxTree
     /** Whether there is JSX in a node (not counting functions nested in it, when it is not one). */
     private function hasJsx(N\Node $node): bool
     {
-        $id = spl_object_id($node);
-        if (isset($this->jsxCache[$id])) {
-            return $this->jsxCache[$id];
+        if (isset($this->jsxCache[$node])) {
+            return $this->jsxCache[$node];
         }
         $found = false;
         $node->traverse(function (N\Node $n) use (&$found) {
@@ -1121,7 +1122,7 @@ final class JsxTree
             return null;
         });
 
-        return $this->jsxCache[$id] = $found;
+        return $this->jsxCache[$node] = $found;
     }
 
     private function limit(string $key, string $detail): void

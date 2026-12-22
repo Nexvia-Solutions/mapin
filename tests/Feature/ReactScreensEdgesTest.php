@@ -135,3 +135,19 @@ JSX);
     expect($calm['route'] ?? null)->toBeNull()
         ->and($calm['possible_routes'] ?? [])->toBe(['route:POST /garden/plants']);
 });
+
+it('reads the same screens when the memory budget drops every module between reads', function () {
+    $read = function (): array {
+        Artisan::call('mapin:build', ['--full' => true]);
+        Artisan::call('mapin:skeleton', ['screen' => 'plants.index', '--json' => true]);
+        $skeleton = json_decode(Artisan::output(), true)['result'];
+        unset($skeleton['graph']);
+
+        return $skeleton;
+    };
+    $whole = $read();
+    config(['mapin.functional.scripts.memory_budget' => 1]);
+
+    expect($read())->toBe($whole)
+        ->and(count($whole['actions']))->toBeGreaterThan(3);
+});

@@ -17,11 +17,13 @@ use Peast\Traverser;
  */
 final class Scope
 {
-    /** @var array<int, array<string, N\Node>> function node id => name => what its body declares it as */
-    private static array $declared = [];
-
-    /** @var array<int, array<string, string>> function node id => state variable => its setter (`const [x, setX] = useState()`) */
-    private static array $setters = [];
+    /**
+     * What each function's body declares, kept while the function is: a module the memory budget
+     * drops takes its entries with it, and a node parsed later never reads another one's.
+     *
+     * @var ?\WeakMap<N\Node, array{names: array<string, N\Node>, setters: array<string, string>}>
+     */
+    private static ?\WeakMap $declared = null;
 
     /**
      * @param  array<string, Prop>  $props  local name => what the caller gave for it (the destructured props)
@@ -67,7 +69,7 @@ final class Scope
 
     public static function reset(): void
     {
-        self::$declared = self::$setters = [];
+        self::$declared = null;
     }
 
     public function inner(N\Node $function, int $loops): self
@@ -128,8 +130,7 @@ final class Scope
     {
         for ($s = $this; $s !== null; $s = $s->outer) {
             if ($s->function !== null) {
-                $s->declared();
-                $state = array_search($setter, self::$setters[spl_object_id($s->function)] ?? [], true);
+                $state = array_search($setter, $s->body()['setters'], true);
                 if ($state !== false) {
                     return (string) $state;
                 }
@@ -171,13 +172,19 @@ final class Scope
     /** @return array<string, N\Node> */
     private function declared(): array
     {
+        return $this->body()['names'];
+    }
+
+    /** @return array{names: array<string, N\Node>, setters: array<string, string>} */
+    private function body(): array
+    {
         $fn = $this->function;
         if ($fn === null) {
-            return [];
+            return ['names' => [], 'setters' => []];
         }
-        $id = spl_object_id($fn);
-        if (isset(self::$declared[$id])) {
-            return self::$declared[$id];
+        self::$declared ??= new \WeakMap;
+        if (isset(self::$declared[$fn])) {
+            return self::$declared[$fn];
         }
         $names = [];
         $setters = [];
@@ -215,9 +222,8 @@ final class Scope
                 return null;
             });
         }
-        self::$setters[$id] = $setters;
 
-        return self::$declared[$id] = $names;
+        return self::$declared[$fn] = ['names' => $names, 'setters' => $setters];
     }
 
     /** `useState(...)`, `React.useState(...)`. */
