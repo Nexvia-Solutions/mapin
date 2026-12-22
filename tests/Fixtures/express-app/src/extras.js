@@ -39,6 +39,17 @@ function attach(router) {
 }
 attach(express.Router());
 
+// A constant holding an array of middleware, given as it is or spread; and a spread of what only
+// runtime knows.
+const guard = [requireUser, requireRight("see_reports")];
+const rights = require("./rights");
+router.get("/guarded", guard, audit);
+router.get("/spread", ...guard, audit);
+router.get("/unknown", ...rights.guards, audit);
+
+// Two registrations on one line, neither of them placed.
+process.env.FAST ? router.get("/fast", audit) : router.post("/slow", audit);
+
 function audit(req, res) {
   res.json([]);
 }

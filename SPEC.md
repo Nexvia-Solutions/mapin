@@ -1389,8 +1389,10 @@ them, and so does this: middleware applies to every route registered after it un
 including the routes of a router mounted later, and not to the ones registered before. That is how
 an open router mounted before `router.use(requireUser)` stays outside the login check while the
 rest of the API is behind it. The arguments of a route before its handler are its own middleware. Arrays are flattened at any
-depth, as Express does (`[requireUser, requireRight('see')]` is two middleware), except an array
-of strings given to `use()`, which is a list of paths. Each becomes a `uses_middleware` edge with the text as written (`requireUser`,
+depth, as Express does (`[requireUser, requireRight('see')]` is two middleware), and so is an
+array a top-level `const` of the module holds, given as it is (`guard`) or spread (`...guard`),
+except an array of strings given to `use()`, which is a list of paths. A spread of anything else
+(`...rights.guards`) is an unresolved row of kind `uses_middleware`: its checks cannot be read. Each becomes a `uses_middleware` edge with the text as written (`requireUser`,
 `requireRight("view_staff")`, `cors({...})`), the order, and the router or app that registered it.
 
 **Conditions.** A registration under an `if` at the top of the module (`if (process.env.DEMO) {
@@ -1405,8 +1407,8 @@ top-level `if`, is not made a route: inside a function (`function setup() { app.
 callback (`paths.forEach((p) => app.get(p, h))`), in a loop, or on a router a function makes and
 returns (`function make() { const r = express.Router(); r.get(...); return r; }`). Express only
 runs it when that code runs, which a reading of the code cannot tell. Each is an unresolved row of
-kind `registers` with its line and the verb and path as written, so a route is never left out
-without a trace. A parameter or a local that only shares the name of the module's app is not
+kind `registers` with its line and the verb and path as written (two on one line, as in a
+ternary, are two rows), so a route is never left out without a trace. A parameter or a local that only shares the name of the module's app is not
 reported.
 
 **Handlers.** The last argument of a route is its handler, and `routes_to` points at the function
@@ -1441,7 +1443,7 @@ node with `origin: declared`. A declared handler that is not a function of the g
 warning.
 
 **Unresolved.** What should resolve and does not: a registration that is not placed (kind
-`registers`, above), a route whose path is only known at runtime (kind `route_path`), a `use()` argument taken from a module of the graph that is not there (kind
+`registers`, above), a spread of middleware only known at runtime (kind `uses_middleware`), a route whose path is only known at runtime (kind `route_path`), a `use()` argument taken from a module of the graph that is not there (kind
 `mounts`: it may have been a router), and a handler that names something the graph should have and does not, such as an
 export a module of the graph does not declare (kind `routes_to`). They carry `receiver_hint:
 express`. A handler from a package or a global says nothing, as in section 4.9.
@@ -1460,8 +1462,8 @@ segment is only known at runtime. The full build takes 5.3 s and leaves no unres
 own.
 
 **Limits.** A router or app passed around at runtime (a parameter, a value returned by a function)
-is not followed: what a function registers on one is a `registers` row, not a route. A constant
-holding an array of middleware is not expanded. A `requests` edge of a JS file
+is not followed: what a function registers on one is a `registers` row, not a route. An array of
+middleware imported from another module is not expanded (a spread of it is a row). A `requests` edge of a JS file
 that did not change is not re-resolved when only the routes change (an incremental build), as with
 Laravel's routes: `--full` re-links every call.
 

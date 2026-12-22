@@ -79,6 +79,9 @@ it('puts the routes of every app together across the routers it mounts', functio
         'route:GET /extras/audit',
         'route:GET /extras/closed',
         'route:GET /extras/demo',
+        'route:GET /extras/guarded',
+        'route:GET /extras/spread',
+        'route:GET /extras/unknown',
         'route:GET /gone',
         'route:GET /health',
         'route:GET /w/daily',
@@ -167,7 +170,7 @@ it('reads a check written as a middleware call, also through a constant that hol
 it('reports a path only known at runtime and a declared handler that is not there', function () {
     $store = expressBuild($this->project);
 
-    $rows = $store->pdo()->query("SELECT f.path, u.kind, u.expression FROM unresolved u JOIN files f ON f.id = u.file_id WHERE u.receiver_hint = 'express' AND u.kind <> 'registers'")->fetchAll(PDO::FETCH_NUM);
+    $rows = $store->pdo()->query("SELECT f.path, u.kind, u.expression FROM unresolved u JOIN files f ON f.id = u.file_id WHERE u.receiver_hint = 'express' AND u.kind NOT IN ('registers', 'uses_middleware')")->fetchAll(PDO::FETCH_NUM);
     expect($rows)->toBe([['src/api.js', 'route_path', 'dynamicPath']]);
 
     $warnings = $store->pdo()->query('SELECT warning FROM build_warnings')->fetchAll(PDO::FETCH_COLUMN);
@@ -179,6 +182,22 @@ it('flattens an array of middleware, as Express does, and reads the checks in it
 
     expect($routes['route:GET /extras/audit']['middleware'])->toBe(['logger.requestId', 'requireUser', 'requireRight("see_audit")'])
         ->and($routes['route:GET /extras/audit']['controls'][0]['name'])->toBe('see_audit');
+});
+
+it('expands an array a constant of the module holds, also spread, and reports a spread it cannot read', function () {
+    $store = expressBuild($this->project);
+    $routes = expressRoutes($store);
+
+    foreach (['route:GET /extras/guarded', 'route:GET /extras/spread'] as $key) {
+        expect($routes[$key]['middleware'])->toBe(['logger.requestId', 'requireUser', 'requireRight("see_reports")'])
+            ->and($routes[$key]['controls'][0]['name'])->toBe('see_reports');
+    }
+    expect($routes['route:GET /extras/unknown']['middleware'])->toBe(['logger.requestId', '...rights.guards']);
+
+    $rows = $store->pdo()->query(
+        "SELECT f.path, u.line, u.member, u.expression FROM unresolved u JOIN files f ON f.id = u.file_id WHERE u.receiver_hint = 'express' AND u.kind = 'uses_middleware'",
+    )->fetchAll(PDO::FETCH_NUM);
+    expect($rows)->toBe([['src/extras.js', 48, 'GET /extras/unknown', '...rights.guards']]);
 });
 
 it('reads a route registered under a top-level if, marked with its condition', function () {
@@ -209,6 +228,9 @@ it('reports a registration inside a function, in a loop or on a router a functio
         ['src/extras.js', 21, 'POST /later', 'router.post("/later", audit)'],
         ['src/extras.js', 26, 'GET "/loop-" + n', 'router.get("/loop-" + n, audit)'],
         ['src/extras.js', 31, 'GET /made', 'made.get("/made", audit)'],
+        // Two on one line are two rows.
+        ['src/extras.js', 51, 'GET /fast', 'router.get("/fast", audit)'],
+        ['src/extras.js', 51, 'POST /slow', 'router.post("/slow", audit)'],
     ]);
     // None of them is made a route, and a parameter named router is not the module's.
     expect(expressRoutes($store))->not->toHaveKey('route:POST /extras/later')->not->toHaveKey('route:GET /extras/made/made');

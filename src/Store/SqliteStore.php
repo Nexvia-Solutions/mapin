@@ -771,7 +771,7 @@ final class SqliteStore
      */
     public function replaceExpressUnresolved(array $rowsByPath): int
     {
-        $this->pdo->exec("DELETE FROM unresolved WHERE receiver_hint = 'express' AND kind IN ('route_path', 'mounts', 'routes_to', 'registers')");
+        $this->pdo->exec("DELETE FROM unresolved WHERE receiver_hint = 'express' AND kind IN ('route_path', 'mounts', 'routes_to', 'registers', 'uses_middleware')");
         $count = 0;
         foreach ($rowsByPath as $path => $rows) {
             $count += $this->insertUnresolved($rows, $this->fileId((string) $path));

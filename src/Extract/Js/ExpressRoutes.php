@@ -66,6 +66,9 @@ final class ExpressRoutes
     /** @var list<string> */
     private array $warnings = [];
 
+    /** @var array<string, true> unresolved rows already written */
+    private array $reported = [];
+
     private readonly JsSymbols $symbols;
 
     /**
@@ -205,6 +208,9 @@ final class ExpressRoutes
                     if (isset($arg['binding']) && $this->isMissingModule($path, $arg)) {
                         $this->unresolved($path, $line, 'mounts', (string) ($arg['text'] ?? ''), null);
                     }
+                    if (isset($arg['spread'])) {
+                        $this->unresolved($path, $line, 'uses_middleware', (string) $arg['text'], 'use');
+                    }
                     $stack[] = $this->middleware($path, $arg, $line) + ['scope' => $here] + $condition;
                 }
 
@@ -217,6 +223,10 @@ final class ExpressRoutes
             $handler = array_pop($args);
             $chain = array_values(array_filter($stack, static fn (array $m): bool => self::under($here, (string) $m['scope'])));
             foreach ($args as $arg) {
+                if (isset($arg['spread'])) {
+                    // A spread of what only runtime knows: its checks cannot be read.
+                    $this->unresolved($path, $line, 'uses_middleware', (string) $arg['text'], $verb.' /'.ltrim($here, '/'));
+                }
                 $chain[] = $this->middleware($path, $arg, $line) + $condition;
             }
             $this->route($verb, $here, $path, $line, $chain, $this->handler($path, $handler), $handler, $via, $conditions);
@@ -267,7 +277,7 @@ final class ExpressRoutes
                 'via' => $handler['via'],
                 'factory' => $handler['factory'] ? true : null,
             ], static fn ($v): bool => $v !== null), $handler['deps']);
-        } elseif ($this->isMissing($path, $handlerArg)) {
+        } elseif (isset($handlerArg['spread']) || $this->isMissing($path, $handlerArg)) {
             // A handler from a package (`cors()`) or one only known at runtime says nothing; one
             // the graph should have and does not (an export that is not there) is reported.
             $this->unresolved($path, $line, 'routes_to', $handlerText, $verb.' /'.ltrim($uri, '/'));
@@ -560,6 +570,12 @@ final class ExpressRoutes
 
     private function unresolved(string $path, int $line, string $kind, string $expression, ?string $member): void
     {
+        // A router mounted twice would report the same thing twice.
+        $key = implode('|', [$path, $line, $kind, $expression, $member]);
+        if (isset($this->reported[$key])) {
+            return;
+        }
+        $this->reported[$key] = true;
         $this->unresolved[$path][] = new UnresolvedRow($path, $line, $kind, self::shortened($expression), 'express', $member);
     }
 

@@ -82,6 +82,9 @@ final class JsSymbolReader
     /** @var array<string, string> top-level const => the string it holds */
     private array $topStrings = [];
 
+    /** @var array<string, N\ArrayExpression> top-level const => the array it holds (`const guard = [requireUser, ...]`) */
+    private array $topArrays = [];
+
     /** @var array<string, int> how many inline handlers took each name, so the next one gets ` (2)` */
     private array $inlineNames = [];
 
@@ -151,7 +154,7 @@ final class JsSymbolReader
         $missed = [];
         foreach ($this->missed as $registration) {
             if ($registration['local'] || isset($this->expressObjects[$registration['on']])) {
-                $missed[$registration['on'].'|'.$registration['line']] ??= $registration;
+                $missed[implode('|', [$registration['on'], $registration['line'], $registration['method'], $registration['path'] ?? ''])] ??= $registration;
             }
         }
         if ($this->expressObjects === [] && $missed === []) {
@@ -432,6 +435,9 @@ final class JsSymbolReader
         if ($id instanceof N\Identifier && $const && ($text = self::stringValue($init)) !== null) {
             $this->topStrings[$id->getName()] = $text;
         }
+        if ($id instanceof N\Identifier && $const && $init instanceof N\ArrayExpression) {
+            $this->topArrays[$id->getName()] = $init;
+        }
         if ($id instanceof N\Identifier && isset($this->topSymbols[$id->getName()])) {
             $name = $id->getName();
             if ($init instanceof N\ClassExpression) {
@@ -696,7 +702,7 @@ final class JsSymbolReader
             }
             $context = ['on' => $on, 'method' => $method, 'path' => $path];
             $handlers = [];
-            foreach (self::flattened($arguments) as $argument) {
+            foreach ($this->flattened($arguments) as $argument) {
                 $handlers[] = $this->handlerArg($argument, $context);
             }
             $this->registrations[] = array_filter([
@@ -715,20 +721,29 @@ final class JsSymbolReader
 
     /**
      * Express flattens arrays of handlers at any depth (`[requireUser, requireRight('x')]`), so
-     * each one is read as an argument of its own.
+     * each one is read as an argument of its own; so is an array a top-level const holds, given
+     * as it is (`guard`) or spread (`...guard`). A spread of anything else stays a SpreadElement,
+     * which the routes report: what it holds is only known at runtime.
      *
      * @param  array<int, mixed>  $arguments
      * @return list<mixed>
      */
-    private static function flattened(array $arguments): array
+    private function flattened(array $arguments, int $depth = 0): array
     {
         $flat = [];
         foreach ($arguments as $argument) {
             $plain = self::unwrap($argument);
-            if ($plain instanceof N\ArrayExpression) {
-                array_push($flat, ...self::flattened(array_values(array_filter($plain->getElements(), static fn ($e): bool => $e !== null))));
+            $spread = $plain instanceof N\SpreadElement;
+            if ($spread) {
+                $plain = self::unwrap($plain->getArgument());
+            }
+            if ($plain instanceof N\Identifier && isset($this->topArrays[$plain->getName()]) && $depth < 8) {
+                $plain = $this->topArrays[$plain->getName()];
+            }
+            if ($plain instanceof N\ArrayExpression && $depth < 8) {
+                array_push($flat, ...$this->flattened(array_values(array_filter($plain->getElements(), static fn ($e): bool => $e !== null)), $depth + 1));
             } else {
-                $flat[] = $argument;
+                $flat[] = $spread ? self::unwrap($argument) : $argument;
             }
         }
 
@@ -739,6 +754,9 @@ final class JsSymbolReader
     private function isPathArgument(mixed $node): bool
     {
         $node = self::unwrap($node);
+        if ($node instanceof N\Identifier && isset($this->topArrays[$node->getName()])) {
+            $node = $this->topArrays[$node->getName()];
+        }
         if ($node instanceof N\ArrayExpression) {
             $elements = $node->getElements();
             foreach ($elements as $element) {
@@ -789,6 +807,13 @@ final class JsSymbolReader
     private function handlerArg(mixed $node, ?array $context): array
     {
         $node = self::unwrap($node);
+        if ($node instanceof N\SpreadElement) {
+            // `...rights.guards`: handlers only known at runtime (a const array of the module is
+            // expanded before it gets here).
+            $this->walk($node->getArgument());
+
+            return ['spread' => true, 'text' => self::clipped($this->sourceOf($node))];
+        }
         if ($node instanceof N\FunctionExpression || $node instanceof N\ArrowFunctionExpression) {
             if ($context === null) {
                 return ['unnamed' => true, 'text' => 'function'];
