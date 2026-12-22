@@ -195,7 +195,7 @@ final class SurfaceReader
     {
         // A name in a comment (`{{-- drawn by OrderList.jsx --}}`, `// as in OrderList.jsx`) is
         // no script the view loads.
-        $code = (string) preg_replace(['/\{\{--.*?--\}\}/s', '/<!--.*?-->/s', '#/\*.*?\*/#s', '#(?<![:\'"\w\\\\/])//[^\n]*#'], ' ', $source);
+        $code = ScriptScreens::withoutComments($source);
         if (preg_match_all('/[\w\/.\-]+\.(?:jsx|tsx|vue)\b/', $code, $m) > 0) {
             $entries = array_unique($m[0]);
             // `OrderList.jsx` in a comment and the full path in the code are one entry point.

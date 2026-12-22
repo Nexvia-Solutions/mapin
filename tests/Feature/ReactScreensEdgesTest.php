@@ -272,3 +272,15 @@ JSX;
 
     expect(array_column($skeleton['actions'], 'label'))->toBe(['Other button']);
 });
+
+it('does not draw a script the view only names in a comment', function () {
+    file_put_contents(app()->basePath().'/resources/js/rx/old.jsx', "import React from 'react';\nimport { createRoot } from 'react-dom/client';\nfunction Old() { return <button type=\"button\">Old</button>; }\ncreateRoot(document.getElementById('plants-app')).render(<Old />);\n");
+    $skeleton = edgeScreen(
+        "export default function PlantList() { return <button type=\"button\">New</button>; }\n",
+        null,
+        "{{-- before: @vite('resources/js/rx/old.jsx') --}}\n<!-- <script src=\"resources/js/rx/old.jsx\"></script> -->\n<div id=\"plants-app\"></div>",
+    );
+
+    expect(array_column($skeleton['actions'], 'label'))->toBe(['New'])
+        ->and(implode(' ', array_column($skeleton['limits'] ?? [], 'detail')))->not->toContain('old.jsx');
+});

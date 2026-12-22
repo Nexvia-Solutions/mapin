@@ -127,7 +127,7 @@ final class ScriptScreens
     {
         $out = [];
         foreach ($sources as $source) {
-            if (preg_match_all('#[\w./\-]+\.('.implode('|', [...self::READ, ...self::NAMED_ONLY]).')\b#', $source, $m, PREG_SET_ORDER) === 0) {
+            if (preg_match_all('#[\w./\-]+\.('.implode('|', [...self::READ, ...self::NAMED_ONLY]).')\b#', self::withoutComments($source), $m, PREG_SET_ORDER) === 0) {
                 continue;
             }
             foreach ($m as [$path, $extension]) {
@@ -140,6 +140,15 @@ final class ScriptScreens
         }
 
         return $out;
+    }
+
+    /**
+     * A view's source without its comments (`{{-- drawn by OrderList.jsx --}}`, `<!-- -->`, and a
+     * script's block and line comments): a script a comment names is no script the view loads.
+     */
+    public static function withoutComments(string $source): string
+    {
+        return (string) preg_replace(['/\{\{--.*?--\}\}/s', '/<!--.*?-->/s', '#/\*.*?\*/#s', '#(?<![:\'"\w\\\\/])//[^\n]*#'], ' ', $source);
     }
 
     /** @return array<string, HtmlNode> the first element with each id */
