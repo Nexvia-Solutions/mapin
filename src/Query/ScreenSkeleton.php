@@ -385,9 +385,17 @@ final class ScreenSkeleton
             $byRoute[(int) $row['route_id']][] = (int) $row['screen_id'];
         }
 
+        // A link a Blade view writes (`route('...')`) starts at the view's file node, which
+        // shares the view's file: the views of a screen are read through their files.
+        $fileOfView = [];
+        foreach ($pdo->query("SELECT v.id AS view_id, f.id AS file_node FROM nodes v JOIN nodes f ON f.file_id = v.file_id AND f.type = 'file' WHERE v.type = 'view'") ?: [] as $row) {
+            $fileOfView[(int) $row['view_id']] = (int) $row['file_node'];
+        }
+
         $linksTo = [];
         if (isset($displays[$screenId])) {
-            $ids = implode(',', array_map('intval', $closure($displays[$screenId])));
+            $views = $closure($displays[$screenId]);
+            $ids = implode(',', array_map('intval', [...$views, ...array_values(array_intersect_key($fileOfView, array_flip($views)))]));
             foreach ($pdo->query("SELECT DISTINCT e.to_id FROM edges e WHERE e.type = 'links_route' AND e.from_id IN ({$ids})") ?: [] as $row) {
                 foreach ($byRoute[(int) $row['to_id']] ?? [] as $target) {
                     $linksTo[$target] = true;
@@ -407,8 +415,10 @@ final class ScreenSkeleton
         $reachedFrom = [];
         if ($ownRoute !== false) {
             $linking = [];
-            foreach ($pdo->query("SELECT e.from_id FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'links_route' AND f.type = 'view' AND e.to_id = ".(int) $ownRoute) ?: [] as $row) {
-                $linking[(int) $row['from_id']] = true;
+            $viewOfFile = array_flip($fileOfView);
+            foreach ($pdo->query("SELECT e.from_id FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'links_route' AND f.type IN ('view', 'file') AND e.to_id = ".(int) $ownRoute) ?: [] as $row) {
+                $from = (int) $row['from_id'];
+                $linking[$viewOfFile[$from] ?? $from] = true;
             }
             foreach ($displays as $otherScreen => $viewId) {
                 if ($otherScreen === $screenId) {
