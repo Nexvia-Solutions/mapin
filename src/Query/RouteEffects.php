@@ -272,7 +272,8 @@ final class RouteEffects
 
             return [];
         }
-        if ($edge['type'] !== 'calls' || $class === null) {
+        // A Closure made out of a method (`$order->update(...)`) writes nothing where it is made.
+        if ($edge['type'] !== 'calls' || $class === null || ($meta['callable'] ?? false)) {
             return [];
         }
 
@@ -346,7 +347,7 @@ final class RouteEffects
         foreach ($edges as $edge) {
             $class = $edge['type'] === 'calls' ? $this->classOf($edge['to_key']) : null;
             $client = $class !== null ? (self::HTTP_CLIENTS[$class] ?? null) : null;
-            if ($client === null) {
+            if ($client === null || ($edge['meta']['callable'] ?? false)) {
                 continue;
             }
             $line = (int) $edge['line'];

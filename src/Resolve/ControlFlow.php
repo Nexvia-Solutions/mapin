@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin\Resolve;
 
+use Mapin\Extract\Php\Calls;
 use PhpParser\Node;
 use PhpParser\PrettyPrinter\Standard;
 
@@ -112,7 +113,7 @@ final class ControlFlow
         if ($name === null) {
             return null;
         }
-        $args = $grandParent instanceof Node\Expr\CallLike && ! $grandParent->isFirstClassCallable() ? $grandParent->getArgs() : [];
+        $args = $grandParent instanceof Node\Expr\CallLike ? Calls::args($grandParent) : [];
         if (($name === 'when' || $name === 'unless') && isset($args[0]) && $args[0] !== $parent) {
             return self::make($name === 'when' ? 'if' : 'else', $args[0]->value);
         }

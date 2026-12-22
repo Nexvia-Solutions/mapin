@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin\Extract\Php\Visitors;
 
+use Mapin\Extract\Php\Calls;
 use Mapin\Functional\Surface\Text;
 use Mapin\Resolve\ControlFlow;
 use PhpParser\Node;
@@ -71,9 +72,13 @@ final class MethodFactsVisitor extends NodeVisitorAbstract
 
     private function read(Node $node): void
     {
+        if (Calls::makesClosure($node)) {
+            // `back(...)`, `redirect()->with(...)`: a Closure, nothing redirected or said yet.
+            return;
+        }
         if ($node instanceof Node\Expr\MethodCall && $node->name instanceof Node\Identifier) {
             $name = strtolower($node->name->toString());
-            $args = $node->getArgs();
+            $args = Calls::args($node);
             if ($name === 'with' && $this->onRedirect($node) && isset($args[0], $args[1])) {
                 $key = $this->literal($args[0]->value);
                 if ($key !== null && in_array(strtolower($key), self::FLASH_KINDS, true)) {
@@ -96,7 +101,7 @@ final class MethodFactsVisitor extends NodeVisitorAbstract
         } elseif ($node instanceof Node\Expr\StaticCall && $node->class instanceof Node\Name && $node->name instanceof Node\Identifier) {
             $class = ltrim($node->class->toString(), '\\');
             $name = strtolower($node->name->toString());
-            $args = $node->getArgs();
+            $args = Calls::args($node);
             if (in_array($class, ['Illuminate\Validation\ValidationException', 'ValidationException'], true) && $name === 'withmessages' && isset($args[0])) {
                 $this->messages('errors', $args[0]->value, $node);
             } elseif (in_array($class, ['Illuminate\Support\Facades\Session', 'Session'], true) && $name === 'flash' && isset($args[0], $args[1])) {
@@ -109,7 +114,7 @@ final class MethodFactsVisitor extends NodeVisitorAbstract
             }
         } elseif ($node instanceof Node\Expr\FuncCall && $node->name instanceof Node\Name) {
             $name = strtolower($node->name->toString());
-            $args = $node->getArgs();
+            $args = Calls::args($node);
             if ($name === 'back') {
                 $this->redirect(['to' => 'back'], $node);
             } elseif ($name === 'redirect' && isset($args[0]) && ($path = $this->literal($args[0]->value)) !== null) {
@@ -255,7 +260,7 @@ final class MethodFactsVisitor extends NodeVisitorAbstract
             }
         } elseif ($value instanceof Node\Expr\FuncCall && $value->name instanceof Node\Name
             && in_array(strtolower($value->name->toString()), self::TRANSLATORS, true)
-            && isset($value->getArgs()[0]) && ($key = $this->literal($value->getArgs()[0]->value)) !== null) {
+            && ($first = Calls::args($value)[0] ?? null) !== null && ($key = $this->literal($first->value)) !== null) {
             $parts[] = ['t', $key];
         } else {
             $parts[] = ['v', ''];
@@ -277,7 +282,7 @@ final class MethodFactsVisitor extends NodeVisitorAbstract
     /** `redirect()` with no argument, or the `Redirect` facade: what `->back()` and `->to()` are called on. */
     private function isRedirectStart(Node\Expr $receiver): bool
     {
-        return $receiver instanceof Node\Expr\FuncCall && $receiver->name instanceof Node\Name && strtolower($receiver->name->toString()) === 'redirect' && $receiver->getArgs() === [];
+        return $receiver instanceof Node\Expr\FuncCall && $receiver->name instanceof Node\Name && strtolower($receiver->name->toString()) === 'redirect' && $receiver->getRawArgs() === [];
     }
 
     /** `session()`, `$request->session()`, `Session::...`. */

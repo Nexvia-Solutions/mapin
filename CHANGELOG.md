@@ -18,6 +18,21 @@ All notable changes to this project are documented here. Format loosely follows
 ### Fixed
 
 - `mapin:install-hooks` run in a linked worktree wrote its hooks to `.git/worktrees/<name>/hooks`, which git never runs, so the graph silently stopped updating. It now asks git where the hooks go (`--git-path hooks`), which also follows `core.hooksPath`.
+- A project file that makes a Closure out of a method, a static method or a function
+  (first-class callable syntax, `$this->present(...)`, `self::compare(...)`, `strlen(...)`) or uses
+  partial application (`$this->pad(?, 2)`) no longer stops the whole build with an
+  `AssertionError` or an "Undefined property" error. The reference stays, as a `calls` edge with
+  `callable: true` that `callers` and `impact` follow, and nothing the call would do is read where
+  the Closure is made: no redirect, message, abort, access check, table, event, job, observer,
+  listener or container resolution, and no write or outbound call in `effects`. A variable holding
+  the Closure is not typed as what the method returns (SPEC.md sections 1.35 and 4.1 rule 13).
+
+### Changed
+
+- A visitor that fails on one file stops reading that file and becomes a build warning
+  (`path:line: Visitor stopped and the rest of the file was not read (...)`) instead of stopping
+  the build. A file whose declarations could not be read is left out like one that does not parse;
+  one whose method facts or references could not be read keeps what was read before the failure.
 
 ## [0.7.0] - 2026-12-18
 

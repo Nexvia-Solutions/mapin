@@ -755,6 +755,52 @@ with `route()` or `url()`, so nothing of it changes. Neither
 application uses `action()` in a view, and neither concatenates inside `url()` (`url('/a/'.$id)`,
 which the Blade reader does not follow, in a data attribute or anywhere else).
 
+### 1.35 A Closure made out of a method stopped the whole build (found 2026-12-22, reported from real use)
+
+A build stopped with an `AssertionError` from nikic/php-parser as soon as one project file used
+first-class callable syntax, `$this->method(...)`. `MethodFactsVisitor` asked every call for its
+arguments with `getArgs()`, which asserts that the call is not a first-class callable or a partial
+application (`f(?, 1)`, PHP 8.6, which recent 5.x versions of the parser read): their argument
+list holds a placeholder. Where assertions are off, the same call went on and failed one line later, reading
+`->value` off the placeholder, which a booted Laravel turns into an exception. One file of that
+shape left the whole project without a graph.
+
+Reading every place that takes a call's arguments found the same problem in `AccessCheckDetector`
+(`Gate::authorize(...)`, `$this->authorize(...)` and a configured call failed the same way, in pass
+2) and a wrong reading in `ReferenceVisitor`, where these forms were read as calls: an effect that
+does not happen yet (`$order->update(...)` would have been a write of the route). What is read now
+is section 4.1 rule 13.
+
+**What changed.** `Calls::makesClosure()` and `Calls::args()` are the one place that says whether a
+node calls something and what it passes, using only `getRawArgs()` and `Node\Arg`, so they work with
+any 5.x parser. `MethodFactsVisitor`, `AccessCheckDetector`, `ControlFlow` and `ReferenceVisitor`
+read through them.
+
+**A visitor that fails on one file no longer stops the build.** `GuardedVisitor` runs each visitor
+of pass 1 and pass 2: the first error turns that visitor off for the rest of the file and becomes a
+build warning (`path:line: Visitor stopped and the rest of the file was not read (Class: message)`,
+kept by `mapin:warnings`, section 1.22). A failure of `DeclarationVisitor` drops the file the way a
+parse error does, since half a class is worse than none; a failure of `MethodFactsVisitor` keeps the
+declarations and drops the facts; a failure of `ReferenceVisitor` keeps the references read up to
+there. This is a net for a construct no visitor knows yet, not a way to read one: such a warning is a
+Mapin bug to fix.
+
+**Verification.** `tests/Feature/FirstClassCallableTest.php`, against an invented shop
+(`tests/Fixtures/callables/`) that makes Closures out of methods, static methods, functions, Laravel
+helpers, facades, model writes and container bindings: the build ends with no warning; the
+references are there and marked `callable`, and a real call beside them is not; no redirect,
+message, check, observer, listener, table, dispatch or view is read from them, while the real check
+and message of the same controller are; `effects` lists no write for a route whose handler only
+makes Closures out of writes; and partial application is read the same way (skipped on a parser
+that does not know it). All five fail on the code before this change. `tests/Unit/GuardedVisitorTest.php`
+covers the guard: the failing visitor stops at the node that failed, the others read the whole file,
+and the warning names the file, the line and the error.
+
+**Limits.** A real call and a Closure to the same target on the same line are one edge, without
+`callable`, and both members count, so `effects` could list a write the Closure does not make. The
+type of the value a Closure call returns is not a Closure: `$f = $this->present(...)` gives `$f` no
+type, as before.
+
 ## 2. Architecture
 
 Pipeline, run by `mapin:build`:
@@ -813,7 +859,7 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `extends` | class -> class | also between JS classes (section 4.9) |
 | `implements` | class -> class | |
 | `uses_trait` | class -> class | to the trait's full name however the `use` is written: imported (also in a group), qualified or in the class's own namespace |
-| `calls` | method -> method or external | `member`, `resolution`, `confidence`, `gate` (`strict` or `branch` when the call's result decides something), `scope`, `only`, `except` (a call inside a closure middleware) |
+| `calls` | method -> method or external | `member`, `resolution`, `confidence`, `gate` (`strict` or `branch` when the call's result decides something), `scope`, `only`, `except` (a call inside a closure middleware), `callable` (the reference only makes a Closure, section 4.1 rule 13) |
 | `instantiates` | method -> class | `resolution` |
 | `injects` | class -> class (constructor); method -> class (method injection) | `param` |
 | `binds` | class (abstract) -> class (concrete) | from container; `singleton` |
@@ -945,7 +991,8 @@ Per class, the resolver builds a scope:
 10. A bare class name with no matching `use` import and no project class of that name is checked against Laravel's own default facade aliases (`DB`, `Auth`, `Cache`, `Log`, `Str`, `Schema`, `Storage`, and the rest of the list Laravel registers via its `AliasLoader` from `config/app.php`) before being left unresolved. Code written as `\DB::table(...)` or, in an unnamespaced file, plain `DB::table(...)`, relies on that runtime `class_alias()` registration, which no import statement makes visible to static analysis; the table mirrors a fixed, documented list Laravel itself ships, not project-specific guessing.
 11. Eloquent relation methods (`hasMany`, `belongsTo`, `hasOne`, `belongsToMany`, `morphMany`, `morphOne`, `morphToMany`, `hasManyThrough`, `hasOneThrough`) return a `Relation` subclass that forwards any method it does not itself declare to the query builder of the related model, via Laravel's `ForwardsCalls` trait. Reading the method body for `return $this->hasMany(Target::class)` (or the same call further chained, e.g. `->withDefault()`) gives the related model that a caller chaining `.where()`, `.get()`, `.count()` and similar actually reaches; a short, explicit list of relation-only mutators (`attach`, `sync`, `associate`, `save`, and similar) is excluded from that forwarding since they do not return a builder. The same relation information resolves the model accessed as a bare property (`$order->items`), which Eloquent's `__get` resolves to the related model or a collection of them depending on whether the relation is singular or plural, never to the `Relation` object itself.
 12. A model's `$casts` and legacy `$dates` arrays are read for date-family cast types (`date`, `datetime`, `immutable_date`, `immutable_datetime`, and their `custom_datetime`/format-suffixed variants) and typed as `Carbon\Carbon` or `Carbon\CarbonImmutable`; these are attributes Eloquent's `__get` casts at runtime, never real PHP properties, so no other part of the source names their type. `created_at` and `updated_at` resolve to `Carbon\Carbon` on every model by the same default even with no explicit cast entry, and `deleted_at` does the same when the model uses `SoftDeletes`, because Eloquent applies these casts unconditionally, not by convention a project could deviate from silently.
-13. Anything else becomes an `unresolved` row with the expression, receiver hint and member name, so it can be listed and improved later.
+13. A call that makes a Closure instead of calling (first-class callable syntax, `$this->present(...)`, `self::compare(...)`, `strlen(...)`, and partial application, `$this->pad(?, 2)`) resolves its target like the call would, and the `calls` edge carries `callable: true`: `callers` and `impact` follow it, because the Closure is usually called somewhere. Nothing the call itself would do is read where it is written: no redirect, message or abort, no access check, no table, event, dispatch, observer or listener, no container resolution, and no write or outbound call in `effects`. Its argument list holds a placeholder, not arguments, and every reader goes through `Calls::args()`, which gives none for it. Two references on one line merged into one edge keep `callable` only when both are.
+14. Anything else becomes an `unresolved` row with the expression, receiver hint and member name, so it can be listed and improved later.
 
 Heuristic resolution (`unique_member`) is disabled by default and enabled with `--heuristics`. It never silently upgrades to a confident edge.
 
@@ -1274,7 +1321,7 @@ lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and
 `unresolved`). A write a vendor base class does for the project (a repository's `create()` that
 calls `$this->model->create()` in a package), an event named by a string, a listener the graph does
 not know, a class built from a config value, a model event fired by hand, and a call below 0.8 are
-not effects here. A message held in a variable is listed by its source. Both sides of a condition
+not effects here, and neither is a Closure made out of a write (`$order->update(...)`, a `callable` edge, section 4.1 rule 13), which writes nothing where it is made. A message held in a variable is listed by its source. Both sides of a condition
 are listed, each with its condition; nothing says that two of them exclude each other.
 
 ### 4.9 JavaScript and TypeScript symbols

@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use Mapin\Access\AccessCheck;
 use Mapin\Access\AccessCheckDetector;
 use Mapin\Extract\Contracts\UnresolvedRow;
+use Mapin\Extract\Php\Calls;
 use Mapin\Extract\Php\TypeExpr;
 use Mapin\Extract\SymbolIndex;
 use Mapin\Graph\Edge;
@@ -177,6 +178,11 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 : [null, 'unknown_assign', 0.0];
         }
 
+        if (Calls::makesClosure($node)) {
+            $this->visitClosureCall($node);
+
+            return null;
+        }
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             $this->visitMemberCall($node);
             $this->detectRedirectRoute($node);
@@ -328,6 +334,28 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             && $node->args[0]->value->class instanceof Node\Name;
     }
 
+    /**
+     * `$this->present(...)` and `Order::create(...)` make a Closure out of a method. The method is
+     * referenced, and that is the edge `callers` and `impact` follow, marked `callable` because
+     * nothing is called yet: the call's own effects (a redirect, a check, a write, a dispatch) are
+     * not read, since they only happen if the Closure is called, somewhere this code does not say.
+     */
+    private function visitClosureCall(Node $node): void
+    {
+        $before = count($this->edges);
+        if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
+            $this->visitMemberCall($node);
+        } elseif ($node instanceof Node\Expr\StaticCall) {
+            $this->visitStaticCall($node);
+        }
+        for ($i = $before, $n = count($this->edges); $i < $n; $i++) {
+            $edge = $this->edges[$i];
+            if ($edge->type === EdgeType::Calls) {
+                $this->edges[$i] = new Edge($edge->type, $edge->fromKey, $edge->toKey, $edge->file, $edge->line, $edge->resolution, $edge->confidence, [...$edge->meta, 'callable' => true], $edge->dependsOn);
+            }
+        }
+    }
+
     private function visitMemberCall(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall $node): void
     {
         $member = $node->name instanceof Node\Identifier ? $node->name->toString() : null;
@@ -387,6 +415,10 @@ final class ReferenceVisitor extends NodeVisitorAbstract
     private function typeOf(Node\Expr $expr, int $depth = 0): array
     {
         if ($depth > 8) {
+            return [null, 'unresolved', 0.0];
+        }
+        if (Calls::makesClosure($expr)) {
+            // `$this->newOrder(...)` is a Closure, not what the method returns.
             return [null, 'unresolved', 0.0];
         }
         if ($expr instanceof Node\Expr\Variable) {
@@ -527,11 +559,12 @@ final class ReferenceVisitor extends NodeVisitorAbstract
      */
     private function guardNamed(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|Node\Expr\StaticCall $userCall): string|false|null
     {
-        $literal = static function (Node\Arg|Node\VariadicPlaceholder $arg): string|false {
-            return $arg instanceof Node\Arg && $arg->value instanceof Node\Scalar\String_ ? $arg->value->value : false;
+        $literal = static function (Node\Arg $arg): string|false {
+            return $arg->value instanceof Node\Scalar\String_ ? $arg->value->value : false;
         };
-        if (isset($userCall->args[0])) {
-            return $literal($userCall->args[0]);
+        $first = Calls::args($userCall)[0] ?? null;
+        if ($first !== null) {
+            return $literal($first);
         }
         $receiver = $userCall instanceof Node\Expr\StaticCall ? null : $userCall->var;
         $named = match (true) {
@@ -540,11 +573,9 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 && $receiver->name instanceof Node\Identifier => strtolower($receiver->name->toString()) === 'guard',
             default => false,
         };
-        if (! $named || ! isset($receiver->args[0])) {
-            return null;
-        }
+        $guard = $named && $receiver instanceof Node\Expr\CallLike ? (Calls::args($receiver)[0] ?? null) : null;
 
-        return $literal($receiver->args[0]);
+        return $guard !== null ? $literal($guard) : null;
     }
 
     /** @return array{0:?string,1:string,2:float} */

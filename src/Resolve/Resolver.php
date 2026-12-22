@@ -6,6 +6,7 @@ namespace Mapin\Resolve;
 
 use Mapin\Access\AccessCheckDetector;
 use Mapin\Extract\Contracts\UnresolvedRow;
+use Mapin\Extract\Php\GuardedVisitor;
 use Mapin\Extract\SymbolIndex;
 use Mapin\Graph\Edge;
 use Mapin\Graph\Node;
@@ -28,19 +29,24 @@ final class Resolver
 
     /**
      * @param  AstNode[]  $stmts
-     * @return array{edges: Edge[], unresolved: UnresolvedRow[], extraNodes: Node[]}
+     *                            What a file references. A visitor that fails on the file does not stop the build: what it
+     *                            read up to there is kept, and `warnings` says where it stopped.
+     * @return array{edges: Edge[], unresolved: UnresolvedRow[], extraNodes: Node[], warnings: string[]}
      */
     public function resolveFile(string $relativePath, array $stmts): array
     {
         $visitor = new ReferenceVisitor($this->index, $relativePath, $this->routeKeysByName, $this->access, $this->authUsers);
+        $guarded = new GuardedVisitor($visitor);
         $traverser = new NodeTraverser;
-        $traverser->addVisitor($visitor);
+        $traverser->addVisitor($guarded);
         $traverser->traverse($stmts);
+        $warning = $guarded->warning($relativePath);
 
         return [
             'edges' => self::merged($visitor->edges),
             'unresolved' => $visitor->unresolved,
             'extraNodes' => array_values($visitor->extraNodes),
+            'warnings' => $warning !== null ? [$warning] : [],
         ];
     }
 
@@ -80,6 +86,11 @@ final class Resolver
             $meta = $edge->meta;
             if (count($members) > 1) {
                 $meta['members'] = $members;
+            }
+            // Callable (only a Closure made, SPEC.md 4.5) only when every reference on the line is.
+            unset($meta['callable']);
+            if (($previous->meta['callable'] ?? false) && ($edge->meta['callable'] ?? false)) {
+                $meta['callable'] = true;
             }
             if (! isset($meta['on']) && isset($previous->meta['on'])) {
                 $meta['on'] = $previous->meta['on'];
