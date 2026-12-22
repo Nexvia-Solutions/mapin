@@ -611,6 +611,16 @@ final class ScriptHandlers
     private function valuesOfName(string $name, Scope $scope, array $path, bool &$whole, int $depth): array
     {
         $found = $scope->lookup($name, $this->modules);
+        if (isset($found['reassigned'], $found['scope'])) {
+            // `let base = '/a'; if (x) base = '/b';`: every value it is given, none of them certain
+            // when they differ.
+            $values = [];
+            foreach ($this->assignedValues($name, $found) as $value) {
+                $values = [...$values, ...$this->valuesOf($value, $found['scope'], $path, $whole, $depth + 1)];
+            }
+
+            return $values;
+        }
         if (! isset($found['node'], $found['scope']) || isset($found['prop'])) {
             $whole = false;
 
@@ -618,6 +628,35 @@ final class ScriptHandlers
         }
 
         return $this->valuesOf($found['node'], $found['scope'], $path, $whole, $depth + 1);
+    }
+
+    /**
+     * The values a reassigned name is given: the one it is declared with and every `name = x`
+     * where it is declared (a function's body or the module). An assignment that is not a plain
+     * `=` (`base += '/x'`) gives a value this reader does not know: null.
+     *
+     * @param  array{node?: N\Node, scope?: Scope}  $found
+     * @return array<int, ?N\Node>
+     */
+    private function assignedValues(string $name, array $found): array
+    {
+        $scope = $found['scope'] ?? null;
+        $where = $scope?->function ?? $scope?->module->program;
+        $values = isset($found['node']) ? [$found['node']] : [];
+        $where?->traverse(function (N\Node $node) use ($name, &$values) {
+            $target = match (true) {
+                $node instanceof N\AssignmentExpression => ScriptMounts::unwrap($node->getLeft()),
+                $node instanceof N\UpdateExpression => ScriptMounts::unwrap($node->getArgument()),
+                default => null,
+            };
+            if ($target instanceof N\Identifier && $target->getName() === $name) {
+                $values[] = $node instanceof N\AssignmentExpression && $node->getOperator() === '=' ? $node->getRight() : null;
+            }
+
+            return null;
+        });
+
+        return $values;
     }
 
     /**

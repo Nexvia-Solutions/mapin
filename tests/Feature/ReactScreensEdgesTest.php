@@ -187,3 +187,31 @@ JSX);
         ->and($shown['Footer'])->toBe(["!(mode === 'none')"])
         ->and($shown['Memo'])->toBe([]);
 });
+
+it('takes every value a reassigned let holds in front of a URL, as possible', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+let base = '/nowhere';
+if (window.inGarden) { base = '/garden'; }
+let other = '/garden';
+if (window.mobile) { other = '/m'; }
+const fixed = '/garden';
+export default function PlantList() {
+    let local = '/garden';
+    function pick() { local = '/elsewhere'; }
+    return (<div>
+        <button type="button" onClick={() => axios.post(`${base}/plants`)}>Base</button>
+        <button type="button" onClick={() => axios.post(`${other}/plants`)}>Other</button>
+        <button type="button" onClick={() => axios.post(`${fixed}/plants`)}>Fixed</button>
+        <button type="button" onClick={() => axios.post(`${local}/plants`)}>Local</button>
+        <button type="button" onClick={pick}>Pick</button>
+    </div>);
+}
+JSX);
+
+    foreach (['Base', 'Other', 'Local'] as $label) {
+        $action = edgeAction($skeleton, $label);
+        expect($action['route'] ?? null)->toBeNull("{$label} has no certain route")
+            ->and($action['possible_routes'] ?? [])->toBe(['route:POST /garden/plants'], "{$label} may post to the garden");
+    }
+    expect(edgeAction($skeleton, 'Fixed')['route'] ?? null)->toBe('route:POST /garden/plants');
+});
