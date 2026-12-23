@@ -28,16 +28,16 @@ final class JsScope
 
     private readonly string $content;
 
-    /** @var array<string, true> */
-    private array $clients = ['axios' => true];
+    /** @var array<string, array{base: ?string}> name => the client, with the `baseURL` it was made with */
+    private array $clients = ['axios' => ['base' => null]];
 
     public function __construct(string $content, ?string $absolutePath = null, ?JsModules $modules = null)
     {
         $this->content = $content;
         $this->readConstants($content);
-        foreach (JsModules::createdClients($content) as $name => $_) {
+        foreach (JsModules::createdClients($content) as $name => $open) {
             if (isset($this->constants[$name])) {
-                $this->clients[$name] = true;
+                $this->clients[$name] = ['base' => $this->baseOf(JsModules::createOptions($content, $open))];
             }
         }
         if ($absolutePath !== null && $modules !== null) {
@@ -48,6 +48,29 @@ final class JsScope
     public function isClient(string $name): bool
     {
         return isset($this->clients[$name]);
+    }
+
+    /**
+     * The `baseURL` a client of this file was made with, the way axios puts it in front of a
+     * relative URL; null when it has none, or none this file spells out.
+     */
+    public function clientBase(string $name): ?string
+    {
+        return $this->clients[$name]['base'] ?? null;
+    }
+
+    /**
+     * The `baseURL` of the options given to `axios.create()`: a string, a constant of this file
+     * that holds one, or an environment variable with a string to fall back on
+     * (`import.meta.env.VITE_API_BASE || '/api'`), which is the value the code sees wherever the
+     * variable is not set. Null for anything else.
+     */
+    public function baseOf(?string $options): ?string
+    {
+        $base = $options !== null ? ($this->objectProperties($options)['baseURL'] ?? null) : null;
+        $pattern = $base !== null ? $this->pattern($base, 0) : null;
+
+        return $pattern !== null && $pattern[1] === 0 && $pattern[0] !== '' ? $pattern[0] : null;
     }
 
     /** The initialiser of a name this file binds exactly once, or null. */
@@ -62,21 +85,35 @@ final class JsScope
 
     /**
      * Every URL a call's URL argument can hold, as a path with `{}` for each part only known at
-     * runtime. A ternary gives one per branch, tagged with its condition so a verb chosen by the
+     * runtime, after the client's `baseURL` when it has one. A ternary gives one per branch, tagged with its condition so a verb chosen by the
      * same condition can be paired with it. Null entries are left out: an expression that does not
-     * start with a known path (a variable, a property, `${base}/...` with `base` unknown) gives none.
+     * start with a known path (a variable, a property) gives none. One that starts with a bare name
+     * this file leaves unbound (`${apiPrefix}/orders`, a parameter) gives the rest of the path with
+     * that name as `lead`: the caller's value goes in front of it, so it names no route here.
      *
-     * @return array<int, array{url: string, runtime: int, condition: ?string, branch: ?int}>
+     * @return array<int, array{url: string, runtime: int, condition: ?string, branch: ?int, lead?: string}>
      */
-    public function urls(string $expr): array
+    public function urls(string $expr, ?string $base = null): array
     {
         $out = [];
         foreach ($this->alternatives($expr) as [$alternative, $condition, $branch]) {
             $pattern = $this->pattern($alternative, 0);
             if ($pattern === null) {
+                $lead = $base === null ? $this->afterLeadingName($alternative) : null;
+                if ($lead !== null) {
+                    $url = self::withoutQuery($lead[1]);
+                    if ($url === '' || str_starts_with($url, '/') && ! str_starts_with($url, '//')) {
+                        $out[] = ['url' => $url, 'runtime' => min($lead[2], substr_count($url, '{}')), 'condition' => $condition, 'branch' => $branch, 'lead' => $lead[0]];
+                    }
+                }
+
                 continue;
             }
             $url = self::withoutQuery($pattern[0]);
+            // axios puts the client's baseURL in front of any URL that is not absolute.
+            if ($base !== null && preg_match('#^([a-z][a-z\d+\-.]*:)?//#i', $url) !== 1) {
+                $url = rtrim($base, '/').'/'.ltrim($url, '/');
+            }
             // A runtime part of the query string (`?page=${page}`) is not part of the route.
             $runtime = min($pattern[1], substr_count($url, '{}'));
             if (! str_starts_with($url, '/') || str_starts_with($url, '//')) {
@@ -86,6 +123,50 @@ final class JsScope
         }
 
         return $out;
+    }
+
+    /**
+     * `${prefix}/cart` or `prefix + '/cart'`: the bare name the URL starts with, when this file does
+     * not bind it to a value (a parameter the caller fills in), and the pattern of the rest.
+     *
+     * @return ?array{0: string, 1: string, 2: int} the name, the rest of the path, its runtime parts
+     */
+    private function afterLeadingName(string $expr): ?array
+    {
+        $expr = self::unwrap($expr);
+        if (str_starts_with($expr, '`')) {
+            $parts = JsReader::templateParts($expr);
+            if ($parts === null || ($parts[0][0] ?? null) !== 'expr') {
+                return null;
+            }
+            $name = trim($parts[0][1]);
+            $rest = array_map(static fn (array $p): array => [$p[0] === 'expr', $p[1]], array_slice($parts, 1));
+        } elseif (preg_match('/^[A-Za-z_$][\w$]*(?:\s*\??\.\s*[A-Za-z_$][\w$]*)+$/', $expr) === 1) {
+            $name = $expr;
+            $rest = [];
+        } else {
+            $operands = JsReader::splitTopLevel($expr, '+');
+            if (count($operands) < 2) {
+                return null;
+            }
+            $name = trim(self::unwrap($operands[0]));
+            $rest = array_map(static fn (string $o): array => [true, $o], array_slice($operands, 1));
+        }
+        // A bare name, or a property path of one (`provider.ordersUrl`). Its head may be unbound
+        // here or a constant whose value this file reader could not follow
+        // (`CHANNELS[kind] || CHANNELS.mail`): a caller, or the screen reader, may know it.
+        $path = preg_replace('/\s*\??\.\s*/', '.', $name);
+        $segments = explode('.', (string) $path);
+        if (count($segments) > 4 || array_filter($segments, static fn (string $s): bool => ! self::isIdentifier($s)) !== []) {
+            return null;
+        }
+        $name = (string) $path;
+        if ($rest === []) {
+            return [$name, '', 0];
+        }
+        $pattern = $this->joined($rest, 0);
+
+        return $pattern !== null ? [$name, $pattern[0], $pattern[1]] : null;
     }
 
     /**
@@ -229,12 +310,27 @@ final class JsScope
 
             return $parts !== null ? $this->joined(array_map(static fn (array $p): array => [$p[0] === 'expr', $p[1]], $parts), $depth) : null;
         }
+        $fallback = self::envFallback($expr);
+        if ($fallback !== null) {
+            return $this->pattern($fallback, $depth + 1);
+        }
         $operands = JsReader::splitTopLevel($expr, '+');
         if (count($operands) > 1) {
             return $this->joined(array_map(static fn (string $o): array => [true, $o], $operands), $depth);
         }
 
         return null;
+    }
+
+    /**
+     * `import.meta.env.X || '/api'` and `process.env.X ?? '/api'`: the value after the variable,
+     * the one the code runs with wherever the variable is not set. Null for any other expression.
+     */
+    private static function envFallback(string $expr): ?string
+    {
+        $variable = '(?:import\s*\.\s*meta\s*\.\s*env|process\s*\.\s*env)\s*\??\.\s*[A-Za-z_$][\w$]*';
+
+        return preg_match('/^'.$variable.'\s*(?:\|\||\?\?)\s*(.+)$/s', $expr, $m) === 1 ? trim($m[1]) : null;
     }
 
     /**
@@ -362,12 +458,14 @@ final class JsScope
             if ($target === null) {
                 continue;
             }
-            if ($import[1] !== '' && $modules->exportsClient($target, 'default')) {
-                $this->clients[$import[1]] = true;
+            $default = $import[1] !== '' ? $modules->exportedClient($target, 'default') : null;
+            if ($default !== null) {
+                $this->clients[$import[1]] = $default;
             }
             foreach (explode(',', $import[2]) as $spec) {
-                if (preg_match('/^\s*([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*$/', $spec, $s) === 1 && $modules->exportsClient($target, $s[1])) {
-                    $this->clients[$s[2] ?? $s[1]] = true;
+                $named = preg_match('/^\s*([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*$/', $spec, $s) === 1 ? $modules->exportedClient($target, $s[1]) : null;
+                if ($named !== null) {
+                    $this->clients[$s[2] ?? $s[1]] = $named;
                 }
             }
         }

@@ -109,6 +109,14 @@ uses - an MCP answer and a `mapin:query` answer to the same question never diver
 [docs/MCP.md](docs/MCP.md) for client configuration (Claude Code's `.mcp.json`, Cursor's
 `.cursor/mcp.json`, including the Docker-exec variant for a containerized application).
 
+## Projects that are not a Laravel app
+
+The standalone host in `host/` runs Mapin on a project without booting it: a Node or other
+non-Laravel codebase, or a Laravel app you would rather not start just to index it. It reads the
+project's files, keeps the graph beside them (or wherever you point it) and serves the same CLI and
+MCP tools, from a Docker image or a plain `composer install`. Routes and container bindings need a
+booted app, so a graph built this way does not have them. See [docs/HOST.md](docs/HOST.md).
+
 ## Using Mapin with Laravel Boost
 
 Boost tells your agent what your app has. Mapin tells it what depends on what, before it touches
@@ -167,7 +175,19 @@ Boost registers its own MCP server. Mapin's is a second one, added the usual way
 - **JavaScript**: `fetch`/`axios`/jQuery `$.ajax` calls (and clients made with `axios.create()`),
   matched to the route they request by URL and verb. The URL can be literal or built in the file
   (`` `/books/${id}` ``, a constant of the file); a part known only at runtime matches a route
-  parameter.
+  parameter. A client's `baseURL` is put in front of the URLs it calls.
+- **Express routes**: the routes of a Node API written with Express, put together across the
+  routers it mounts, with the middleware in front of each one in the order Express runs it, the
+  function that handles it (in place, imported, or passed through a wrapper such as `wrap(fn)`),
+  and the checks a middleware call makes (`requireRight('manage_staff')`) when the project declares
+  them. A route the code does not register with Express can be declared. `route`, `access` and the
+  browser's calls work on them as on Laravel's.
+- **JavaScript and TypeScript symbols**: the functions, classes and methods of each module, its
+  `require`s, `import`s and exports in both module systems, and the calls between them across
+  files (through a barrel, a default import, `this`, `super`, an inherited method), so `callers`
+  and `impact` answer for JS the way they do for PHP. Tests are marked and left out of `callers`
+  and `impact` unless you ask for them (`--include-tests`). TypeScript is read once Node 22.13+
+  removes its types; without Node those files are skipped with a warning.
 - **Analysis**: Louvain community detection and hub/bridge degree over the call and injection
   graph, run on demand (`mapin:communities`), never during a plain build.
 - **Semantic docs** (opt-in, `mapin:docs --with-llm`): concepts and relations between them,
@@ -199,6 +219,7 @@ The full list, with the reasoning behind each one, is in [SPEC.md section 13](SP
 
 - [docs/MCP.md](docs/MCP.md) - MCP server setup and the full tool list
 - [docs/EXTENDING.md](docs/EXTENDING.md) - adding your own extractor or query tool
+- [docs/HOST.md](docs/HOST.md) - the standalone host: Mapin on a project without booting it
 - [SPEC.md](SPEC.md) - the complete specification: graph model, every extractor and resolution
   rule, the query contract, and a phase-by-phase account of what was built, what was verified
   against a real application, and every real bug found along the way

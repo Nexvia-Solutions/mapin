@@ -9,6 +9,8 @@ use Illuminate\Container\Container;
 use Mapin\BuildRunner;
 use Mapin\Extract\Blade\ViewRoots;
 use Mapin\Extract\Contracts\ExtractionContext;
+use Mapin\Extract\Js\JsExtractor;
+use Mapin\Extract\Js\TypeStripper;
 use Mapin\Functional\DeclaredAccessProvider;
 use Mapin\Functional\DeclaredMenuProvider;
 use Mapin\Functional\DefaultAccessProvider;
@@ -36,7 +38,7 @@ final class BuildCommand extends Command
         }
 
         $root = base_path();
-        $runner = new BuildRunner;
+        $runner = new BuildRunner(new TypeStripper((string) config('mapin.node', 'node')));
 
         $viewRoots = $this->viewRoots($root);
         $projectPaths = $this->option('paths') !== null
@@ -56,7 +58,8 @@ final class BuildCommand extends Command
 
         // View roots are read in both modes: a file's view name must not depend on whether the
         // build that last parsed it was booted, or an incremental build would rename it.
-        $ctx = $this->option('no-boot')
+        // config('mapin.boot') false: the standalone host, whose router and container are its own.
+        $ctx = $this->option('no-boot') || config('mapin.boot') === false
             ? new ExtractionContext($root, booted: false, viewRoots: $viewRoots)
             : new ExtractionContext($root, booted: true, router: $this->laravel->make('router'), container: $container, viewRoots: $viewRoots);
 
@@ -99,10 +102,14 @@ final class BuildCommand extends Command
             $accessProviders,
             array_filter([
                 'authorization' => (array) config('mapin.authorization', []),
+                'routes' => (array) config('mapin.routes', []),
                 'locale' => config('mapin.functional.locale'),
                 'components' => (array) config('mapin.functional.components', []),
                 'help_attributes' => (array) config('mapin.functional.help_attributes', ['data-help', 'data-ayuda']),
-            ], static fn ($v): bool => $v !== null && $v !== []),
+                'scripts' => (array) config('mapin.functional.scripts', []),
+            ], static fn ($v): bool => $v !== null && $v !== [])
+                // Outside the filter: an empty list is a choice (read the calls of every JS file).
+                + ['js_test_files' => (array) config('mapin.js.test_files', JsExtractor::TEST_FILES)],
         );
 
         if ($this->option('json')) {

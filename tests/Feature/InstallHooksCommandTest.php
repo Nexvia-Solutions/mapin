@@ -61,6 +61,40 @@ it('reinstalling with a different --command replaces only mapin\'s own block, no
         ->and($contents)->toContain("echo 'kept'"); // content outside mapin's own markers survives
 });
 
+it('installs into the hooks every worktree runs when the project is a linked worktree', function () {
+    // git runs the main checkout's hooks for every linked worktree; the worktree's own git dir
+    // (.git/worktrees/<name>) has a hooks/ path git never looks at.
+    $main = sys_get_temp_dir().'/mapin-hooks-main-'.bin2hex(random_bytes(6));
+    $worktree = $main.'-wt';
+    mkdir($main);
+    shell_exec('cd '.escapeshellarg($main).' && git init -q && git config user.email test@example.com && git config user.name Test'
+        .' && git commit -q --allow-empty -m init && git worktree add -q -b wt '.escapeshellarg($worktree).' 2>&1');
+    $this->app->setBasePath($worktree);
+
+    try {
+        $this->artisan('mapin:install-hooks')->assertExitCode(0);
+
+        expect(file_exists($main.'/.git/hooks/post-commit'))->toBeTrue()
+            ->and(glob($main.'/.git/worktrees/*/hooks/post-commit'))->toBe([]);
+    } finally {
+        File::deleteDirectory($worktree);
+        File::deleteDirectory($main);
+    }
+});
+
+it('follows core.hooksPath when the project moved its hooks', function () {
+    shell_exec('cd '.escapeshellarg(base_path()).' && git config core.hooksPath .githooks');
+
+    try {
+        $this->artisan('mapin:install-hooks')->assertExitCode(0);
+
+        expect(file_exists(base_path('.githooks/post-commit')))->toBeTrue()
+            ->and(file_exists(base_path('.git/hooks/post-commit')))->toBeFalse();
+    } finally {
+        File::deleteDirectory(base_path('.githooks'));
+    }
+});
+
 it('fails cleanly when the project is not a git repository', function () {
     // base_path() during a Feature test lives inside this package's own vendor/, which is itself
     // inside this package's own real git repository - deleting .git here still leaves git finding

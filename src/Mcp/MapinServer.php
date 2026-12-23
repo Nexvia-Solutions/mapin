@@ -36,6 +36,19 @@ final class MapinServer extends Server
         parent::__construct($transport);
 
         $this->version = PackageVersion::current() ?? $this->version;
+
+        // The standalone host (SPEC.md section 9.1) reads a project without booting it, and the
+        // project is often not a Laravel application at all.
+        if (function_exists('config') && config('mapin.boot') === false) {
+            $this->instructions = <<<'MARKDOWN'
+                Mapin is a queryable code graph for this project, read from its files without running
+                it: the code and the documentation it indexes, and how they connect. Every tool answers
+                with `found: false` and ranked `suggestions` rather than a guess when nothing matches
+                exactly - do not treat a suggestion as the answer. Every response also carries a `graph`
+                block reporting how stale the indexed data is against the current commit; a build runs
+                with the host's `build` command (`mapin-docker build`).
+                MARKDOWN;
+        }
     }
 
     protected string $instructions = <<<'MARKDOWN'
@@ -43,7 +56,7 @@ final class MapinServer extends Server
         bindings, routes, views, Eloquent relations, and how they connect. Every tool answers with
         `found: false` and ranked `suggestions` rather than a guess when nothing matches exactly - do
         not treat a suggestion as the answer. Every response also carries a `graph` block reporting how
-        stale the indexed data is against the current commit; a build makes with `php artisan mapin:build`.
+        stale the indexed data is against the current commit; a build runs with `php artisan mapin:build`.
         MARKDOWN;
 
     /** @var array<int, class-string<Tool>> */

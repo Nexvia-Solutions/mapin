@@ -16,7 +16,9 @@ use Mapin\Extract\Contracts\SourceFile;
 use Mapin\Extract\Contracts\UnresolvedRow;
 use Mapin\Extract\Discovery\FileDiscovery;
 use Mapin\Extract\Discovery\Hasher;
+use Mapin\Extract\Js\ExpressRoutes;
 use Mapin\Extract\Js\JsExtractor;
+use Mapin\Extract\Js\TypeStripper;
 use Mapin\Extract\Markdown\MarkdownExtractor;
 use Mapin\Extract\Php\PhpExtractor;
 use Mapin\Extract\Routes\RouteExtractor;
@@ -26,6 +28,7 @@ use Mapin\Functional\Contracts\MenuProvider;
 use Mapin\Functional\DefaultAccessProvider;
 use Mapin\Functional\FunctionalLayer;
 use Mapin\Graph\Edge;
+use Mapin\Graph\Node;
 use Mapin\Graph\NodeType;
 use Mapin\Query\GitStatus;
 use Mapin\Resolve\AuthUsers;
@@ -44,6 +47,9 @@ final class BuildRunner
     /** Appended to the graph's path while a full build is in progress. */
     private const BUILDING_SUFFIX = '.building';
 
+    /** @param  ?TypeStripper  $typeStripper  what removes TypeScript types before parsing (Node by default) */
+    public function __construct(private readonly ?TypeStripper $typeStripper = null) {}
+
     /**
      * @param  string[]  $projectPaths
      * @param  string[]  $vendorPaths
@@ -56,7 +62,7 @@ final class BuildRunner
      *                                        bin/benchmark, with no Laravel application booted)
      * @param  MenuProvider[]  $menuProviders  the host's menu, if it registered any (SPEC.md section 4.3)
      * @param  AccessProvider[]|null  $accessProviders  null means the generic one (middleware `can:` and `permission:`)
-     * @param  array<string,mixed>  $functionalOptions  `authorization` (SPEC.md section 4.4: the calls a host declares as access checks, its middleware classification and the handler depth), plus `locale`, `components` and `help_attributes` of the field reader (SPEC.md 4.4)
+     * @param  array<string,mixed>  $functionalOptions  `authorization` (SPEC.md section 4.4: the calls a host declares as access checks, its middleware classification and the handler depth), plus `locale`, `components` and `help_attributes` of the field reader (SPEC.md 4.4), and `js_test_files` (SPEC.md 4.7)
      */
     public function run(
         string $root,
@@ -183,8 +189,8 @@ final class BuildRunner
         // below overwrites their nodes, then compare against what they declare now. The union is
         // every symbol this build actually changed, added or removed.
         $affectedFiles = [];
-        if (! $full && $changedFiles !== []) {
-            $affectedFiles = $this->findAffectedFiles($root, $store, $phpExtractor, $changedFiles, $fileIds);
+        if (! $full && ($changedFiles !== [] || $deletedPaths !== [])) {
+            $affectedFiles = $this->findAffectedFiles($root, $store, $phpExtractor, $changedFiles, $fileIds, $deletedPaths);
             foreach ($affectedFiles as $file) {
                 $fragment = $this->extractWith($fileExtractors, $file, $ctx);
                 if ($fragment !== null) {
@@ -241,14 +247,17 @@ final class BuildRunner
         // a link to another markdown file in this same batch needs that file's own doc node to
         // already exist by the time links are resolved in pass 2, not just be about to.
         $markdownExtractor = new MarkdownExtractor;
-        $jsExtractor = new JsExtractor;
+        $jsExtractor = new JsExtractor($this->typeStripper, (array) ($functional[2]['js_test_files'] ?? JsExtractor::TEST_FILES));
+        $warnings = [...$warnings, ...$jsExtractor->prepare($filesToResolve)];
+        /** @var array<string, ?array<string,mixed>> $jsSymbolsByFile */
+        $jsSymbolsByFile = [];
         /** @var array<string, array<int, array{level: int, title: string, anchor: string, line: int, text: string}>> $markdownSectionsByFile */
         $markdownSectionsByFile = [];
         /** @var array<string, array<int, array{verb: ?string, url: string, runtime: int, line: int, source: ?string}>> $jsCallsByFile */
         $jsCallsByFile = [];
         /** @var array<string, array<string,int>> $nodeIdsByFile */
         $nodeIdsByFile = [];
-        $store->transaction(function () use ($store, $filesToResolve, $fragments, $fileIds, $markdownExtractor, $jsExtractor, $countNewNodes, &$markdownSectionsByFile, &$jsCallsByFile, &$nodeIdsByFile, &$totalNodes): void {
+        $store->transaction(function () use ($store, $filesToResolve, $fragments, $fileIds, $markdownExtractor, $jsExtractor, $countNewNodes, &$markdownSectionsByFile, &$jsCallsByFile, &$jsSymbolsByFile, &$nodeIdsByFile, &$totalNodes, &$warnings): void {
             foreach ($filesToResolve as $file) {
                 if ($file->lang === 'md') {
                     $parsed = $markdownExtractor->nodes($file);
@@ -264,6 +273,8 @@ final class BuildRunner
                 if ($file->lang === 'js') {
                     $parsed = $jsExtractor->nodes($file);
                     $jsCallsByFile[$file->relativePath] = $parsed['calls'];
+                    $jsSymbolsByFile[$file->relativePath] = $parsed['symbols'];
+                    $warnings = [...$warnings, ...$parsed['warnings']];
                     $fileId = $fileIds[$file->relativePath];
                     $store->pruneStaleNodes($fileId, array_map(static fn ($n) => $n->key, $parsed['nodes']));
                     $store->clearFileOutput($fileId);
@@ -300,11 +311,19 @@ final class BuildRunner
         $totalNodes += $routeNodeCount;
         $totalEdges += $routeEdgeCount;
         $totalEdges += $this->extractBindings($ctx, $index, $store);
+
+        // Express routes (SPEC.md section 4.10) are put together across modules from what pass 1
+        // kept of each one, so they come after it, and before pass 2, where a call from the
+        // browser looks for the route it requests. Their unresolved rows wait for pass 3, which
+        // replaces each resolved file's rows.
+        $express = (new ExpressRoutes($store, (array) ($functional[2]['authorization']['calls'] ?? []), (array) ($functional[2]['routes'] ?? [])))->build();
+        $totalNodes += $this->storeExpressRoutes($store, $express, $countNewNodes, $totalEdges);
+        $warnings = array_merge($warnings, $express['warnings']);
         $routeKeysByName = $store->routeKeysByName();
 
         $resolver = new Resolver($index, $routeKeysByName, new AccessCheckDetector((array) ($functional[2]['authorization']['calls'] ?? [])), $this->authUsers($ctx, $index));
 
-        $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved, &$warnings): void {
+        $store->transaction(function () use ($store, $ctx, $filesToResolve, $fragments, $fileIds, $phpExtractor, $bladeExtractor, $resolver, $markdownExtractor, $markdownSectionsByFile, $jsExtractor, $jsCallsByFile, $jsSymbolsByFile, $nodeIdsByFile, $countNewNodes, &$totalNodes, &$totalEdges, &$totalUnresolved, &$warnings): void {
             // Pass 2: resolve each file's calls/instantiates/etc, but still don't look up target
             // node IDs yet - an extraNode (view, table, component) created while resolving one
             // file could be the target of an edge from a file resolved earlier in this same loop.
@@ -328,7 +347,7 @@ final class BuildRunner
                 }
                 if ($file->lang === 'js') {
                     $calls = $jsCallsByFile[$file->relativePath] ?? [];
-                    $resolved = $jsExtractor->edges($file, $calls, $store);
+                    $resolved = $jsExtractor->edges($file, $calls, $store, $jsSymbolsByFile[$file->relativePath] ?? null);
                     $perFile[$file->relativePath] = [$fileId, $nodeIds, $resolved['edges'], $resolved['unresolved']];
 
                     continue;
@@ -394,6 +413,8 @@ final class BuildRunner
                 $store->replaceSymbolDeps($fileId, $deps);
             }
         });
+
+        $totalUnresolved += $store->transaction(static fn (): int => $store->replaceExpressUnresolved($express['unresolved']));
 
         // Every edge of this build is in: a component no edge points at any more can go.
         $store->deleteOrphanComponents();
@@ -526,6 +547,25 @@ final class BuildRunner
     }
 
     /**
+     * @param  array{nodes: Node[], edges: Edge[], unresolved: array<string, list<UnresolvedRow>>, warnings: string[]}  $express
+     * @return int new nodes
+     */
+    private function storeExpressRoutes(SqliteStore $store, array $express, callable $countNewNodes, int &$totalEdges): int
+    {
+        return $store->transaction(function () use ($store, $express, $countNewNodes, &$totalEdges): int {
+            $store->clearExpressRoutes(array_map(static fn ($n) => $n->key, $express['nodes']));
+            if ($express['nodes'] === []) {
+                return 0;
+            }
+            $routeNodeIds = $store->upsertNodes($express['nodes'], null);
+            $targetKeys = array_map(static fn ($e) => $e->toKey, $express['edges']);
+            $totalEdges += $store->insertEdges($express['edges'], [...$routeNodeIds, ...$store->nodeIds($targetKeys)], null);
+
+            return $countNewNodes($routeNodeIds);
+        });
+    }
+
+    /**
      * The user model `auth()->user()` and `$request->user()` return, per guard: from the booted app's
      * `auth` config, or the conventional `App\Models\User` without a boot (SPEC.md 3.3).
      */
@@ -565,16 +605,26 @@ final class BuildRunner
      * that one of the changed files added, removed or changed - see SPEC.md section 1.4 and
      * section 5, and SqliteStore's symbol_deps table.
      *
+     * A JavaScript module is one symbol, `jsmodule:<path>`: what reads it (an import, a call into
+     * it) depends on all of it, and so does what looked for it and did not find it. A deleted
+     * file counts as changed for this.
+     *
      * @param  SourceFile[]  $changedFiles
      * @param  array<string,int>  $changedFileIds  keyed by relative path
+     * @param  string[]  $deletedPaths
      * @return SourceFile[]
      */
-    private function findAffectedFiles(string $root, SqliteStore $store, PhpExtractor $extractor, array $changedFiles, array $changedFileIds): array
+    private function findAffectedFiles(string $root, SqliteStore $store, PhpExtractor $extractor, array $changedFiles, array $changedFileIds, array $deletedPaths = []): array
     {
         $oldSymbols = $store->declaredSymbolsForFiles(array_values($changedFileIds));
 
-        $newSymbols = [];
+        $newSymbols = array_map(static fn (string $path): string => 'jsmodule:'.$path, $deletedPaths);
         foreach ($changedFiles as $file) {
+            if ($file->lang === 'js') {
+                $newSymbols[] = 'jsmodule:'.$file->relativePath;
+
+                continue;
+            }
             foreach ($extractor->classMetasFor($file->relativePath) as $classMeta) {
                 $newSymbols[] = strtolower($classMeta->fqcn);
                 foreach ($classMeta->interfaces as $interface) {

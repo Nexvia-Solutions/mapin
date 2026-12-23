@@ -375,6 +375,8 @@ final class SqliteStore
     public function hydrateIndex(SymbolIndex $index, array $excludeFileIds = []): void
     {
         $exclude = $excludeFileIds === [] ? '' : ' AND file_id NOT IN ('.implode(',', array_fill(0, count($excludeFileIds), '?')).')';
+        // The PHP index only: a JavaScript class or function shares the node types, not the namespace.
+        $exclude .= " AND NOT EXISTS (SELECT 1 FROM files WHERE files.id = nodes.file_id AND files.lang = 'js')";
 
         $classes = $this->pdo->prepare("SELECT key, name, file_id, line, meta FROM nodes WHERE type = 'class'{$exclude}");
         $classes->execute($excludeFileIds);
@@ -429,7 +431,8 @@ final class SqliteStore
             return [];
         }
         $placeholders = implode(',', array_fill(0, count($fileIds), '?'));
-        $stmt = $this->pdo->prepare("SELECT type, name, meta FROM nodes WHERE file_id IN ({$placeholders}) AND type IN ('class', 'function')");
+        $stmt = $this->pdo->prepare("SELECT type, name, meta FROM nodes WHERE file_id IN ({$placeholders}) AND type IN ('class', 'function')
+            AND NOT EXISTS (SELECT 1 FROM files WHERE files.id = nodes.file_id AND files.lang = 'js')");
         $stmt->execute($fileIds);
         $symbols = [];
         foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
@@ -617,7 +620,8 @@ final class SqliteStore
      * limitation and the author rewrote the template to get around it.
      *
      * A warning that starts "routes: " comes from reading the router, which every booted build
-     * does in full: it goes as soon as a build that read the router no longer produces it.
+     * does in full: it goes as soon as a build that read the router no longer produces it. One
+     * that starts "express: " comes from the Express routes, which every build puts together.
      *
      * @param  string[]  $current  warnings this build produced
      * @param  string[]  $discoveredPaths  every file this build saw
@@ -636,6 +640,14 @@ final class SqliteStore
         foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_ASSOC) : [] as $row) {
             if (str_starts_with((string) $row['warning'], 'routes: ')) {
                 if ($routesRead && ! isset($stillTrue[$row['warning']])) {
+                    $stale[] = (int) $row['id'];
+                }
+
+                continue;
+            }
+            // The Express routes step runs on every build, so its warnings are as current as it is.
+            if (str_starts_with((string) $row['warning'], 'express: ')) {
+                if (! isset($stillTrue[$row['warning']])) {
                     $stale[] = (int) $row['id'];
                 }
 
@@ -698,14 +710,17 @@ final class SqliteStore
      */
     public function clearRouteData(array $currentKeys = []): void
     {
+        // Express and declared routes (SPEC.md section 4.10) are not the router's: they have a step
+        // of their own, and an `origin` that says so.
+        $laravel = "type = 'route' AND (meta IS NULL OR json_extract(meta, '$.origin') IS NULL)";
         $this->pdo->exec(
             "DELETE FROM edges WHERE type IN ('routes_to', 'uses_middleware')
-             AND from_id IN (SELECT id FROM nodes WHERE type = 'route')",
+             AND from_id IN (SELECT id FROM nodes WHERE {$laravel})",
         );
         $current = array_flip($currentKeys);
         $stale = [];
         $rows = $this->pdo->query(
-            "SELECT id, key FROM nodes WHERE type = 'route'
+            "SELECT id, key FROM nodes WHERE ({$laravel})
              OR (type = 'middleware' AND NOT EXISTS (SELECT 1 FROM edges WHERE edges.to_id = nodes.id))",
         );
         foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_KEY_PAIR) : [] as $id => $key) {
@@ -717,6 +732,52 @@ final class SqliteStore
             $placeholders = implode(',', array_fill(0, count($chunk), '?'));
             $this->pdo->prepare("DELETE FROM nodes WHERE id IN ($placeholders)")->execute($chunk);
         }
+    }
+
+    /**
+     * The Express and declared routes (SPEC.md section 4.10) are put together again on every build:
+     * their edges go, and so do the ones that are not among `$currentKeys` any more. A route the
+     * router also has (the same verb and path) is left to it.
+     *
+     * @param  string[]  $currentKeys
+     */
+    public function clearExpressRoutes(array $currentKeys): void
+    {
+        $express = "type = 'route' AND json_extract(meta, '$.origin') IS NOT NULL";
+        $this->pdo->exec(
+            "DELETE FROM edges WHERE type IN ('routes_to', 'uses_middleware')
+             AND from_id IN (SELECT id FROM nodes WHERE {$express})",
+        );
+        $current = array_flip($currentKeys);
+        $stale = [];
+        $rows = $this->pdo->query("SELECT id, key FROM nodes WHERE {$express}");
+        foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_KEY_PAIR) : [] as $id => $key) {
+            if (! isset($current[$key])) {
+                $stale[] = (int) $id;
+            }
+        }
+        foreach (array_chunk($stale, 500) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+            $this->pdo->prepare("DELETE FROM nodes WHERE id IN ($placeholders)")->execute($chunk);
+        }
+    }
+
+    /**
+     * What the Express routes step could not read (a path or a router only known at runtime, a
+     * handler that is not a function of the graph), written again on every build.
+     *
+     * @param  array<string, list<UnresolvedRow>>  $rowsByPath
+     * @return int rows written
+     */
+    public function replaceExpressUnresolved(array $rowsByPath): int
+    {
+        $this->pdo->exec("DELETE FROM unresolved WHERE receiver_hint = 'express' AND kind IN ('route_path', 'mounts', 'routes_to', 'registers', 'uses_middleware')");
+        $count = 0;
+        foreach ($rowsByPath as $path => $rows) {
+            $count += $this->insertUnresolved($rows, $this->fileId((string) $path));
+        }
+
+        return $count;
     }
 
     /**
@@ -949,8 +1010,8 @@ final class SqliteStore
         $class = ltrim($class, '\\');
 
         return $this->selectNodes(
-            "nodes.type = 'method' AND nodes.name = :method AND (nodes.key = :full OR substr(nodes.key, -length(:suffix)) = :suffix)",
-            ['method' => $method, 'full' => 'method:'.$class.'::'.$method, 'suffix' => '\\'.$class.'::'.$method],
+            "nodes.type = 'method' AND nodes.name = :method AND (nodes.key = :full OR substr(nodes.key, -length(:suffix)) = :suffix OR substr(nodes.key, -length(:js)) = :js)",
+            ['method' => $method, 'full' => 'method:'.$class.'::'.$method, 'suffix' => '\\'.$class.'::'.$method, 'js' => '#'.$class.'::'.$method],
         );
     }
 
@@ -1022,7 +1083,7 @@ final class SqliteStore
     public function callersOf(string $key, int $limit = 100): array
     {
         $stmt = $this->pdo->prepare(
-            'SELECT edges.*, callers.key AS from_key, callers.name AS from_name, callers.type AS from_type
+            'SELECT edges.*, callers.key AS from_key, callers.name AS from_name, callers.type AS from_type, callers.meta AS from_meta
              FROM edges JOIN nodes callers ON callers.id = edges.from_id
              JOIN nodes targets ON targets.id = edges.to_id
              WHERE targets.key = ? ORDER BY edges.confidence DESC LIMIT ?',

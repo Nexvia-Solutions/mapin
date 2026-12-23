@@ -24,7 +24,9 @@ final class DoctorCommand extends Command
         $checks = [
             'php_version' => $this->check(version_compare(PHP_VERSION, '8.2.0', '>='), PHP_VERSION),
             'ext_pdo_sqlite' => $this->check(extension_loaded('pdo_sqlite'), extension_loaded('pdo_sqlite') ? 'loaded' : 'missing'),
-            'router_resolves' => $this->check($this->laravel->bound('router'), $this->laravel->bound('router') ? 'bound' : 'not bound'),
+            'router_resolves' => config('mapin.boot') === false
+                ? $this->check(true, 'not read: the project is not booted (standalone host)')
+                : $this->check($this->laravel->bound('router'), $this->laravel->bound('router') ? 'bound' : 'not bound'),
         ];
 
         $storagePath = (string) config('mapin.storage');

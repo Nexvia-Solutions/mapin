@@ -185,6 +185,8 @@ final class ScreenSkeleton
             'section' => $this->text($m, 'section'),
             'form' => $m['form'] ?? null,
             'repeated' => ($m['in_loop'] ?? false) ? true : null,
+            // A field a script draws only under a condition: the condition, as written in the code.
+            'shown_when' => ($m['conditions'] ?? []) !== [] ? array_values((array) $m['conditions']) : null,
         ]);
     }
 
@@ -194,10 +196,22 @@ final class ScreenSkeleton
      */
     private function action(string $key, int $id, array $m): array
     {
-        $stmt = $this->store->pdo()->prepare("SELECT t.key FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'submits_to' AND e.from_id = ? ORDER BY e.id");
+        $stmt = $this->store->pdo()->prepare("SELECT t.key, e.meta FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'submits_to' AND e.from_id = ? ORDER BY e.id");
         $stmt->execute([$id]);
-        $routes = array_map('strval', $stmt->fetchAll(\PDO::FETCH_COLUMN));
+        $routes = [];
+        $possible = [];
+        foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+            $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
+            // What a script's handler only may reach (after a state change, through a hook, one
+            // value of several) is listed apart, never as where the action goes.
+            if (($meta['possible'] ?? false) === true) {
+                $possible[] = (string) $row['key'];
+            } else {
+                $routes[] = (string) $row['key'];
+            }
+        }
         $declared = $m['data_targets'][0] ?? [];
+        $script = (array) ($m['script'] ?? []);
 
         return $this->nonNull([
             'key' => $key,
@@ -212,8 +226,33 @@ final class ScreenSkeleton
             'form' => $m['form'] ?? null,
             'section' => $this->text($m, 'section'),
             'implicit' => ($m['implicit'] ?? false) ? true : null,
-            'by_script' => ($m['js'] ?? false) ? true : null,
+            'by_script' => ($m['js'] ?? false) || $script !== [] ? true : null,
+            'possible_routes' => $possible !== [] ? $possible : null,
+            'navigates_to' => ($script['navigates'] ?? []) !== [] ? $script['navigates'] : null,
+            'shown_when' => ($m['conditions'] ?? []) !== [] ? array_values((array) $m['conditions']) : null,
+            'limits' => ($limits = self::actionLimits($script)) !== [] ? $limits : null,
         ]);
+    }
+
+    /**
+     * What a script's handler leaves unknown, said on the action so the screen never reads as
+     * complete when it is not: a handler this reader cannot find, a request whose URL starts with
+     * a value it does not know, a call it did not follow.
+     *
+     * @param  array<string,mixed>  $script  the action's `script` meta
+     * @return string[]
+     */
+    private static function actionLimits(array $script): array
+    {
+        $out = [];
+        if (is_string($script['unresolved'] ?? null)) {
+            $out[] = $script['unresolved'];
+        }
+        foreach ((array) ($script['unbound'] ?? []) as $unbound) {
+            $out[] = "a request's URL starts with a value this reader does not know: {$unbound}";
+        }
+
+        return [...$out, ...array_values((array) ($script['limits'] ?? []))];
     }
 
     /**
@@ -228,12 +267,17 @@ final class ScreenSkeleton
     private function onSave(array $actions): array
     {
         $byRoute = [];
+        $certain = [];
         foreach ($actions as $action) {
-            foreach ($action['routes'] ?? [$action['route'] ?? null] as $route) {
+            $sure = $action['routes'] ?? [$action['route'] ?? null];
+            foreach ([...$sure, ...($action['possible_routes'] ?? [])] as $i => $route) {
                 if (! is_string($route) || preg_match('/^route:([A-Z|]+) /', $route, $m) !== 1 || array_diff(explode('|', $m[1]), ['GET', 'HEAD']) === []) {
                     continue;
                 }
                 $byRoute[$route][] = $action['key'];
+                if ($i < count($sure)) {
+                    $certain[$route] = true;
+                }
             }
         }
         if ($byRoute === []) {
@@ -246,6 +290,9 @@ final class ScreenSkeleton
         foreach ($byRoute as $route => $actionKeys) {
             $found = $effects->forRoute($route);
             $entry = ['route' => $route, 'actions' => array_values(array_unique($actionKeys))];
+            if (! isset($certain[$route])) {
+                $entry['possible'] = true;
+            }
             foreach (self::EFFECT_KINDS as $kind) {
                 $list = array_map(fn (array $e): array => $this->effect($kind, $e, $screens), $found[$kind] ?? []);
                 $list = array_values(array_unique($list, SORT_REGULAR));
@@ -360,9 +407,17 @@ final class ScreenSkeleton
             $byRoute[(int) $row['route_id']][] = (int) $row['screen_id'];
         }
 
+        // A link a Blade view writes (`route('...')`) starts at the view's file node, which
+        // shares the view's file: the views of a screen are read through their files.
+        $fileOfView = [];
+        foreach ($pdo->query("SELECT v.id AS view_id, f.id AS file_node FROM nodes v JOIN nodes f ON f.file_id = v.file_id AND f.type = 'file' WHERE v.type = 'view'") ?: [] as $row) {
+            $fileOfView[(int) $row['view_id']] = (int) $row['file_node'];
+        }
+
         $linksTo = [];
         if (isset($displays[$screenId])) {
-            $ids = implode(',', array_map('intval', $closure($displays[$screenId])));
+            $views = $closure($displays[$screenId]);
+            $ids = implode(',', array_map('intval', [...$views, ...array_values(array_intersect_key($fileOfView, array_flip($views)))]));
             foreach ($pdo->query("SELECT DISTINCT e.to_id FROM edges e WHERE e.type = 'links_route' AND e.from_id IN ({$ids})") ?: [] as $row) {
                 foreach ($byRoute[(int) $row['to_id']] ?? [] as $target) {
                     $linksTo[$target] = true;
@@ -382,8 +437,10 @@ final class ScreenSkeleton
         $reachedFrom = [];
         if ($ownRoute !== false) {
             $linking = [];
-            foreach ($pdo->query("SELECT e.from_id FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'links_route' AND f.type = 'view' AND e.to_id = ".(int) $ownRoute) ?: [] as $row) {
-                $linking[(int) $row['from_id']] = true;
+            $viewOfFile = array_flip($fileOfView);
+            foreach ($pdo->query("SELECT e.from_id FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'links_route' AND f.type IN ('view', 'file') AND e.to_id = ".(int) $ownRoute) ?: [] as $row) {
+                $from = (int) $row['from_id'];
+                $linking[$viewOfFile[$from] ?? $from] = true;
             }
             foreach ($displays as $otherScreen => $viewId) {
                 if ($otherScreen === $screenId) {
