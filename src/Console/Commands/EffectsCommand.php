@@ -76,8 +76,11 @@ final class EffectsCommand extends Command
             $this->line(ucfirst($kind).':');
             foreach ($r[$kind] as $effect) {
                 $when = implode(' > ', array_map(static fn (array $c): string => $c['kind'].' '.$c['cond'], $effect['when']));
-                $more = (int) ($effect['when_more'] ?? 0);
-                $when = $more > 0 ? $when." (+{$more} more)" : ($when === '' ? 'always' : $when);
+                $more = array_filter([
+                    ($b = (int) ($effect['when_more'] ?? 0)) > 0 ? "+{$b} ".($b === 1 ? 'branch' : 'branches') : null,
+                    ($g = (int) ($effect['when_more_guards'] ?? 0)) > 0 ? "+{$g} ".($g === 1 ? 'check' : 'checks') : null,
+                ]);
+                $when = $more !== [] ? trim($when.' ('.implode(', ', $more).' not shown)') : ($when === '' ? 'always' : $when);
                 $this->line(sprintf('  %-60s %s   [%s:%s]', $describe($effect), $when, $effect['in'] ?? '', $effect['line'] ?? ''));
             }
         }

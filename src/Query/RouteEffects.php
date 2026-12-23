@@ -26,7 +26,8 @@ use Mapin\Store\SqliteStore;
  * reached again from inside itself (a cycle, followed once), and what the depth left out. Every
  * effect carries the conditions it was reached under: those of each call on the way and its own,
  * outermost first, including what an earlier `if` or `abort_if()` that leaves says (ControlFlow),
- * and `when_more` when some were left out, on an edge or here. No condition means it runs whenever
+ * and `when_more` (branches) and `when_more_guards` (guards) when some were left out, on an edge or
+ * here. No condition means it runs whenever
  * the route does, as far as a static reading can tell: an exception thrown before it by a method it
  * calls, or a loop over nothing, is not seen.
  *
@@ -55,8 +56,9 @@ final class RouteEffects
     public const WRITES = EloquentWrites::WRITES;
 
     /**
-     * The most conditions an effect shows, outermost first; `when_more` says how many were left out,
-     * here and on the edges on the way. Guards go first, then the innermost (ControlFlow::fit()).
+     * The most conditions an effect shows, outermost first; `when_more` says how many branches and
+     * `when_more_guards` how many guards were left out, here and on the edges on the way. Guards go
+     * first; a branch only when there are more than ControlFlow::MAX_BRANCHES, the innermost first.
      */
     private const MAX_CONDITIONS = 4;
 
@@ -268,14 +270,11 @@ final class RouteEffects
             // is stable).
             usort($list, static fn (array $a, array $b): int => self::rank($a) <=> self::rank($b));
             $list = array_values(array_map(static function (array $e): array {
-                [$e['when'], $cut] = ControlFlow::fit($e['when'], self::MAX_CONDITIONS, 'outer');
-                $more = $cut + $e['more'];
+                [$e['when'], $branches, $guards] = ControlFlow::fit($e['when'], self::MAX_CONDITIONS, 'outer');
+                $more = ['when_more' => $branches + $e['more'], 'when_more_guards' => $guards + $e['more_guards']];
                 unset($e['follow'], $e['more'], $e['more_guards']);
-                if ($more > 0) {
-                    $e['when_more'] = $more;
-                }
 
-                return $e;
+                return [...$e, ...array_filter($more)];
             }, $list));
             $out[$kind] = $list;
         }
@@ -296,7 +295,7 @@ final class RouteEffects
     private static function rank(array $effect): array
     {
         $guards = (int) $effect['more_guards'];
-        $branches = (int) $effect['more'] - $guards;
+        $branches = (int) $effect['more'];
         foreach ($effect['when'] as $condition) {
             if ($condition['kind'] === 'quiet') {
                 continue;
@@ -335,7 +334,7 @@ final class RouteEffects
 
     /**
      * @param  array<int, array{kind: string, cond: string}>  $path
-     * @param  array{0: int, 1: int}  $hidden  conditions the edges on the way left out, and the guards among them
+     * @param  array{0: int, 1: int}  $hidden  branches and guards the edges on the way left out
      * @param  array<string, array<string, array<string,mixed>>>  $found
      * @param  array{0: int, 1: int}|null  $lines  only what is written on these lines (a hook)
      */
@@ -368,7 +367,7 @@ final class RouteEffects
     /**
      * @param  array<string,mixed>  $edge
      * @param  array<int, array{kind: string, cond: string}>  $when
-     * @param  array{0: int, 1: int}  $more  conditions the edges on the way and this one left out, and the guards among them
+     * @param  array{0: int, 1: int}  $more  branches and guards the edges on the way and this one left out
      * @return array<int, array{0: string, 1: string, 2: array<string,mixed>}> kind, group key, effect
      */
     private function effectsOf(int $fromId, string $fromKey, array $edge, array $when, array $more): array
@@ -493,7 +492,7 @@ final class RouteEffects
      *
      * @param  array<int, array<string,mixed>>  $edges
      * @param  array<int, array{kind: string, cond: string}>  $path
-     * @param  array{0: int, 1: int}  $hidden  conditions the edges on the way left out, and the guards among them
+     * @param  array{0: int, 1: int}  $hidden  branches and guards the edges on the way left out
      * @return array<int, array{0: string, 1: array<string,mixed>}>
      */
     private function outbound(string $fromKey, array $edges, array $path, array $hidden): array

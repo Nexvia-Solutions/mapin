@@ -38,7 +38,8 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   before by another way (the hook calls back the service method that saved), and what the depth
   left out.
 - `mapin:effects` without `--json` prints the hooks, each write's columns and `(quiet)`, the
-  conditions an effect lost (`(+2 more)`) and the limits, not only the JSON does.
+  conditions an effect lost (`(+1 branch, +2 checks not shown)`) and the limits, not only the JSON
+  does.
 
 ### Changed
 
@@ -78,9 +79,11 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   first, then how far from the handler, then the guards. Before, every condition counted the same:
   the main write of a route behind two checks went after one inside an `if`, and a place inside an
   `if` could be kept over one that runs whenever the checks pass.
-- An edge or a method fact with more than three conditions cut the rest without a word. It keeps
-  `when_more` and `when_more_guards` now, and an effect's `when_more` adds those of every edge on
-  the way.
+- An edge or a method fact with more than three conditions cut the rest without a word, and cut a
+  branch to make room. It keeps up to four branches now (a branch goes only when there are more),
+  and says what it cut apart: `when_more` is how many branches, as in 0.7 where every condition
+  was one, and `when_more_guards` how many guards. An effect's pair adds those of every edge on the
+  way, so "it may be on a branch not shown" no longer reads like "it passed more checks".
 - `push()` on a collection was listed as a write of the model; a collection has no write of its
   own.
 - The columns of a `fill([...])` chained before a `save()` no longer pass to a later `update()` of

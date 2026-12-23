@@ -1404,7 +1404,7 @@ that builds it as `source`.
 
 Without `--json`, `mapin:effects` prints every list, the hooks included, one line each: a write with
 its `(pivot)`, `(query)` or `(quiet)` and its columns, then its conditions (`always` when there are
-none, `(+N more)` when some were left out) and where it is written; and at the end the `limits`, so a
+none, `(+1 branch, +3 checks not shown)` when some were left out) and where it is written; and at the end the `limits`, so a
 short list is not taken for the whole answer.
 
 **Conditions.** Every effect has `when`: the conditions it runs under, outermost first, those of
@@ -1426,9 +1426,13 @@ closure given to anything else (`DB::transaction()`, a lock) are transparent. At
 per edge and per method fact (`quiet` aside) and 4 per effect (the outermost), each printed on one
 line and cut at 80 characters. What an earlier `if` or call that leaves says is marked
 `guard: true` and is cut first, the outermost guard before the others: the branch, case, catch or
-loop a write is on says more about when it runs than a check it passed on the way. What an edge or a
-fact cuts is not lost: it keeps `when_more` (how many) and `when_more_guards` (how many of those were
-guards), and an effect's `when_more` adds those of every edge on the way to its own cut. No `when`
+loop a write is on says more about when it runs than a check it passed on the way. A branch (a
+condition that is no guard) is cut only when the branches alone are more than 4, on an edge too: an
+edge with four branches keeps the four. What is cut is not lost, and is counted apart:
+`when_more` is how many branches and `when_more_guards` how many guards were left out, on the edge
+or fact, and an effect's pair adds those of every edge on the way to its own cut. So `when_more`
+says the write may be on a branch not shown, and `when_more_guards` only that it passed more checks
+on the way. No `when`
 means it runs whenever the route does, as far as a static reading tells: an exception thrown before
 it by a method it calls (`$this->authorize()`, a `findOrFail()`), an `if` that only leaves on some
 of its paths, or a loop over nothing is not seen.
@@ -1451,7 +1455,7 @@ lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and
 
 - `when` on `calls`, `instantiates`, `resolves`, `dispatches`, `touches_table` and `links_route`
   edges that run under a condition, and on the method facts (messages, redirects), with `when_more`
-  and `when_more_guards` when more than 3 were found.
+  (branches) and `when_more_guards` (guards) when some were cut.
 - `members`, on a `calls` edge, every member called on one line from one place to one class, in
   order. The store keeps one edge per type, ends, file and line, so before only the last member
   written survived and `X::where()->update()` read as a `where`. `on` says the receiver was a query

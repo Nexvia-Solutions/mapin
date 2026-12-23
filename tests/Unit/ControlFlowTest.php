@@ -126,11 +126,12 @@ it('reads a closure as the call it is given to', function () {
 it('keeps the innermost conditions, outermost first, and cuts long ones', function () {
     $long = str_repeat('$a->veryLongPropertyName && ', 5).'$b';
     $found = conditionsIn(<<<PHP
-        if (\$a) { foreach (\$items as \$i) { if (\$b) { try { x(); } catch (\\Exception \$e) { mark('deep'); } } } }
+        if (\$z) { if (\$a) { foreach (\$items as \$i) { if (\$b) { try { x(); } catch (\\Exception \$e) { mark('deep'); } } } } }
         if ({$long}) { mark('long'); }
         PHP);
 
-    expect($found['deep'])->toBe('loop $items > if $b > catch Exception')
+    // Five branches: the four innermost stay (MAX_BRANCHES).
+    expect($found['deep'])->toBe('if $a > loop $items > if $b > catch Exception')
         ->and(mb_strlen(substr($found['long'], 3)))->toBe(ControlFlow::MAX_TEXT)
         ->and($found['long'])->toEndWith('…');
 });
@@ -225,9 +226,13 @@ it('marks a guard, and fits conditions with guards cut first and quiet kept', fu
     $guard = static fn (string $cond): array => ['kind' => 'else', 'cond' => $cond, 'guard' => true];
     $quiet = ['kind' => 'quiet', 'cond' => 'withoutEvents'];
 
-    expect(ControlFlow::fit([$guard('$x'), $if, $guard('$y'), $loop, $guard('$z')], 3))->toBe([[$if, $loop, $guard('$z')], 2])
-        ->and(ControlFlow::fit([$quiet, $if, $loop, ['kind' => 'if', 'cond' => '$b'], ['kind' => 'case', 'cond' => '1']], 3, 'outer'))
-        ->toBe([[$quiet, $if, $loop, ['kind' => 'if', 'cond' => '$b']], 1]);
+    $case = ['kind' => 'case', 'cond' => '1'];
+    $b = ['kind' => 'if', 'cond' => '$b'];
+    $c = ['kind' => 'if', 'cond' => '$c'];
+
+    expect(ControlFlow::fit([$guard('$x'), $if, $guard('$y'), $loop, $guard('$z')], 3))->toBe([[$if, $loop, $guard('$z')], 0, 2])
+        ->and(ControlFlow::fit([$quiet, $if, $loop, $b, $case, $c], 3, 'outer'))
+        ->toBe([[$quiet, $if, $loop, $b, $case], 1, 0]);
 });
 
 it('reads abort_if(), abort_unless(), throw_if() and throw_unless() as guards', function () {
@@ -271,7 +276,7 @@ it('reads an if that leaves with an else that does not, and the leading branches
     ]);
 });
 
-it('says how many conditions it cut, and how many of those were guards', function () {
+it('says how many branches and how many guards it cut, apart', function () {
     $stmts = (new ParserFactory)->createForNewestSupportedVersion()->parse(<<<'PHP'
         <?php
         class C { public function m($a, $b, $c, $items) {
@@ -309,9 +314,30 @@ it('says how many conditions it cut, and how many of those were guards', functio
     };
     $read = ControlFlow::read($find($stmts));
 
-    // Two guards and three branches: the two guards go first.
+    // Two guards and three branches: the two guards go first, and no branch is missing.
     expect(array_column($read['when'], 'cond'))->toBe(['$items', '$c', '$item'])
-        ->and($read['when_more'])->toBe(2)
+        ->and($read)->not->toHaveKey('when_more')
         ->and($read['when_more_guards'])->toBe(2)
         ->and(ControlFlow::read([]))->toBe([]);
+});
+
+it('cuts a branch only when the branches alone are more than four, also under MAX', function () {
+    $c = static fn (string $cond, bool $guard = false): array => ['kind' => 'if', 'cond' => $cond, ...($guard ? ['guard' => true] : [])];
+
+    // Four branches and a guard on an edge (MAX 3): the guard goes, the four branches stay.
+    [$four, $branches, $guards] = ControlFlow::fit([$c('$g', true), $c('$a'), $c('$b'), $c('$c'), $c('$d')], ControlFlow::MAX);
+    expect(array_column($four, 'cond'))->toBe(['$a', '$b', '$c', '$d'])
+        ->and([$branches, $guards])->toBe([0, 1]);
+
+    // Five branches: the outermost goes on an edge, the innermost on an effect.
+    [$inner, $branches] = ControlFlow::fit([$c('$a'), $c('$b'), $c('$c'), $c('$d'), $c('$e')], ControlFlow::MAX);
+    [$outer] = ControlFlow::fit([$c('$a'), $c('$b'), $c('$c'), $c('$d'), $c('$e')], 4, 'outer');
+    expect(array_column($inner, 'cond'))->toBe(['$b', '$c', '$d', '$e'])
+        ->and($branches)->toBe(1)
+        ->and(array_column($outer, 'cond'))->toBe(['$a', '$b', '$c', '$d']);
+
+    // Two branches and three guards keep MAX: the two branches and the innermost guard.
+    [$mixed, $branches, $guards] = ControlFlow::fit([$c('$g1', true), $c('$g2', true), $c('$a'), $c('$g3', true), $c('$b')], ControlFlow::MAX);
+    expect(array_column($mixed, 'cond'))->toBe(['$a', '$g3', '$b'])
+        ->and([$branches, $guards])->toBe([0, 2]);
 });

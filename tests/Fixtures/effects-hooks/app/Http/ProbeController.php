@@ -85,4 +85,21 @@ class ProbeController
         throw_if(! $request->c, new \RuntimeException('c'));
         $entry->delete();
     }
+
+    public function branches(Request $request, Entry $entry)
+    {
+        abort_if($request->closed, 403);
+        if ($request->a) {
+            if ($request->b) {
+                if ($request->c) {
+                    if ($request->d) {
+                        $entry->delete();
+                        if ($request->e) {
+                            $entry->update(['note' => 'e']);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

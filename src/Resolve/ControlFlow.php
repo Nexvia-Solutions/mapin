@@ -34,13 +34,21 @@ use PhpParser\PrettyPrinter\Standard;
  * (`DB::transaction()`, a lock) runs where it is written. Code inside the condition of an `if`
  * runs always, so it gets nothing from that `if`.
  *
- * The list goes from the outermost condition to the innermost, at most MAX of them (the guards are
- * cut first, then the outermost; read() says how many were cut), each condition printed on one line
+ * The list goes from the outermost condition to the innermost, at most MAX of them, or up to
+ * MAX_BRANCHES when that many are branches (the guards are cut first, then the outermost branch;
+ * read() says how many branches and how many guards were cut), each condition printed on one line
  * and cut at MAX_TEXT characters.
  */
 final class ControlFlow
 {
     public const MAX = 3;
+
+    /**
+     * The branches (conditions that are no guard) are cut only when there are more than this many of
+     * them, even where MAX is lower: a missing branch says the write may not run where it reads, a
+     * missing guard only that it passed one more check.
+     */
+    public const MAX_BRANCHES = 4;
 
     public const MAX_TEXT = 80;
 
@@ -62,23 +70,21 @@ final class ControlFlow
     }
 
     /**
-     * The conditions as edge or fact meta: `when` (nothing when it always runs), and when more than
-     * MAX were found, `when_more` (how many were cut) and `when_more_guards` (how many of those were
-     * guards), so a reader can still count them.
+     * The conditions as edge or fact meta: `when` (nothing when it always runs), and when some were
+     * cut, `when_more` (how many branches) and `when_more_guards` (how many guards), each only when it
+     * is not zero, so a reader can tell "it may be on a branch not shown" from "it passed more checks".
      *
      * @param  Node[]  $stack  the nodes from the file down to the node asked about, which is last
      * @return array{when?: list<array{kind: string, cond: string, guard?: true}>, when_more?: int, when_more_guards?: int}
      */
     public static function read(array $stack): array
     {
-        $all = self::all($stack);
-        [$kept, $cut] = self::fit($all, self::MAX);
+        [$kept, $branches, $guards] = self::fit(self::all($stack), self::MAX);
         if ($kept === []) {
             return [];
         }
-        $guards = static fn (array $list): int => count(array_filter($list, static fn (array $c): bool => $c['guard'] ?? false));
 
-        return ['when' => $kept, ...($cut > 0 ? ['when_more' => $cut, 'when_more_guards' => $guards($all) - $guards($kept)] : [])];
+        return array_filter(['when' => $kept, 'when_more' => $branches, 'when_more_guards' => $guards]);
     }
 
     /**
@@ -117,17 +123,20 @@ final class ControlFlow
     /**
      * Conditions cut to `$max`, outermost first. A guard (what an earlier `if` that leaves says) is
      * cut first, the outermost one before the others: the branch, case, catch or loop a call is on
-     * says more about when it runs than a check it passed on the way. `quiet` is never cut. If there
-     * are still too many, `$keep` says which end stays, the innermost or the outermost.
+     * says more about when it runs than a check it passed on the way. A branch is cut only when the
+     * branches alone are more than MAX_BRANCHES, and then `$keep` says which end stays, the innermost
+     * or the outermost. `quiet` is never cut.
      *
      * @param  array<int, array{kind: string, cond: string, guard?: true}>  $conditions  outermost first
-     * @return array{0: list<array{kind: string, cond: string, guard?: true}>, 1: int} what is kept, and how many were cut
+     * @return array{0: list<array{kind: string, cond: string, guard?: true}>, 1: int, 2: int} what is kept, how many branches and how many guards were cut
      */
     public static function fit(array $conditions, int $max, string $keep = 'inner'): array
     {
         $quiet = array_values(array_filter($conditions, static fn (array $c): bool => $c['kind'] === 'quiet'));
         $rest = array_values(array_filter($conditions, static fn (array $c): bool => $c['kind'] !== 'quiet'));
-        $cut = 0;
+        $branches = count(array_filter($rest, static fn (array $c): bool => ! ($c['guard'] ?? false)));
+        $max = max($max, min($branches, self::MAX_BRANCHES));
+        $cutBranches = $cutGuards = 0;
         while (count($rest) > $max) {
             $at = null;
             foreach ($rest as $i => $condition) {
@@ -136,11 +145,11 @@ final class ControlFlow
                     break;
                 }
             }
+            $at === null ? $cutBranches++ : $cutGuards++;
             array_splice($rest, $at ?? ($keep === 'inner' ? 0 : count($rest) - 1), 1);
-            $cut++;
         }
 
-        return [[...$quiet, ...$rest], $cut];
+        return [[...$quiet, ...$rest], $cutBranches, $cutGuards];
     }
 
     /**

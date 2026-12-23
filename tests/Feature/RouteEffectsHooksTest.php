@@ -26,7 +26,7 @@ beforeEach(function () {
     Route::post('/accounts/{account}/bulk', [EntryController::class, 'bulk'])->name('entries.bulk');
     Route::delete('/entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
     Route::post('/entries/settle', [EntryController::class, 'settle'])->name('entries.settle');
-    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts'] as $probe) {
+    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches'] as $probe) {
         Route::post('/probe/'.$probe.'/{entry}', [ProbeController::class, $probe])->name('probe.'.$probe);
     }
 
@@ -211,14 +211,31 @@ it('reads abort_if(), abort_unless(), throw_if() and an if that leaves with an e
         ->and(whenRead($else))->toBe(['else $request->a (guard)']);
 });
 
-it('says how many conditions an edge left out, and adds them to when_more', function () {
+it('says how many guards an edge left out, apart from the branches', function () {
     $delete = hooksEffects('probe.guards')['writes'][0];
     Artisan::call('mapin:effects', ['route' => 'probe.guards']);
 
-    // Five guards: the edge keeps the three innermost and says it cut two.
+    // Five guards: the edge keeps the three innermost and says it cut two guards, no branch.
     expect(whenRead($delete))->toBe(['else $request->c (guard)', 'else $request->d (guard)', 'else $request->e (guard)'])
-        ->and($delete['when_more'])->toBe(2)
-        ->and(Artisan::output())->toContain('else $request->e (+2 more)');
+        ->and($delete)->not->toHaveKey('when_more')
+        ->and($delete['when_more_guards'])->toBe(2)
+        ->and(Artisan::output())->toContain('else $request->e (+2 checks not shown)');
+});
+
+it('keeps up to four branches on an edge and says when one is missing', function () {
+    $r = hooksEffects('probe.branches');
+    $own = collect($r['writes'])->where('in', 'method:HooksFixture\\Http\\ProbeController::branches')->keyBy('op');
+    Artisan::call('mapin:effects', ['route' => 'probe.branches']);
+
+    // The delete is on four branches behind one guard: the guard goes, the four stay. The update is
+    // on five: the outermost goes, and when_more says a branch is missing.
+    expect(whenRead($own['delete']))->toBe(['if $request->a', 'if $request->b', 'if $request->c', 'if $request->d'])
+        ->and($own['delete'])->not->toHaveKey('when_more')
+        ->and($own['delete']['when_more_guards'])->toBe(1)
+        ->and(whenRead($own['update']))->toBe(['if $request->b', 'if $request->c', 'if $request->d', 'if $request->e'])
+        ->and($own['update']['when_more'])->toBe(1)
+        ->and($own['update']['when_more_guards'])->toBe(1)
+        ->and(Artisan::output())->toContain('(+1 branch, +1 check not shown)');
 });
 
 it('ranks by the branches an effect is on, then depth, then guards, and keeps that place', function () {
