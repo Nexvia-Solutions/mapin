@@ -20,6 +20,11 @@ use PhpParser\PrettyPrinter\Standard;
  * - `loop`: the body of a loop, or of a closure given to a method that calls it once per item
  *   (`each`, `map`, `chunk` ...), with what it goes over as the condition.
  *
+ * - after an `if` that always leaves (its body ends in `return`, `throw`, `exit`, `abort()`,
+ *   `continue` or `break`), the rest of the same block runs only when that `if` did not: `else`
+ *   with its condition, or `if` with what a `!` negated (`if (! $order) return;` leaves the rest
+ *   under `if $order`). An `if` whose `else` is the one that leaves gives `if` its condition.
+ *
  * Anything else is transparent: a `try` body, a `finally`, a closure given to anything else
  * (`DB::transaction()`, a lock) runs where it is written. Code inside the condition of an `if`
  * runs always, so it gets nothing from that `if`.
@@ -48,7 +53,13 @@ final class ControlFlow
         for ($i = count($stack) - 2; $i >= 0; $i--) {
             $node = $stack[$i];
             $child = $stack[$i + 1];
-            if ($node instanceof Node\Stmt\ClassMethod || $node instanceof Node\Stmt\Function_ || $node instanceof Node\Stmt\ClassLike) {
+            if ($node instanceof Node\Stmt\ClassLike) {
+                break;
+            }
+            foreach (self::leftBefore($node, $child) as $condition) {
+                $found[] = $condition;
+            }
+            if ($node instanceof Node\Stmt\ClassMethod || $node instanceof Node\Stmt\Function_) {
                 break;
             }
             $condition = self::condition($node, $child, $stack[$i - 1] ?? null, $stack[$i - 2] ?? null);
@@ -58,6 +69,78 @@ final class ControlFlow
         }
 
         return array_slice(array_reverse($found), -self::MAX);
+    }
+
+    /**
+     * What the `if`s before `$child` in the same block say about it, when they always leave: the
+     * rest of the block only runs when they did not. Innermost first, like conditions() collects:
+     * the last `if` before the child comes first.
+     *
+     * @return array<int, array{kind: string, cond: string}>
+     */
+    private static function leftBefore(Node $node, Node $child): array
+    {
+        $block = property_exists($node, 'stmts') && is_array($node->stmts) ? $node->stmts : null;
+        $at = $block === null ? false : array_search($child, $block, true);
+        if ($at === false) {
+            return [];
+        }
+        $found = [];
+        for ($j = (int) $at - 1; $j >= 0; $j--) {
+            $before = $block[$j];
+            if (! $before instanceof Node\Stmt\If_) {
+                continue;
+            }
+            $thenLeaves = self::leaves($before->stmts);
+            $elseLeaves = $before->else !== null && self::leaves($before->else->stmts);
+            if ($thenLeaves && $before->else === null) {
+                $branches = [$before->cond, ...array_map(static fn (Node\Stmt\ElseIf_ $e): Node\Expr => $e->cond, $before->elseifs)];
+                $all = array_reduce($before->elseifs, static fn (bool $carry, Node\Stmt\ElseIf_ $e): bool => $carry && self::leaves($e->stmts), true);
+                if (! $all) {
+                    continue;
+                }
+                foreach (array_reverse($branches) as $cond) {
+                    $found[] = self::negated($cond);
+                }
+            } elseif (! $thenLeaves && $elseLeaves && $before->elseifs === []) {
+                $found[] = self::make('if', $before->cond);
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Whether a block always leaves the code that follows it: its last statement returns, throws,
+     * exits, aborts, continues or breaks, or is an `if` with an `else` whose every branch does.
+     *
+     * @param  Node\Stmt[]  $stmts
+     */
+    private static function leaves(array $stmts): bool
+    {
+        $last = null;
+        foreach (array_reverse($stmts) as $stmt) {
+            if (! $stmt instanceof Node\Stmt\Nop) {
+                $last = $stmt;
+                break;
+            }
+        }
+
+        return match (true) {
+            $last instanceof Node\Stmt\Return_, $last instanceof Node\Stmt\Continue_, $last instanceof Node\Stmt\Break_ => true,
+            $last instanceof Node\Stmt\Expression => $last->expr instanceof Node\Expr\Throw_ || $last->expr instanceof Node\Expr\Exit_
+                || ($last->expr instanceof Node\Expr\FuncCall && $last->expr->name instanceof Node\Name && strtolower($last->expr->name->toString()) === 'abort'),
+            $last instanceof Node\Stmt\Block => self::leaves($last->stmts),
+            $last instanceof Node\Stmt\If_ => $last->else !== null && self::leaves($last->stmts) && self::leaves($last->else->stmts)
+                && array_reduce($last->elseifs, static fn (bool $carry, Node\Stmt\ElseIf_ $e): bool => $carry && self::leaves($e->stmts), true),
+            default => false,
+        };
+    }
+
+    /** @return array{kind: string, cond: string} the condition under which an `if` on `$cond` did not run */
+    private static function negated(Node\Expr $cond): array
+    {
+        return $cond instanceof Node\Expr\BooleanNot ? self::make('if', $cond->expr) : self::make('else', $cond);
     }
 
     /** @return array{kind: string, cond: string}|null */

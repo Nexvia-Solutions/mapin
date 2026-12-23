@@ -72,11 +72,12 @@ it('lists what a save writes, what always runs first, then closest to the handle
             // One call away: the observer, the sync listener and the payment service.
             'AuditLog create' => '',
             'Receipt create' => '',
-            'Payment create' => '',
             'OrderItem create via Order::items' => "loop \$request->input('items', [])",
             'Payment delete (query)' => 'catch RuntimeException',
+            // After the `if` that throws when the gateway fails.
+            'Payment create' => 'else $answer->failed()',
         ])
-        ->and(array_column($r['writes'], 'depth'))->toBe([0, 0, 1, 1, 1, 0, 0]);
+        ->and(array_column($r['writes'], 'depth'))->toBe([0, 0, 1, 1, 0, 0, 1]);
 });
 
 it('marks a write through a relation and a pivot write', function () {
@@ -135,7 +136,8 @@ it('wakes the observer methods a write fires, and follows them', function () {
     expect($store['observers'])->toHaveCount(1)
         ->and($store['observers'][0])->toMatchArray(['observer' => 'EffectsFixture\Observers\OrderObserver', 'model' => 'EffectsFixture\Models\Order', 'methods' => ['created']])
         ->and($destroy['observers'][0]['methods'])->toBe(['deleted'])
-        ->and(writesOf($destroy))->toBe(['Order delete' => '', 'AuditLog create' => ''])
+        // A paid order returns before the delete.
+        ->and(writesOf($destroy))->toBe(['Order delete' => "else \$order->status === 'paid'", 'AuditLog create' => "else \$order->status === 'paid'"])
         ->and(array_column($destroy['writes'], 'depth'))->toBe([0, 1]);
 });
 

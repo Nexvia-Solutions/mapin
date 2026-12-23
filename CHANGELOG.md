@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Fixed
+
+- What runs after an `if` that always leaves (`return`, `throw`, `exit`, `abort()`, `continue`,
+  `break`) carries the negated condition instead of reading as "always": the rest of
+  `if ($transfer) { ...; return; }` runs under `else $transfer`, and after `if (! $order) return;`
+  under `if $order`.
+
+Needs one `--full` to have the new conditions everywhere (SPEC.md section 4.8).
+
 ## [0.7.1] - 2026-12-22
 
 ### Fixed

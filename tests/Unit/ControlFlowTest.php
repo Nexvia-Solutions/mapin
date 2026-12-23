@@ -134,3 +134,53 @@ it('keeps the innermost conditions, outermost first, and cuts long ones', functi
         ->and(mb_strlen(substr($found['long'], 3)))->toBe(ControlFlow::MAX_TEXT)
         ->and($found['long'])->toEndWith('…');
 });
+
+it('reads what an if that always leaves says about the rest of its block', function () {
+    expect(conditionsIn(<<<'PHP'
+        if ($a === 'transfer') {
+            mark('transfer');
+            return;
+        }
+        if (! $b) {
+            throw new RuntimeException('no b');
+        }
+        mark('after-both');
+        foreach ($items as $item) {
+            if ($item->skip) {
+                continue;
+            }
+            mark('kept-item');
+        }
+        mark('after-loop');
+        PHP))->toBe([
+        'transfer' => "if \$a === 'transfer'",
+        // The `!` is read as what it negates.
+        'after-both' => "else \$a === 'transfer' > if \$b",
+        // Four conditions: the outermost one is left out (MAX).
+        'kept-item' => 'if $b > loop $items > else $item->skip',
+        'after-loop' => "else \$a === 'transfer' > if \$b",
+    ]);
+});
+
+it('reads an else that leaves, every branch of an elseif chain, and nothing from an if that may not leave', function () {
+    expect(conditionsIn(<<<'PHP'
+        if ($a) {
+            mark('a');
+        } else {
+            abort(404);
+        }
+        mark('after-else-leaves');
+        PHP))->toBe(['a' => 'if $a', 'after-else-leaves' => 'if $a'])
+        ->and(conditionsIn(<<<'PHP'
+        if ($a) {
+            return 1;
+        } elseif ($b) {
+            exit;
+        }
+        mark('after-chain');
+        if ($a > 2) {
+            $x = 1;
+        }
+        mark('after-plain-if');
+        PHP))->toBe(['after-chain' => 'else $a > else $b', 'after-plain-if' => 'else $a > else $b']);
+});

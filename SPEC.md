@@ -1277,11 +1277,15 @@ the right side of `&&`, the right side of `??` as "left === null", a closure giv
 `else` (an `else`, the false side of a ternary, the right side of `||`, a closure given to
 `->unless()`), `case` (a `match` arm or a `switch` case), `catch` (the exception types) and `loop`
 (a loop body, or a closure given to a method that calls it once per item: `each`, `map`, `filter`,
-`chunk`, `array_map` ...). A `try`, a `finally` and a closure given to anything else
-(`DB::transaction()`, a lock) are transparent. At most 3 conditions per edge and 4 per effect
-(`when_more` counts the rest), each printed on one line and cut at 80 characters. No `when` means it
-runs whenever the route does, as far as a static reading tells: an early `return`, an exception
-thrown before it or a loop over nothing is not seen.
+`chunk`, `array_map` ...). After an `if` that always leaves (its body ends in `return`, `throw`,
+`exit`, `abort()`, `continue` or `break`), the rest of the block runs under `else` and that `if`'s
+condition, or `if` and what a `!` negated (`if (! $order) return;` leaves `if $order`); every
+branch of an `elseif` chain that leaves adds its own, and an `if` whose `else` leaves gives `if`. A
+`try`, a `finally` and a closure given to anything else (`DB::transaction()`, a lock) are
+transparent. At most 3 conditions per edge (the innermost) and 4 per effect (`when_more` counts the
+rest), each printed on one line and cut at 80 characters. No `when` means it runs whenever the
+route does, as far as a static reading tells: an exception thrown before it by a method it calls, an
+`if` that only leaves on some of its paths, or a loop over nothing is not seen.
 
 **Grouping and order.** One entry per model and write, table and write, event, job, observer, class,
 client and verb, redirect target, and message. The one kept is the one reached under the fewest
