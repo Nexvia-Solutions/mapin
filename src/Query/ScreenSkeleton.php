@@ -40,7 +40,7 @@ final class ScreenSkeleton
     public function __construct(
         private readonly SqliteStore $store,
         private readonly ?Translations $translations = null,
-        private readonly int $effectsDepth = 3,
+        private readonly int $effectsDepth = RouteEffects::DEPTH,
         private readonly int $effectsListed = 8,
         private readonly ?Translations $messages = null,
     ) {}

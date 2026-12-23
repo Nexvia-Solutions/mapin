@@ -45,6 +45,12 @@ final class RouteEffects
      */
     public const MIN_CONFIDENCE = 0.7;
 
+    /**
+     * How many calls away from the handler it looks by default (mapin.effects.depth). 5 reaches what
+     * the hooks of a write and the services they call write, at about the same time per route as 3.
+     */
+    public const DEPTH = 5;
+
     /** Eloquent and query-builder methods that write (EloquentWrites::WRITES). */
     public const WRITES = EloquentWrites::WRITES;
 
@@ -115,7 +121,7 @@ final class RouteEffects
     private readonly float $minConfidence;
 
     /** @param  float|null  $minConfidence  null reads mapin.effects.min_confidence (MIN_CONFIDENCE) */
-    public function __construct(SqliteStore $store, private readonly int $depth = 3, private readonly ?Translations $translations = null, ?float $minConfidence = null)
+    public function __construct(SqliteStore $store, private readonly int $depth = self::DEPTH, private readonly ?Translations $translations = null, ?float $minConfidence = null)
     {
         $this->minConfidence = $minConfidence ?? (function_exists('config') ? (float) config('mapin.effects.min_confidence', self::MIN_CONFIDENCE) : self::MIN_CONFIDENCE);
         $this->pdo = $store->pdo();

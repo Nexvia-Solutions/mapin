@@ -7,6 +7,7 @@ namespace Mapin\Mcp\Tools;
 use Mapin\Functional\Translation\ContainerTranslations;
 use Mapin\Mcp\ToolSpec;
 use Mapin\Query\Query;
+use Mapin\Query\RouteEffects;
 
 final class SkeletonTool implements ToolSpec
 {
@@ -43,7 +44,7 @@ final class SkeletonTool implements ToolSpec
         return $this->query->envelope('skeleton', $arguments, $this->query->skeleton(
             (string) $arguments['screen'],
             $translations,
-            (int) ($config['depth'] ?? 3),
+            (int) ($config['depth'] ?? RouteEffects::DEPTH),
             (int) ($config['listed'] ?? 8),
             $translations === null ? EffectsTool::translations(null) : null,
         ));

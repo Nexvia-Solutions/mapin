@@ -30,6 +30,13 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
 - `mapin:effects` without `--json` prints the hooks, each write's columns and `(quiet)`, the
   conditions an effect lost (`(+2 more)`) and the limits, not only the JSON does.
 
+### Changed
+
+- `effects` and the skeleton's `on_save` look 5 calls away from the handler by default, not 3
+  (`mapin.effects.depth`): at 3, what the hooks of a write and the services they call write was
+  cut off (a cash movement's commission, a receipt's cash entry). It costs about the same time per
+  route; the answer is longer.
+
 ### Fixed
 
 - A write fires the model's hooks and wakes its observers only when Laravel fires the event:

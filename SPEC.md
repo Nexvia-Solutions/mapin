@@ -1247,7 +1247,8 @@ what the "what happens when you save" part of a screen's sheet is written from, 
 actions goes to. It reads the graph, never the code, and calls no model.
 
 **The walk.** From the route's handler, `depth` hops of `calls` edges into project methods (default
-3, `mapin.effects.depth`), at confidence 0.7 or more (`mapin.effects.min_confidence`), one step
+5, `mapin.effects.depth`; 5 reaches what the hooks of a write and the services they call write, at
+about the same time per route as 3), at confidence 0.7 or more (`mapin.effects.min_confidence`), one step
 below the access analysis's bar (4.6): it takes in a call on a model that a relation or a query
 returns (`$movement->account->updateBalance()`, `eloquent`), or on a variable assigned from one
 (`$register = CashRegister::where(...)->first(); $register->close()`, `local_assign` at 0.7), and

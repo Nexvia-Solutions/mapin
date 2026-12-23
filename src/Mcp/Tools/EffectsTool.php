@@ -8,6 +8,7 @@ use Mapin\Functional\Translation\ContainerTranslations;
 use Mapin\Functional\Translation\Translations;
 use Mapin\Mcp\ToolSpec;
 use Mapin\Query\Query;
+use Mapin\Query\RouteEffects;
 
 final class EffectsTool implements ToolSpec
 {
@@ -27,14 +28,14 @@ final class EffectsTool implements ToolSpec
     {
         return [
             'route' => ['type' => 'string', 'required' => true, 'description' => 'Route name, URL or path, or "METHOD /uri"'],
-            'depth' => ['type' => 'integer', 'required' => false, 'description' => 'Hops into the methods the handler calls (default: mapin.effects.depth, 3)'],
+            'depth' => ['type' => 'integer', 'required' => false, 'description' => 'Hops into the methods the handler calls (default: mapin.effects.depth, 5)'],
             'locale' => ['type' => 'string', 'required' => false, 'description' => 'Language for messages written as translation keys (en, es). Default: the application\'s'],
         ];
     }
 
     public function handle(array $arguments): array
     {
-        $depth = isset($arguments['depth']) ? (int) $arguments['depth'] : (int) (function_exists('config') ? config('mapin.effects.depth', 3) : 3);
+        $depth = isset($arguments['depth']) ? (int) $arguments['depth'] : (int) (function_exists('config') ? config('mapin.effects.depth', RouteEffects::DEPTH) : RouteEffects::DEPTH);
         $locale = isset($arguments['locale']) && $arguments['locale'] !== '' ? (string) $arguments['locale'] : null;
 
         return $this->query->envelope('effects', $arguments, $this->query->effects((string) $arguments['route'], $depth, self::translations($locale)));
