@@ -30,6 +30,9 @@ use PhpParser\PrettyPrinter\Standard as PrettyPrinter;
  */
 final class ReferenceVisitor extends NodeVisitorAbstract
 {
+    /** How deep typeOf() goes into one expression (a call of a chain is one step). */
+    private const MAX_TYPE_STEPS = 64;
+
     private const RELATION_MUTATORS = [
         'save', 'savemany', 'attach', 'detach', 'sync', 'syncwithoutdetaching',
         'togglewithoutdetaching', 'toggle', 'associate', 'dissociate',
@@ -489,10 +492,16 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         $this->record(EdgeType::Resolves, null, $resolved, 'container', 1.0, $node->getStartLine(), false, null, $node, $reads);
     }
 
-    /** @return array{0:?string,1:string,2:float} */
+    /**
+     * Each step reads a part of the expression, so it always ends; the cap only stops a pathological
+     * nesting. A query chain takes one step per call (`Order::where()->...->lockForUpdate()->get()`),
+     * and real ones run past ten calls, so the cap is far above that.
+     *
+     * @return array{0:?string,1:string,2:float}
+     */
     private function typeOf(Node\Expr $expr, int $depth = 0): array
     {
-        if ($depth > 8) {
+        if ($depth > self::MAX_TYPE_STEPS) {
             return [null, 'unresolved', 0.0];
         }
         if (Calls::makesClosure($expr)) {

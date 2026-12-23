@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
 use Mapin\Query\RouteEffects;
+use Mapin\Store\SqliteStore;
 
 /*
  * Model hooks, the events a write fires and the columns it names (SPEC.md section 4.8). Invented
@@ -29,7 +30,7 @@ beforeEach(function () {
     Route::post('/accounts/{account}/bulk', [EntryController::class, 'bulk'])->name('entries.bulk');
     Route::delete('/entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
     Route::post('/entries/settle', [EntryController::class, 'settle'])->name('entries.settle');
-    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches', 'saves', 'apart'] as $probe) {
+    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches', 'saves', 'apart', 'loops'] as $probe) {
         Route::post('/probe/'.$probe.'/{entry}', [ProbeController::class, $probe])->name('probe.'.$probe);
     }
     Route::get('/probe/saves/{entry}', [ProbeController::class, 'savesForm'])->name('probe.saves.form');
@@ -348,3 +349,17 @@ function lineOf(string $file, string $text): int
 
     throw new RuntimeException("{$text} is not in {$file}");
 }
+
+it('types the item of a foreach over a long query chain, and a reassignment only from a typed method', function () {
+    hooksEffects('probe.loops');
+    $pdo = (new SqliteStore(config('mapin.storage')))->pdo();
+    $unresolved = array_map('intval', $pdo->query("SELECT u.line FROM unresolved u JOIN files f ON f.id = u.file_id WHERE f.path LIKE '%ProbeController.php' AND u.member = 'update'")->fetchAll(PDO::FETCH_COLUMN));
+    $calls = array_map('intval', $pdo->query("SELECT e.line FROM edges e JOIN nodes n ON n.id = e.from_id WHERE n.key = 'method:HooksFixture\\Http\\ProbeController::loops' AND e.type = 'calls' AND e.meta LIKE '%\"update\"%'")->fetchAll(PDO::FETCH_COLUMN));
+    $file = 'Http/ProbeController.php';
+
+    // A chain of ten calls types the collection, and the foreach its item. An item reassigned inside
+    // an `if` from a method with no return type loses its type after it; from a typed one it keeps it.
+    expect($calls)->toContain(lineOf($file, "'long chain'"), lineOf($file, "'typed'"))
+        ->and($unresolved)->toContain(lineOf($file, "'untyped'"))
+        ->and($unresolved)->not->toContain(lineOf($file, "'long chain'"));
+});

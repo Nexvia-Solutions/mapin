@@ -120,6 +120,49 @@ class ProbeController
         }
     }
 
+    public function loops(Request $request)
+    {
+        $entries = Entry::whereIn('id', $request->ids)->where('amount', '>', 0)->orderBy('id')->lockForUpdate()->get();
+        foreach ($entries as $entry) {
+            if ($entry->kind === 'draft') {
+                $posted = $this->post($entry);
+                $entry = $posted;
+            }
+            $entry->update(['note' => 'untyped']);
+        }
+        foreach ($entries as $typed) {
+            if ($typed->kind === 'draft') {
+                $typed = $this->postTyped($typed);
+            }
+            $typed->update(['note' => 'typed']);
+        }
+        $more = Entry::where('account_id', 1)
+            ->where(function ($q) {
+                $q->where('kind', 'a')->orWhere('kind', 'b');
+            })
+            ->whereNotIn('id', $request->ids)
+            ->where('kind', '!=', 'void')
+            ->where('amount', '>', 0)
+            ->where('note', '!=', '')
+            ->orderBy('created_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->lockForUpdate()
+            ->get();
+        foreach ($more as $extra) {
+            $extra->update(['note' => 'long chain']);
+        }
+    }
+
+    private function post(Entry $draft)
+    {
+        return Entry::create(['kind' => 'posted', 'amount' => $draft->amount]);
+    }
+
+    private function postTyped(Entry $draft): Entry
+    {
+        return Entry::create(['kind' => 'posted', 'amount' => $draft->amount]);
+    }
+
     public function apart(Request $request, Entry $entry)
     {
         if ($request->bulk) {
