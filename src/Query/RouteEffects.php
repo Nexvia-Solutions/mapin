@@ -340,6 +340,7 @@ final class RouteEffects
         }
         $on = is_string($meta['on'] ?? null) ? $meta['on'] : null;
         $via = (array) ($meta['via'] ?? []);
+        $columns = (array) ($meta['columns'] ?? []);
         // A graph built before `via` only knows the line: a query start on it, or a builder receiver.
         $lineIsQuery = $on === 'builder' || array_intersect(array_map('strtolower', $members), self::QUERY_STARTS) !== [];
         $quiet = in_array('quiet', array_column($when, 'kind'), true);
@@ -370,6 +371,7 @@ final class RouteEffects
                 'pivot' => $pivot && $relation !== null ? true : null,
                 'mass' => $mass ? true : null,
                 'quiet' => ! $mass && ! $pivot && $events === [] && ($quiet || str_ends_with(strtolower($write), 'quietly')) ? true : null,
+                'columns' => isset($columns[$write]) && $columns[$write] !== [] ? array_values((array) $columns[$write]) : null,
                 ...$at,
             ], static fn ($v): bool => $v !== null);
             $effect['when'] = $at['when'];
@@ -635,10 +637,15 @@ final class RouteEffects
             return;
         }
         $places = $existing['places'] + 1;
+        // The columns of a write are those of every place that reaches it.
+        $columns = array_values(array_unique([...($existing['columns'] ?? []), ...($effect['columns'] ?? [])]));
         if (count($effect['when']) < count($existing['when'])) {
             $found[$kind][$group] = [...$effect, 'places' => $places];
         } else {
             $found[$kind][$group]['places'] = $places;
+        }
+        if ($columns !== []) {
+            $found[$kind][$group]['columns'] = $columns;
         }
     }
 

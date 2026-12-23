@@ -13,6 +13,9 @@ All notable changes to this project are documented here. Format loosely follows
   read, not the whole method, and its closure's first parameter is the model, so what the hook
   calls on it resolves. New `hooks` list, `hooks` edges in the graph, and the events of a
   `$dispatchesEvents` (a `dispatches` edge from the model) with their sync listeners.
+- `effects` lists the `columns` a write names: the keys of its literal array, the column of an
+  `increment()`, and for `save()` and `update()` the columns set on the same model before it in
+  the method.
 - `effects` says what it did not follow in `limits`: a hook, observer or listener reached again
   from inside itself (a cycle, read once) and what the depth left out.
 
@@ -28,7 +31,7 @@ All notable changes to this project are documented here. Format loosely follows
   `if ($transfer) { ...; return; }` runs under `else $transfer`, and after `if (! $order) return;`
   under `if $order`.
 
-Needs one `--full` to have `via`, `hooks` and the new conditions everywhere (SPEC.md
+Needs one `--full` to have `via`, `columns`, `hooks` and the new conditions everywhere (SPEC.md
 section 4.8).
 
 ## [0.7.1] - 2026-12-22

@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
 
 /*
- * Model hooks and the events a write fires (SPEC.md section 4.8). Invented
+ * Model hooks, the events a write fires and the columns it names (SPEC.md section 4.8). Invented
  * ledger in tests/Fixtures/effects-hooks: an Entry with hooks in boot(), booted(), a trait's
  * bootStamps() and its parent's booted(), an observer, a $dispatchesEvents, and a provider that
  * registers hooks by name.
@@ -106,10 +106,12 @@ it('fires updating and updated for an increment on the model, never saving or sa
         ->and($r['observers'][0]['methods'])->toBe(['updated']);
 });
 
-it('runs the save hooks of a model saved one by one', function () {
+it('runs the save hooks of a model saved with columns set before it, and lists those columns', function () {
     $r = hooksEffects('entries.edit');
+    $save = collect($r['writes'])->firstWhere('op', 'save');
 
-    expect(hooksRun($r))->toContain('Entry saving @ Stamps::bootStamps', 'Entry updated @ Entry::booted')
+    expect($save['columns'])->toBe(['note', 'amount'])
+        ->and(hooksRun($r))->toContain('Entry saving @ Stamps::bootStamps', 'Entry updated @ Entry::booted')
         ->and(hooksRun($r))->not->toContain('Entry updated @ BaseRecord::boot');
 });
 
@@ -135,6 +137,15 @@ it('runs no hook and wakes no observer for a write through a query, a relation\'
             'Entry saving @ Stamps::bootStamps',
         ])
         ->and(collect($r['writes'])->first(fn (array $w): bool => ($w['relation'] ?? null) !== null && $w['op'] === 'update')['mass'] ?? false)->toBeTrue();
+});
+
+it('lists the columns a write names: the keys of its array and the column of an increment', function () {
+    $r = hooksEffects('entries.bulk');
+    $columns = collect($r['writes'])->mapWithKeys(fn (array $w): array => [substr(strrchr($w['model'], '\\'), 1).' '.$w['op'] => $w['columns'] ?? []]);
+
+    expect($columns['Entry update'])->toBe(['note'])
+        ->and($columns['Entry insert'])->toBe(['account_id', 'amount'])
+        ->and($columns['Account increment'])->toBe(['balance', 'touched_by']);
 });
 
 it('runs a hook registered with a callable whole, and dispatches the $dispatchesEvents event of a delete', function () {

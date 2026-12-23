@@ -94,6 +94,15 @@ final class ReferenceVisitor extends NodeVisitorAbstract
     /** @var array<int, string> spl_object_id of a closure given to `Model::created()` and the like => the model or trait its first parameter is */
     private array $hookClosures = [];
 
+    /**
+     * Columns given to a model before it is saved, per receiver as written (`$order`, `$this`):
+     * `$order->status = ...`, `$order->fill([...])`, `$order->forceFill([...])`,
+     * `$order->setAttribute('status', ...)`. A `save()` or `update()` on that receiver takes them.
+     *
+     * @var array<string, string[]>
+     */
+    private array $pendingColumns = [];
+
     private ?string $namespace = null;
 
     /** @var array<string,string> */
@@ -137,8 +146,10 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         if ($node instanceof Node\Stmt\ClassMethod) {
             $this->method = $node->name->toString();
             $this->scope = [];
+            $this->pendingColumns = [];
             $this->bindParams($node->params);
         }
+        $this->collectPendingColumns($node);
         if (($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction)) {
             $this->bindParams($node->params);
             // A model hook is called with the model: `static::created(function ($order) {...})`.
@@ -911,8 +922,8 @@ final class ReferenceVisitor extends NodeVisitorAbstract
     /**
      * For a write on a model (EloquentWrites::WRITES), how its receiver was typed (`via`: one model,
      * a query builder, the model class, a relation or a collection, which decides whether Eloquent
-     * fires the model's events), keyed by the member so a line with two writes keeps both (Resolver
-     * merges the maps).
+     * fires the model's events) and the columns it names (`columns`), each keyed by the member so a
+     * line with two writes keeps both (Resolver merges the maps).
      *
      * @return array<string, mixed>
      */
@@ -928,8 +939,115 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $call instanceof Node\Expr\StaticCall && $call->class instanceof Node\Name && strtolower($call->class->toString()) !== 'parent' => EloquentWrites::VIA_STATIC,
             default => EloquentWrites::VIA_INSTANCE,
         };
+        $columns = $this->columnsOf($member, $call);
 
-        return ['via' => [$member => $via]];
+        return ['via' => [$member => $via], ...($columns !== [] ? ['columns' => [$member => $columns]] : [])];
+    }
+
+    /**
+     * The columns a write names: the keys of the literal array it is given (`create([...])`,
+     * `update([...])`, `insert([...])`, both arrays of `updateOrCreate()`), the literal column of
+     * `increment('stock')` and the keys of its extra array, and for `save()` and `update()` the
+     * columns given to the same receiver before it in the method (pendingColumns). A key or column
+     * that is not a literal string is not known, and not listed.
+     *
+     * @return string[]
+     */
+    private function columnsOf(string $member, Node\Expr $call): array
+    {
+        if (! $call instanceof Node\Expr\CallLike) {
+            return [];
+        }
+        $args = Calls::args($call);
+        $keys = static fn (int $i): array => isset($args[$i]) ? self::literalKeys($args[$i]->value) : [];
+        $write = strtolower($member);
+        $columns = match (true) {
+            in_array($write, ['increment', 'decrement', 'incrementquietly', 'decrementquietly'], true) => [
+                ...(isset($args[0]) && $args[0]->value instanceof Node\Scalar\String_ ? [$args[0]->value->value] : []),
+                ...$keys(2),
+            ],
+            in_array($write, ['incrementeach', 'decrementeach', 'firstorcreate', 'updateorcreate', 'createorfirst'], true) => [...$keys(0), ...$keys(1)],
+            in_array($write, ['create', 'createquietly', 'forcecreate', 'forcecreatequietly', 'insert', 'insertgetid', 'insertorignore', 'upsert', 'createmany', 'createmanyquietly', 'forcecreatemany', 'update', 'updatequietly', 'updateorfail'], true) => $keys(0),
+            default => [],
+        };
+        if (in_array($write, ['save', 'savequietly', 'saveorfail', 'push', 'update', 'updatequietly', 'updateorfail'], true)
+            && ($call instanceof Node\Expr\MethodCall || $call instanceof Node\Expr\NullsafeMethodCall)) {
+            $on = $call->var;
+            // `$order->fill([...])->save()`: the fill is on the same line, read before it is visited.
+            if ($on instanceof Node\Expr\MethodCall && $on->name instanceof Node\Identifier && in_array(strtolower($on->name->toString()), ['fill', 'forcefill'], true)
+                && isset(Calls::args($on)[0])) {
+                $columns = [...self::literalKeys(Calls::args($on)[0]->value), ...$columns];
+                $on = $on->var;
+            }
+            $receiver = $this->printer->prettyPrintExpr($on);
+            $columns = [...($this->pendingColumns[$receiver] ?? []), ...$columns];
+            unset($this->pendingColumns[$receiver]);
+        }
+
+        return array_values(array_unique($columns));
+    }
+
+    /**
+     * The string keys of a literal array, or of each literal array in a list of them (the rows of
+     * `insert()` and `createMany()`).
+     *
+     * @return string[]
+     */
+    private static function literalKeys(Node\Expr $expr): array
+    {
+        if (! $expr instanceof Node\Expr\Array_) {
+            return [];
+        }
+        $keys = [];
+        foreach ($expr->items as $item) {
+            if ($item->key instanceof Node\Scalar\String_) {
+                $keys[] = $item->key->value;
+            } elseif ($item->key === null && $item->value instanceof Node\Expr\Array_) {
+                $keys = [...$keys, ...self::literalKeys($item->value)];
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * Remembers the columns given to a receiver before it is saved: a property set on it
+     * (`$order->status = 'paid'`, `$this->total += $x`), its `fill([...])`, `forceFill([...])` or
+     * `setAttribute('col', ...)`. A property the class declares (`$this->connection = ...`) is not a
+     * column. Only a model's write takes them (writeMeta()), so what a controller sets on itself is
+     * never listed.
+     */
+    private function collectPendingColumns(Node $node): void
+    {
+        if (($node instanceof Node\Expr\Assign || $node instanceof Node\Expr\AssignOp)
+            && $node->var instanceof Node\Expr\PropertyFetch && $node->var->name instanceof Node\Identifier) {
+            $receiver = $node->var->var;
+            $column = $node->var->name->toString();
+            if ($receiver instanceof Node\Expr\Variable && $receiver->name === 'this') {
+                $class = $this->currentClass();
+                $declared = $class !== null ? $this->index->findProp($class, $column) : null;
+                if ($class === null || ! $this->index->isModel($class) || ($declared !== null && $declared['source'] !== 'cast')) {
+                    return;
+                }
+            }
+            $this->pendingColumns[$this->printer->prettyPrintExpr($receiver)][] = $column;
+
+            return;
+        }
+        if (! $node instanceof Node\Expr\MethodCall || ! $node->name instanceof Node\Identifier) {
+            return;
+        }
+        $method = strtolower($node->name->toString());
+        $args = Calls::args($node);
+        $columns = match ($method) {
+            'fill', 'forcefill' => isset($args[0]) ? self::literalKeys($args[0]->value) : [],
+            'setattribute' => isset($args[0]) && $args[0]->value instanceof Node\Scalar\String_ ? [$args[0]->value->value] : [],
+            default => [],
+        };
+        if ($columns !== []) {
+            $receiver = $this->printer->prettyPrintExpr($node->var);
+            $this->pendingColumns[$receiver] = [...($this->pendingColumns[$receiver] ?? []), ...$columns];
+        }
     }
 
     /**

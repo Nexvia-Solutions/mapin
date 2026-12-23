@@ -1277,7 +1277,7 @@ model. In a graph built before `via`, a write after a query start on the same li
 
 | Kind | What it is |
 |---|---|
-| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`EloquentWrites::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), `quiet: true` when it is quiet or inside `withoutEvents()`: neither fires a model event (the table above). `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true`. |
+| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`EloquentWrites::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), `quiet: true` when it is quiet or inside `withoutEvents()`: neither fires a model event (the table above). `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true`. `columns`, the columns it names: the keys of its literal array (`create([...])`, `update([...])`, the rows of `insert()`, both arrays of `updateOrCreate()`), the literal column of `increment('stock')` and the keys of its extra array, and for `save()` and `update()` the columns set on the same receiver before it in the method (`$order->status = ...`, `fill([...])`, `forceFill([...])`, `setAttribute('status', ...)`); the columns of every place that reaches the write |
 | `tables` | `DB::table('x')` ending in a write (`op`: `insert`, `update`, `delete`, `upsert`, `increment` ...). One that only reads is no effect |
 | `events` | A dispatched event with its listeners (`queued: true` for a `ShouldQueue` one) |
 | `jobs` | A dispatched class with no listener that implements `ShouldQueue` (`queued: true`) or uses the bus `Dispatchable` |
@@ -1337,7 +1337,7 @@ lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and
 - On a project method's node, `messages` and `redirects` (back, a path), each with its line and
   conditions. They are not loaded into the symbol index the resolver uses.
 - On a `calls` edge with a write on a model, `via` (how its receiver was typed: `instance`,
-  `builder`, `static`, `relation` or `collection`), keyed by the write.
+  `builder`, `static`, `relation` or `collection`) and `columns`, each keyed by the write.
 - `hooks` edges for the model hooks, and a `dispatches` edge from a model for each event class of
   its `$dispatchesEvents`, with the model `events`. The first parameter of a hook's closure is the
   model, so what the hook calls on it resolves.
@@ -1345,7 +1345,8 @@ lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and
 **Limits.** A write on a variable whose type the graph does not know is not seen (it is in
 `unresolved`). A hook given as an invokable object or a string, the events of a custom pivot model
 (`using()`), and `retrieved`, `replicating` and the other events that are not model writes are not
-read. A hook that writes its own model
+read. A column built at runtime (an array held in a variable, a computed key) is not listed, and
+the columns set on a model are those of the same method only. A hook that writes its own model
 again is read once (`limits`), whatever the number of times it runs. A write a vendor base class does for the project (a repository's `create()` that
 calls `$this->model->create()` in a package), an event named by a string, a listener the graph does
 not know, a class built from a config value, a model event fired by hand, and a call below 0.8 are
