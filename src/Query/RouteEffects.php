@@ -17,7 +17,8 @@ use Mapin\Store\SqliteStore;
  * from.
  *
  * It walks `calls` edges from the route's handler, `depth` hops into project methods (confidence
- * 0.8 or more, the same bar as the access analysis), plus the sync listeners of the events it
+ * 0.8 or more, the same bar as the access analysis, and a call on a model reached through one of
+ * its relations, whose declared model types it), plus the sync listeners of the events it
  * dispatches and, for a write that fires the model's events (EloquentWrites), the model's observers,
  * its hooks (`static::created(...)`, only the lines of the hook) and the events of its
  * `$dispatchesEvents`. What it could not follow is said in `limits`: a hook, observer or listener
@@ -32,8 +33,15 @@ use Mapin\Store\SqliteStore;
  */
 final class RouteEffects
 {
-    /** A callee is only followed at or above this confidence (SPEC.md 3.3), the access analysis's bar. */
-    public const MIN_CONFIDENCE = 0.8;
+    /**
+     * A callee is only followed at or above this confidence (SPEC.md 3.3; mapin.effects.min_confidence).
+     * 0.7 takes in a call on a model that a relation or a query returns, or on a variable assigned
+     * from one (`$register = CashRegister::where(...)->first(); $register->close()`), and one a
+     * docblock types: a model's hooks and most of the writes a handler starts go this way. It leaves
+     * out a call only an interface (0.6) or a unique member name (0.4) types. The access analysis
+     * keeps 0.8.
+     */
+    public const MIN_CONFIDENCE = 0.7;
 
     /** Eloquent and query-builder methods that write (EloquentWrites::WRITES). */
     public const WRITES = EloquentWrites::WRITES;
@@ -98,8 +106,13 @@ final class RouteEffects
     /** How many calls away from the handler the walk is: the `depth` of what it finds now. */
     private int $hop = 0;
 
-    public function __construct(SqliteStore $store, private readonly int $depth = 3, private readonly ?Translations $translations = null)
+    /** The confidence a call needs for the walk to go into it (MIN_CONFIDENCE). */
+    private readonly float $minConfidence;
+
+    /** @param  float|null  $minConfidence  null reads mapin.effects.min_confidence (MIN_CONFIDENCE) */
+    public function __construct(SqliteStore $store, private readonly int $depth = 3, private readonly ?Translations $translations = null, ?float $minConfidence = null)
     {
+        $this->minConfidence = $minConfidence ?? (function_exists('config') ? (float) config('mapin.effects.min_confidence', self::MIN_CONFIDENCE) : self::MIN_CONFIDENCE);
         $this->pdo = $store->pdo();
         $this->out = $this->pdo->prepare(
             "SELECT e.type, e.line, e.confidence, e.meta, t.id AS to_id, t.key AS to_key, t.type AS to_type, f.path
@@ -205,7 +218,7 @@ final class RouteEffects
                         }
                     }
                     if ($edge['type'] === 'calls' && $edge['to_type'] === 'method'
-                        && ($edge['confidence'] ?? 0) >= self::MIN_CONFIDENCE && ! isset($seen[(string) $edge['to_id']])) {
+                        && $this->followed($edge) && ! isset($seen[(string) $edge['to_id']])) {
                         if ($hop >= $this->depth) {
                             $cut[$edge['to_id']] = true;
                         } else {
@@ -241,6 +254,12 @@ final class RouteEffects
         $out['limits'] = array_values($this->limits);
 
         return $out;
+    }
+
+    /** @param  array<string,mixed>  $edge  whether the walk goes into the method a call reaches */
+    private function followed(array $edge): bool
+    {
+        return ($edge['confidence'] ?? 0) >= $this->minConfidence;
     }
 
     /**

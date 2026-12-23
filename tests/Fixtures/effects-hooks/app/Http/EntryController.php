@@ -71,4 +71,12 @@ class EntryController
 
         return back();
     }
+
+    public function settle(Request $request)
+    {
+        $account = Account::where('id', $request->input('account_id'))->first();
+        $account->settle();
+
+        return back();
+    }
 }

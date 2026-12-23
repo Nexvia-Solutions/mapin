@@ -241,6 +241,9 @@ return [
     */
     'effects' => [
         'depth' => 3,
+        // The confidence a call needs for effects to go into it. 0.7 takes in a call on a
+        // model a relation or a query returns; 0.8 is the access analysis's bar.
+        'min_confidence' => 0.7,
         'listed' => 8,
     ],
 

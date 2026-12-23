@@ -37,6 +37,8 @@ class Entry extends BaseRecord
                 return;
             }
             Account::whereKey($entry->account_id)->increment('balance', $entry->amount);
+            // Through the relation: a call typed by the related model.
+            $entry->account->stampLastEntry();
             // A sale pays a fee: another entry, whose own created hook is this one.
             if ($entry->kind === 'sale') {
                 Entry::create(['account_id' => $entry->account_id, 'amount' => -1, 'kind' => 'fee']);

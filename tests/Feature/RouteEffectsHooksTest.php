@@ -23,6 +23,7 @@ beforeEach(function () {
     Route::post('/entries/{entry}/quiet', [EntryController::class, 'quiet'])->name('entries.quiet');
     Route::post('/accounts/{account}/bulk', [EntryController::class, 'bulk'])->name('entries.bulk');
     Route::delete('/entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
+    Route::post('/entries/settle', [EntryController::class, 'settle'])->name('entries.settle');
 
     Artisan::call('mapin:build', ['--full' => true]);
 });
@@ -73,6 +74,24 @@ it('reads only the lines of a hook, not the whole method it is written in', func
 
     expect($increment['in'])->toBe('method:HooksFixture\Models\Entry::boot')
         ->and(array_column($increment['when'], 'cond'))->toContain("\$entry->kind === 'fee'");
+});
+
+it('follows a call on a model a relation or a query returns, at confidence 0.7', function () {
+    $r = hooksEffects('entries.store');
+    $update = collect($r['writes'])->first(fn (array $w): bool => str_ends_with($w['model'], 'Account') && $w['op'] === 'update');
+
+    expect($update['in'])->toBe('method:HooksFixture\Models\Account::stampLastEntry')
+        ->and($update['columns'])->toBe(['last_entry_at'])
+        // An update fires no created hook: Account's, registered by name, is not run.
+        ->and(collect($r['hooks'])->pluck('model')->unique()->values()->all())->toBe(['HooksFixture\Models\Entry']);
+
+    $settle = collect(hooksEffects('entries.settle')['writes'])->firstWhere('in', 'method:HooksFixture\Models\Account::settle');
+    expect($settle['op'])->toBe('update')
+        ->and($settle['columns'])->toBe(['settled_at']);
+
+    config(['mapin.effects.min_confidence' => 0.8]);
+    expect(collect(hooksEffects('entries.store')['writes'])->pluck('in')->all())->not->toContain('method:HooksFixture\Models\Account::stampLastEntry')
+        ->and(collect(hooksEffects('entries.settle')['writes'])->pluck('in')->all())->not->toContain('method:HooksFixture\Models\Account::settle');
 });
 
 it('says the negated condition after an early return', function () {

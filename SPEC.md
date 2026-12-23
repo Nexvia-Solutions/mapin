@@ -1247,7 +1247,12 @@ what the "what happens when you save" part of a screen's sheet is written from, 
 actions goes to. It reads the graph, never the code, and calls no model.
 
 **The walk.** From the route's handler, `depth` hops of `calls` edges into project methods (default
-3, `mapin.effects.depth`), only at confidence 0.8 or more, the access analysis's bar (4.6). A sync
+3, `mapin.effects.depth`), at confidence 0.7 or more (`mapin.effects.min_confidence`), one step
+below the access analysis's bar (4.6): it takes in a call on a model that a relation or a query
+returns (`$movement->account->updateBalance()`, `eloquent`), or on a variable assigned from one
+(`$register = CashRegister::where(...)->first(); $register->close()`, `local_assign` at 0.7), and
+one a docblock types. A model's hooks and most of the writes a handler starts go this way. A call
+only an interface or a unique member name types is not followed. A sync
 listener of an event it dispatches is followed too, one hop further, like a call, and so is what a
 write that fires the model's events wakes: the observer methods, the model's hooks (only the lines
 of the hook) and the sync listeners of the events its `$dispatchesEvents` maps. A queued listener

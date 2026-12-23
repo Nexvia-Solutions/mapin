@@ -16,6 +16,10 @@ All notable changes to this project are documented here. Format loosely follows
 - `effects` lists the `columns` a write names: the keys of its literal array, the column of an
   `increment()`, and for `save()` and `update()` the columns set on the same model before it in
   the method.
+- `effects` follows calls at confidence 0.7 or more, not only at 0.8: a call on a model that a
+  relation or a query returns (`$movement->account->updateBalance()`), or on a variable assigned
+  from one (`$register = Model::where(...)->first(); $register->close()`). A model's hooks and most
+  of the writes a handler starts go this way. `mapin.effects.min_confidence` sets the bar.
 - `effects` says what it did not follow in `limits`: a hook, observer or listener reached again
   from inside itself (a cycle, read once) and what the depth left out.
 
