@@ -30,7 +30,7 @@ final class ScreenSkeleton
     private const MAX_NEIGHBOURS = 50;
 
     /** Effect kinds `on_save` lists, in this order. */
-    private const EFFECT_KINDS = ['writes', 'tables', 'events', 'jobs', 'observers', 'mails', 'notifications', 'http', 'redirects', 'messages'];
+    private const EFFECT_KINDS = ['writes', 'tables', 'events', 'jobs', 'observers', 'hooks', 'mails', 'notifications', 'http', 'redirects', 'messages'];
 
     /**
      * @param  int  $effectsDepth  how far `on_save` walks from a route's handler (mapin.effects.depth)
@@ -301,6 +301,10 @@ final class ScreenSkeleton
                     $entry[$kind.'_total'] = count($list);
                 }
             }
+            $limits = self::limitCounts($found['limits'] ?? []);
+            if ($limits !== []) {
+                $entry['limits'] = $limits;
+            }
             $entries[] = $entry;
         }
 
@@ -316,6 +320,11 @@ final class ScreenSkeleton
      */
     private function effect(string $kind, array $effect, array $screens): array
     {
+        // A hook is which event of which model it runs on: where it is written and the conditions
+        // of the write that fires it are in `mapin:effects`.
+        if ($kind === 'hooks') {
+            return ['model' => $effect['model'], 'event' => $effect['event']];
+        }
         unset($effect['in'], $effect['line'], $effect['places'], $effect['depth']);
         if ($kind === 'redirects' && isset($screens[$effect['to']])) {
             $effect['screen'] = $screens[$effect['to']]['key'];
@@ -336,6 +345,33 @@ final class ScreenSkeleton
         }
 
         return $this->nonNull($effect);
+    }
+
+    /**
+     * What the walk of a route did not follow, in counts: the calls past the depth, the hooks,
+     * observers and listeners the depth left out, and the cycles it read once. Nothing when it
+     * followed everything.
+     *
+     * @param  array<int, array<string,mixed>>  $limits  RouteEffects' `limits`
+     * @return array{calls_not_followed?: int, not_followed?: int, cycles?: int}
+     */
+    private static function limitCounts(array $limits): array
+    {
+        $depth = [];
+        $cycles = 0;
+        foreach ($limits as $limit) {
+            if ($limit['kind'] === 'depth') {
+                $depth = $limit;
+            } elseif ($limit['kind'] === 'cycle') {
+                $cycles++;
+            }
+        }
+
+        return array_filter([
+            'calls_not_followed' => (int) ($depth['calls_not_followed'] ?? 0),
+            'not_followed' => count((array) ($depth['not_followed'] ?? [])),
+            'cycles' => $cycles,
+        ]);
     }
 
     /** @return array<string, array{key: string, title: ?string}> route key => the screen it serves */

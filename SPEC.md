@@ -1159,7 +1159,8 @@ connections   links_to, reached_from (screens, up to 50 each, and the totals)
 on_save       per route that changes data and that an action goes to: route, actions, and what it
               does (writes, tables, events, jobs, observers, mails, notifications, http, redirects,
               messages), each with the branches it is on and the guards before it counted,
-              without file, line or method (section 4.8)
+              without file, line or method; the hooks it runs (model and event) and the limits
+              as counts (section 4.8)
 limits        what could not be read: a view not found, an include with a computed name, a locale note
 fingerprint   skeleton, sections {screen, access, fields, actions, connections, on_save}
 ```
@@ -1462,8 +1463,12 @@ order: on a big flow the first lines are what happens on every save that gets pa
 the rest is what happens in some cases. A write behind two checks goes before one inside an `if`,
 whatever the checks. The skeleton
 lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and leaves out `in`,
-`line`, `depth` and `places`, so moving code around does not make a sheet stale. The skeleton's
-`schema_version` is 2.
+`line`, `depth` and `places`, so moving code around does not make a sheet stale. Its `hooks` say
+only which event of which model (`{model, event}`, once each, same cap), not where the hook is
+written nor the conditions of the write that fires it; its `limits` are counts, and only when the
+walk left something out: `calls_not_followed` (calls past the depth), `not_followed` (hooks,
+observers and listeners the depth left out) and `cycles` (places where a hook, observer or listener
+came back into itself). The skeleton's `schema_version` is 2.
 
 **What the build stores for it.** A `--full` build once to have it everywhere:
 

@@ -20,6 +20,7 @@ beforeEach(function () {
     File::copyDirectory(__DIR__.'/../Fixtures/effects-hooks/resources/views', $this->app->basePath('resources/views/hooks'));
     config(['mapin.paths' => ['app/HooksFixture', 'resources/views/hooks']]);
 
+    Route::get('/entries/create', [EntryController::class, 'create'])->name('entries.create');
     Route::post('/entries', [EntryController::class, 'store'])->name('entries.store');
     Route::put('/entries/{entry}', [EntryController::class, 'edit'])->name('entries.edit');
     Route::post('/entries/post', [EntryController::class, 'post'])->name('entries.post');
@@ -321,6 +322,19 @@ it('says always only when nothing at all was left out of the conditions', functi
         ->and(RouteEffects::describeWhen(['when' => [$if], 'when_more_guards' => 2]))->toBe('if $a (+2 checks not shown)')
         ->and(RouteEffects::describeWhen(['when' => [$if], 'when_more' => 1, 'when_more_guards' => 1]))->toBe('if $a (+1 branch, +1 check not shown)')
         ->and(RouteEffects::describeWhen(['when' => [$if]]))->toBe('if $a');
+});
+
+it('lists in a screen\'s on_save the hooks a save runs and what the walk did not follow, in short', function () {
+    Artisan::call('mapin:skeleton', ['screen' => 'entries.create', '--json' => true]);
+    $skeleton = json_decode(Artisan::output(), true)['result'];
+    $post = collect($skeleton['on_save'])->firstWhere('route', 'route:POST /entries/post');
+
+    // Which event of which model, no place and no conditions; the limits as counts (the created
+    // hook comes back inside itself and through Ledger::fee(): two places).
+    expect($post['hooks'])->toContain(['model' => 'HooksFixture\Models\Entry', 'event' => 'created'])
+        ->and(collect($post['hooks'])->every(fn (array $h): bool => array_keys($h) === ['model', 'event']))->toBeTrue()
+        ->and($post['limits'])->toBe(['cycles' => 2])
+        ->and($skeleton['fingerprint']['sections'])->toHaveKey('on_save');
 });
 
 /** The line of the first line of a fixture file that contains $text. */
