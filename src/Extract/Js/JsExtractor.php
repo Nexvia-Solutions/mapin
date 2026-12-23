@@ -36,10 +36,26 @@ final class JsExtractor
 {
     private const CLIENT_VERBS = 'get|post|put|patch|delete|head|request';
 
+    /** A last URL segment that ends like a file name: a dot, a letter, then up to seven letters or digits. */
+    private const FILE_SEGMENT = '#/[^/]*\.[A-Za-z][A-Za-z0-9]{0,7}$#';
+
+    /** Where a project keeps the tests of its JavaScript: their calls are not the application's. */
+    public const TEST_FILES = ['*.test.*', '*.spec.*', '*__tests__/*'];
+
     private ?JsModules $modules = null;
 
     /** @var array<string, array<int, array{key: string, verb: string}>>|null routes by shape, read once per build */
     private ?array $routesByShape = null;
+
+    /** @var array<int, array{key: string, verbs: string[], pattern: string, literals: int, last_parameter: bool}>|null routes that take a parameter, read once per build */
+    private ?array $routePatterns = null;
+
+    /**
+     * @param  string[]  $testFiles  patterns (`fnmatch`, where `*` also crosses folders) on the path from
+     *                               the project root of the JS files whose HTTP calls are a test's, not
+     *                               requests of the application: they get no `requests` edge
+     */
+    public function __construct(private readonly array $testFiles = self::TEST_FILES) {}
 
     public function requiresBoot(): bool
     {
@@ -80,6 +96,9 @@ final class JsExtractor
         $fileKey = Key::file($path);
         $edges = [];
         $unresolved = [];
+        if ($this->isTest($path)) {
+            return ['edges' => [], 'unresolved' => []];
+        }
 
         foreach ($calls as $call) {
             $meta = array_filter([
@@ -100,6 +119,17 @@ final class JsExtractor
         return ['edges' => $edges, 'unresolved' => $unresolved];
     }
 
+    private function isTest(string $path): bool
+    {
+        foreach ($this->testFiles as $pattern) {
+            if (fnmatch($pattern, $path)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * A literal URL: the (verb, URL) pair first, then the URL alone.
      *
@@ -109,6 +139,10 @@ final class JsExtractor
      * '/admin/cart', ...)` as two deliberate calls a few hundred lines apart. When it matches no
      * route at that URL (a verb this extractor did not read, a computed method), the URL alone gives
      * either one route or a genuine ambiguity to report, never a guess between candidates.
+     *
+     * A URL no route has as it is may still be one a route takes as a parameter:
+     * `axios.delete('/admin/books/7')` is `DELETE /admin/books/{book}`. A route at the URL as it is
+     * always wins, so `/admin/books/featured` stays the page of that name.
      *
      * @return string|string[]|null the route key, the candidates of an ambiguity, or null for no route
      */
@@ -120,10 +154,92 @@ final class JsExtractor
         $candidates = array_map(static fn (array $c): string => (string) $c['key'], $store->findRoutesByUri($url));
 
         return match (count($candidates)) {
-            0 => null,
+            0 => $this->matchParameters($url, $verb, $store),
             1 => $candidates[0],
             default => $candidates,
         };
+    }
+
+    /**
+     * The routes that take a literal URL with a parameter: each parameter segment stands for one
+     * literal segment (an optional one, for none), the other segments are equal. Among
+     * several, the route of the call's verb first, then the one with the most literal segments; a
+     * tie is an ambiguity. A route made only of parameters (`/{slug}`) is left out, since it would
+     * take any URL. A last segment that ends like a file (`logo.png`, `list.json`) is not taken by a
+     * parameter, only by a route that writes the extension (`/exports/{name}.json`). A `where()`
+     * constraint on the parameter is not read.
+     *
+     * @return string|string[]|null
+     */
+    private function matchParameters(string $url, ?string $verb, SqliteStore $store): string|array|null
+    {
+        $path = '/'.trim((string) preg_replace('/[?#].*$/s', '', $url), '/');
+        $file = preg_match(self::FILE_SEGMENT, $path) === 1;
+        $matching = [];
+        foreach ($this->routePatterns($store) as $route) {
+            if ($file && $route['last_parameter']) {
+                continue;
+            }
+            if (preg_match($route['pattern'], $path) === 1) {
+                $matching[] = $route;
+            }
+        }
+        if ($verb !== null) {
+            $sameVerb = array_values(array_filter($matching, static fn (array $r): bool => in_array(strtoupper($verb), $r['verbs'], true)));
+            if ($sameVerb !== []) {
+                $matching = $sameVerb;
+            }
+        }
+        if ($matching === []) {
+            return null;
+        }
+        $most = max(array_column($matching, 'literals'));
+        $best = array_values(array_filter($matching, static fn (array $r): bool => $r['literals'] === $most));
+
+        return count($best) === 1 ? $best[0]['key'] : array_column($best, 'key');
+    }
+
+    /** @return array<int, array{key: string, verbs: string[], pattern: string, literals: int, last_parameter: bool}> the routes with at least one parameter and one literal segment */
+    private function routePatterns(SqliteStore $store): array
+    {
+        if ($this->routePatterns !== null) {
+            return $this->routePatterns;
+        }
+        $this->routePatterns = [];
+        $rows = $store->pdo()->query("SELECT key FROM nodes WHERE type = 'route' ORDER BY key");
+        foreach ($rows !== false ? $rows->fetchAll(\PDO::FETCH_COLUMN) : [] as $key) {
+            if (preg_match('/^route:(\S+) (\/.*)$/', (string) $key, $m) !== 1) {
+                continue;
+            }
+            $regex = '';
+            $literals = 0;
+            $parameters = 0;
+            $lastParameter = false;
+            foreach (explode('/', trim($m[2], '/')) as $segment) {
+                $lastParameter = false;
+                if (preg_match('/^\{[^}]+\?\}$/', $segment) === 1) {
+                    $regex .= '(?:/[^/]+)?';
+                    $parameters++;
+                    $lastParameter = true;
+                } elseif (preg_match('/^\{[^}]+\}$/', $segment) === 1) {
+                    $regex .= '/[^/]+';
+                    $parameters++;
+                    $lastParameter = true;
+                } elseif (str_contains($segment, '{')) {
+                    $parts = preg_split('/\{[^}]+\}/', $segment) ?: [$segment];
+                    $regex .= '/'.implode('[^/]+', array_map(static fn (string $p): string => preg_quote($p, '#'), $parts));
+                    $parameters++;
+                } else {
+                    $regex .= '/'.preg_quote($segment, '#');
+                    $literals++;
+                }
+            }
+            if ($parameters > 0 && $literals > 0) {
+                $this->routePatterns[] = ['key' => (string) $key, 'verbs' => explode('|', $m[1]), 'pattern' => '#^'.$regex.'$#', 'literals' => $literals, 'last_parameter' => $lastParameter];
+            }
+        }
+
+        return $this->routePatterns;
     }
 
     /**
