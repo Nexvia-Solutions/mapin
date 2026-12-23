@@ -814,15 +814,15 @@ Section 4.4.1 on the ERP of 1.30 to 1.34 at a fixed commit (6,307 files, 85 `.js
 | Point of sale: fields of the three flows found (of 24) | 0 | 18 |
 | Point of sale: buttons drawn in JSX found (of 54) | 0 | 54 |
 | Point of sale: buttons with a route in the list, all / some / none of it (of 22) | 0 / 0 / 22 | 8 / 14 / 0 |
-| Point of sale: actions drawn from JSX that are a clickable element | | 224 of 224 |
+| Point of sale: actions drawn from JSX that are a clickable element | | 223 of 223 |
 | Screens drawn by React | 0 | 18 |
 | Of the 100 most used screens, those with 3 controls or fewer | 17 | 14 |
-| Actions of the 100 most used screens; with a route | 950; 393 | 1,317; 535 (503 certain) |
+| Actions of the 100 most used screens; with a route | 950; 393 | 1,315; 539 (507 certain) |
 | Skeletons of the 614 screens with no React control that changed | | 3 |
 | Skeletons equal between two builds; graph equal node by node | | 632 of 632; yes |
-| Full build | 99.4 s, 563 MB | 104.1 s, 648 MB |
+| Full build | 99.4 s, 563 MB | 105 s, 629 MB |
 
-The 10 buttons of the two whole screens not found are backdrops that close a modal (7) and close buttons of the chrome (2), both left out by rule, and a link of the layout, which is not the screen's. On the point of sale the list also has what a JSX reader cannot see, and is said as a limit instead: keyboard shortcuts bound with `addEventListener` (32), buttons and three fields of dialogs whose body is an HTML string (16 and 3), and three fields that are a `div` with a keyboard handler, not an input. The routes it misses are those a queue replays later from another place (14 of the 22 buttons lack one) and one a dialog's `didOpen` listener sends. The 29 certain routes it lists that the list does not are real: requests the handler makes on the way, two or three calls deeper than the list went.
+The 10 buttons of the two whole screens not found are backdrops that close a modal (7) and close buttons of the chrome (2), both left out by rule, and a link of the layout, which is not the screen's. On the point of sale the list also has what a JSX reader cannot see, and is said as a limit instead: keyboard shortcuts bound with `addEventListener` (32), buttons and three fields of dialogs whose body is an HTML string (16 and 3), and three fields that are a `div` with a keyboard handler, not an input. The routes it misses are those a queue replays later from another place (14 of the 22 buttons lack one) and one a dialog's `didOpen` listener sends. The 31 certain routes it lists that the list does not are real: requests the handler makes on the way, two or three calls deeper than the list went.
 
 The 3 skeletons of screens with no React control that changed only gained, in `reached_from`, the point-of-sale screen that now links to them. The 14 screens of the most used with 3 controls or fewer have no React: 6 are hubs or lists of plain links, which section 4.4 does not count as actions, 2 build their links from an array the controller passes, and 6 are small for real (a selector, a form with one button).
 
@@ -830,7 +830,9 @@ Mistakes the measurement caught before this was written up, each fixed with a fi
 
 Two older bugs the screens showed, outside React. A screen's `connections` never had the plain links of its Blade views, because a link is stored from the view's file node and the skeleton looked for it from the view node: screens with at least one `links_to` went from 448 to 536, and links between screens from 761 to 1,187 (the hub of the mobile app from 0 to 11). And a script named only in a comment gave the limit "what that script draws is not read" (3 screens). After both, no screen of the ERP has a limit about a script.
 
-Bagisto has no React. The graph of this version is the same as the one of the version before, node by node and edge by edge, once the random ids Blade compiles for `@once` are set aside; the build took 39.0 s against 40.0 s, 326 MB both.
+Bagisto has no React. The graph of this version is the same as the one of the version before, node by node and edge by edge, once the random ids Blade compiles for `@once` are set aside; the build took 39.4 s against 40.0 s, 326 MB both.
+
+A review of the reader asked for nine fixes and six smaller ones before it was merged; section 4.4.1 says what it reads now. Measured again the same way, against the reader as first written: 6 routes went from possible to certain (two point-of-sale buttons, in the three screens that serve its view: a function the walk first met through an effect is walked again when the handler calls it itself), and 86 routes were added, 31 certain (functions passed by name to `forEach` or `setTimeout`, and functions a first visit used to hide) and 55 possible, almost all through an effect. No route went from certain to possible and none was lost. No control appeared that the screen does not have: four were merged because their places never show together (one indicator drawn by each of the three point-of-sale variants, of which one mounts, and an offers button drawn in four places of the mobile one, which only a chain of conditions told apart), and four buttons of a settings card, given to a `let` in an `if` chain, are drawn now. 318 actions have a limit that says which calls the depth cap left out, one limit each where there were up to 14; one screen says why a component is not drawn (a component chosen by a function call). The 10 skeletons that changed are all of screens with React controls. Six builds of the reviewed code took 101 to 112 s, with tests of other work running on the same machine, and 626 to 629 MB: what is remembered of a node now goes with it.
 
 ## 2. Architecture
 
