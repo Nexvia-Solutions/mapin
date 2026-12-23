@@ -119,4 +119,18 @@ class ProbeController
             }
         }
     }
+
+    public function apart(Request $request, Entry $entry)
+    {
+        if ($request->bulk) {
+            Entry::where('kind', 'a')->update(['note' => 'x']);
+        }
+        $entry->update(['note' => 'y']);
+        if ($request->silent) {
+            Entry::withoutEvents(function () use ($request) {
+                Entry::create(['account_id' => $request->account, 'amount' => 0]);
+            });
+        }
+        Entry::create(['account_id' => $request->account, 'amount' => 1]);
+    }
 }

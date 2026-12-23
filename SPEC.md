@@ -1450,7 +1450,9 @@ little about when a write runs. The summary of `mapin:skeleton` prints the write
 messages of each save route with that text.
 
 **Grouping and order.** One entry per model and write, table and write, event, job, observer, class,
-client and verb, redirect target, and message. Effects rank by three counts, fewer first: the
+client and verb, redirect target, and message. A write through a query (`mass`) and a quiet one are
+groups of their own, apart from the same write on the model: they fire nothing and it fires its
+events, so the place kept for one must not hide the other. Effects rank by three counts, fewer first: the
 conditions that are no guard (the branches, cases, catches and loops it is on, those an edge cut
 included), then how many calls away from the handler it is, then the guards (the checks it passed
 on the way). `quiet` is no condition on whether it runs, and does not count. The one kept of a group

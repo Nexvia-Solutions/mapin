@@ -28,7 +28,7 @@ beforeEach(function () {
     Route::post('/accounts/{account}/bulk', [EntryController::class, 'bulk'])->name('entries.bulk');
     Route::delete('/entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
     Route::post('/entries/settle', [EntryController::class, 'settle'])->name('entries.settle');
-    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches', 'saves'] as $probe) {
+    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches', 'saves', 'apart'] as $probe) {
         Route::post('/probe/'.$probe.'/{entry}', [ProbeController::class, $probe])->name('probe.'.$probe);
     }
     Route::get('/probe/saves/{entry}', [ProbeController::class, 'savesForm'])->name('probe.saves.form');
@@ -179,11 +179,13 @@ it('runs no hook and wakes no observer for a write through a query, a relation\'
 
 it('lists the columns a write names: the keys of its array and the column of an increment', function () {
     $r = hooksEffects('entries.bulk');
-    $columns = collect($r['writes'])->mapWithKeys(fn (array $w): array => [substr(strrchr($w['model'], '\\'), 1).' '.$w['op'] => $w['columns'] ?? []]);
+    $columns = collect($r['writes'])->mapWithKeys(fn (array $w): array => [writesRun(['writes' => [$w]])[0] => $w['columns'] ?? []]);
 
-    expect($columns['Entry update'])->toBe(['note'])
-        ->and($columns['Entry insert'])->toBe(['account_id', 'amount'])
-        ->and($columns['Account increment'])->toBe(['balance', 'touched_by']);
+    // The increment on the model and the one through a query are two entries, each with its columns.
+    expect($columns['Entry update (query)'])->toBe(['note'])
+        ->and($columns['Entry insert (query)'])->toBe(['account_id', 'amount'])
+        ->and($columns['Account increment'])->toBe(['balance', 'touched_by'])
+        ->and($columns['Account increment (query)'])->toBe(['balance']);
 });
 
 it('runs a hook registered with a callable whole, and dispatches the $dispatchesEvents event of a delete', function () {
@@ -252,6 +254,16 @@ it('ranks by the branches an effect is on, then depth, then guards, and keeps th
     expect(writesRun(['writes' => $writes])[0])->toBe('Entry delete')
         ->and($notice['in'])->toBe('method:HooksFixture\Listeners\NotifyRemoval::handle')
         ->and($notice['places'])->toBe(2);
+});
+
+it('keeps a write through a query, or a quiet one, apart from the same write on the model', function () {
+    $r = hooksEffects('probe.apart');
+    $own = array_values(array_filter($r['writes'], fn (array $w): bool => $w['in'] === 'method:HooksFixture\\Http\\ProbeController::apart'));
+
+    // Each fires something different: the update on the model runs the hooks, the one through the
+    // query does not; the same with the create inside withoutEvents(). One place must not hide the other.
+    expect(writesRun(['writes' => $own]))->toBe(['Entry update', 'Entry create', 'Entry update (query)', 'Entry create (quiet)'])
+        ->and(collect($r['hooks'])->pluck('event')->unique()->sort()->values()->all())->toContain('created', 'updated');
 });
 
 it('lists no write for a push() on a collection', function () {

@@ -96,6 +96,9 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   the same model, and what a closure sets on its parameter no longer shows up in another closure's
   save with a parameter of the same name.
 - `incrementEachQuietly()` and `decrementEachQuietly()` are quiet writes.
+- A write through a query and the same write on the model were one entry, so the place kept
+  decided whether it read `mass` and fired its events or not, and the other was hidden. A write
+  through a query (`mass`) and a quiet one are entries of their own now.
 
 ## [0.7.1] - 2026-12-22
 
