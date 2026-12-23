@@ -4,6 +4,7 @@ namespace HooksFixture\Models;
 
 use HooksFixture\Concerns\Stamps;
 use HooksFixture\Events\EntryRemoved;
+use HooksFixture\Services\Ledger;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Entry extends BaseRecord
@@ -42,6 +43,10 @@ class Entry extends BaseRecord
             // A sale pays a fee: another entry, whose own created hook is this one.
             if ($entry->kind === 'sale') {
                 Entry::create(['account_id' => $entry->account_id, 'amount' => -1, 'kind' => 'fee']);
+            }
+            // A transfer pays one through the ledger, which saves it the same way.
+            if ($entry->kind === 'transfer') {
+                app(Ledger::class)->fee($entry);
             }
         });
 

@@ -21,7 +21,9 @@ All notable changes to this project are documented here. Format loosely follows
   from one (`$register = Model::where(...)->first(); $register->close()`). A model's hooks and most
   of the writes a handler starts go this way. `mapin.effects.min_confidence` sets the bar.
 - `effects` says what it did not follow in `limits`: a hook, observer or listener reached again
-  from inside itself (a cycle, read once) and what the depth left out.
+  from inside itself (a cycle, read once), also when the cycle closes through a method read
+  before by another way (the hook calls back the service method that saved), and what the depth
+  left out.
 
 ### Fixed
 

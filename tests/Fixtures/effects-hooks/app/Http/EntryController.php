@@ -4,6 +4,7 @@ namespace HooksFixture\Http;
 
 use HooksFixture\Models\Account;
 use HooksFixture\Models\Entry;
+use HooksFixture\Services\Ledger;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -21,6 +22,13 @@ class EntryController
         Entry::create(['account_id' => $account->id, 'amount' => $request->input('amount'), 'kind' => $request->input('kind')]);
 
         return back()->with('success', 'Saved.');
+    }
+
+    public function post(Request $request, Ledger $ledger)
+    {
+        $ledger->record((int) $request->input('account_id'), (float) $request->input('amount'), 'transfer');
+
+        return back();
     }
 
     public function edit(Request $request, Entry $entry)

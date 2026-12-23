@@ -180,6 +180,9 @@ final class RouteEffects
         $found = [];
         $this->limits = [];
         $cut = [];
+        // What the writes read in each method run (hooks, observers, listeners), by what was
+        // followed: a method by its id, a hook by its method and lines, like $seen.
+        $fires = [];
         // What has been followed: a method by its id, a hook by its method and lines.
         $seen = [(string) $startId => true];
         // A method to read, the conditions on the way to it, the lines it is limited to (a hook's),
@@ -209,6 +212,7 @@ final class RouteEffects
                                 continue;
                             }
                             $at = (string) $node['id'].($target['lines'] !== null ? '@'.$target['lines'][0].'-'.$target['lines'][1] : '');
+                            $fires[(string) $id.($lines !== null ? '@'.$lines[0].'-'.$lines[1] : '')][$at] = $target['what'];
                             if (isset($chain[$at])) {
                                 $this->limit('cycle', $target['what'], ['in' => $key, 'line' => $edge['line']]);
                             } elseif (isset($seen[$at])) {
@@ -221,8 +225,17 @@ final class RouteEffects
                             }
                         }
                     }
-                    if ($edge['type'] === 'calls' && $edge['to_type'] === 'method'
-                        && $this->followed($edge) && ! isset($seen[(string) $edge['to_id']])) {
+                    if ($edge['type'] === 'calls' && $edge['to_type'] === 'method' && $this->followed($edge)
+                        && isset($seen[(string) $edge['to_id']])) {
+                        // Read already, by another way: what its own writes run may be on this way,
+                        // a cycle that closes through it (a hook that calls back the method that
+                        // saves). Only its own writes: not those of the methods it calls.
+                        foreach ($fires[(string) $edge['to_id']] ?? [] as $at => $what) {
+                            if (isset($chain[$at])) {
+                                $this->limit('cycle', $what, ['in' => $key, 'line' => $edge['line']]);
+                            }
+                        }
+                    } elseif ($edge['type'] === 'calls' && $edge['to_type'] === 'method' && $this->followed($edge)) {
                         if ($hop >= $this->depth) {
                             $cut[$edge['to_id']] = true;
                         } else {
@@ -282,7 +295,8 @@ final class RouteEffects
 
             return;
         }
-        $this->limits[$kind."\0".$what] ??= ['kind' => $kind, 'what' => $what, ...$where];
+        // A cycle once per place it closes: the same hook can come back by more than one way.
+        $this->limits[$kind."\0".$what."\0".implode("\0", $where)] ??= ['kind' => $kind, 'what' => $what, ...$where];
     }
 
     /**

@@ -19,6 +19,7 @@ beforeEach(function () {
 
     Route::post('/entries', [EntryController::class, 'store'])->name('entries.store');
     Route::put('/entries/{entry}', [EntryController::class, 'edit'])->name('entries.edit');
+    Route::post('/entries/post', [EntryController::class, 'post'])->name('entries.post');
     Route::post('/entries/{entry}/bump', [EntryController::class, 'bump'])->name('entries.bump');
     Route::post('/entries/{entry}/quiet', [EntryController::class, 'quiet'])->name('entries.quiet');
     Route::post('/accounts/{account}/bulk', [EntryController::class, 'bulk'])->name('entries.bulk');
@@ -105,8 +106,18 @@ it('says the negated condition after an early return', function () {
 it('says when a hook is reached again from inside itself, and follows it once', function () {
     $limits = hooksEffects('entries.store')['limits'];
 
-    expect(collect($limits)->where('kind', 'cycle')->pluck('what')->all())
+    // The sale's fee is created inside the hook itself.
+    expect(collect($limits)->where('kind', 'cycle')->where('in', 'method:HooksFixture\Models\Entry::boot')->pluck('what')->all())
         ->toBe(['hook HooksFixture\Models\Entry created (method:HooksFixture\Models\Entry::boot:'.lineOf('Models/Entry.php', 'static::created(function ($entry)').')']);
+});
+
+it('says a cycle that closes through a method read before by another way', function () {
+    $r = hooksEffects('entries.post');
+    $cycles = collect($r['limits'])->where('kind', 'cycle');
+
+    // Ledger::record() saves, the created hook calls Ledger::fee(), which calls record() again.
+    expect($cycles->pluck('in')->all())->toContain('method:HooksFixture\Services\Ledger::fee')
+        ->and($cycles->firstWhere('in', 'method:HooksFixture\Services\Ledger::fee')['what'])->toStartWith('hook HooksFixture\Models\Entry created');
 });
 
 it('says what the depth left out', function () {
