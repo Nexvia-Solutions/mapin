@@ -362,4 +362,11 @@ it('types the item of a foreach over a long query chain, and a reassignment only
     expect($calls)->toContain(lineOf($file, "'long chain'"), lineOf($file, "'typed'"))
         ->and($unresolved)->toContain(lineOf($file, "'untyped'"))
         ->and($unresolved)->not->toContain(lineOf($file, "'long chain'"));
+
+    // A method with no return type that returns a chain on another method of the model is that
+    // chain: `openEntries()` is `$this->entries()->whereNull(...)`, `newestOpenEntries()` goes on
+    // from it. One that may also return null is not typed. A variable passed by reference to a
+    // typed parameter is of that type after the call.
+    expect($calls)->toContain(lineOf($file, "'open'"), lineOf($file, "'newest'"), lineOf($file, "'picked'"))
+        ->and($unresolved)->toContain(lineOf($file, "'either'"));
 });

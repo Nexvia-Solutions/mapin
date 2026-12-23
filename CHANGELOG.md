@@ -100,6 +100,12 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   the same model, and what a closure sets on its parameter no longer shows up in another closure's
   save with a parameter of the same name.
 - `incrementEachQuietly()` and `decrementEachQuietly()` are quiet writes.
+- A method with no return type that returns a chain on another method of the object
+  (`return $this->items()->whereNull('closed_at');`) was untyped, and so was what it returned: a
+  `foreach` over `$order->openItems()->get()` did not know its item. It is read now as that chain,
+  helpers of helpers too; one that may also return something else stays untyped. A variable passed
+  to a parameter taken by reference with a declared type (`?Request &$request`) has that type after
+  the call.
 - A query chain of more than nine calls (`Order::where(...)` with a few `where()`, two `orderBy()`,
   `lockForUpdate()` and `get()`) was not typed: the reading of an expression stopped at nine
   steps. A write on the item of a `foreach` over it was an unresolved call. The cap is 64 now and

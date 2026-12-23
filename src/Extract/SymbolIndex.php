@@ -119,7 +119,7 @@ final class SymbolIndex
         return $this->bindings[strtolower($abstractFqcn)] ?? null;
     }
 
-    /** @return array{0: string, 1: array{name: string, return: ?string, static: bool, params: array<string,?string>}}|null */
+    /** @return array{0: string, 1: array{name: string, return: ?string, static: bool, params: array<string,?string>, return_via?: list<string>, by_ref?: list<string>}}|null */
     public function findMethod(?string $fqcn, string $name, int $depth = 0): ?array
     {
         $class = $this->get($fqcn);

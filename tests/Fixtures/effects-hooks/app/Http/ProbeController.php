@@ -151,6 +151,24 @@ class ProbeController
         foreach ($more as $extra) {
             $extra->update(['note' => 'long chain']);
         }
+        $account = Account::findOrFail($request->account);
+        foreach ($account->openEntries()->where('amount', '>', 0)->get() as $open) {
+            $open->update(['note' => 'open']);
+        }
+        foreach ($account->newestOpenEntries()->get() as $newest) {
+            $newest->update(['note' => 'newest']);
+        }
+        foreach ($account->entriesOrNothing(true)->get() as $either) {
+            $either->update(['note' => 'either']);
+        }
+        $found = null;
+        $this->pick($found, (int) $request->id);
+        $found->update(['note' => 'picked']);
+    }
+
+    private function pick(?Entry &$found, int $id): void
+    {
+        $found = Entry::find($id);
     }
 
     private function post(Entry $draft)
