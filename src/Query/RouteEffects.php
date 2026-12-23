@@ -21,10 +21,11 @@ use Mapin\Store\SqliteStore;
  * dispatches and, for a write that fires the model's events (EloquentWrites), the model's observers,
  * its hooks (`static::created(...)`, only the lines of the hook) and the events of its
  * `$dispatchesEvents`. What it could not follow is said in `limits`: a hook, observer or listener
- * reached again from inside itself (a cycle, followed once), and what the depth left out. Every effect carries the conditions it was
- * reached under: those of each call on the way and its own, outermost first (ControlFlow). No
- * condition means it runs whenever the route does, as far as a static reading can tell: an early
- * `return`, an exception thrown before it, or a loop over nothing is not seen.
+ * reached again from inside itself (a cycle, followed once), and what the depth left out. Every
+ * effect carries the conditions it was reached under: those of each call on the way and its own,
+ * outermost first, including what an earlier `if` that always leaves says (ControlFlow). No
+ * condition means it runs whenever the route does, as far as a static reading can tell: an
+ * exception thrown before it by a method it calls, or a loop over nothing, is not seen.
  *
  * It reads the graph and never the code, so it needs a graph built with this version (the `when`
  * edge meta, `members`, a table write's real `op`, and the method facts).
