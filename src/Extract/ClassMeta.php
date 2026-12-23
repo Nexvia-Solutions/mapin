@@ -65,6 +65,14 @@ final class ClassMeta
      */
     public array $listenMap = [];
 
+    /**
+     * A model's `protected $dispatchesEvents = ['created' => OrderCreated::class, ...]`, turned into
+     * `dispatches` edges from the model with the model event (PhpExtractor). Not persisted in toMeta().
+     *
+     * @var array<string, string[]> event FQCN => the model events that dispatch it
+     */
+    public array $modelEvents = [];
+
     public function __construct(
         public readonly string $fqcn,
         public readonly string $kind,

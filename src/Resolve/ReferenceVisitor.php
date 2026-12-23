@@ -91,6 +91,9 @@ final class ReferenceVisitor extends NodeVisitorAbstract
     /** @var array<int, array{only: string[], except: string[]}> a closure given to `$this->middleware()` (by object id) => the methods it applies to */
     private array $middlewareClosures = [];
 
+    /** @var array<int, string> spl_object_id of a closure given to `Model::created()` and the like => the model or trait its first parameter is */
+    private array $hookClosures = [];
+
     private ?string $namespace = null;
 
     /** @var array<string,string> */
@@ -138,6 +141,12 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         }
         if (($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction)) {
             $this->bindParams($node->params);
+            // A model hook is called with the model: `static::created(function ($order) {...})`.
+            $hooked = $this->hookClosures[spl_object_id($node)] ?? null;
+            $first = $node->params[0] ?? null;
+            if ($hooked !== null && $first !== null && $first->type === null && $first->var instanceof Node\Expr\Variable && is_string($first->var->name)) {
+                $this->scope[$first->var->name] = [$hooked, 'param', 1.0];
+            }
             // A closure middleware is called with the request, typed or not.
             $first = $node->params[0] ?? null;
             if ($first !== null && $first->type === null && $first->var instanceof Node\Expr\Variable && is_string($first->var->name)
@@ -192,6 +201,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $this->detectTableSideEffect($node);
             $this->detectDispatch($node);
             $this->detectObserver($node);
+            $this->detectModelHook($node);
             $this->detectEventListen($node);
         } elseif ($node instanceof Node\Expr\New_) {
             $this->visitNew($node);
@@ -891,10 +901,100 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 ...($edgeType === EdgeType::Calls && $this->callGate() !== null ? ['gate' => $this->callGate()] : []),
                 ...($edgeType === EdgeType::Calls ? $this->middlewareScope() : []),
                 ...($on !== null ? ['on' => $on] : []),
+                ...($edgeType === EdgeType::Calls && $member !== null ? $this->writeMeta($member, $type, $base, $receiver) : []),
                 ...$this->when(),
             ],
             array_values(array_unique($reads)),
         );
+    }
+
+    /**
+     * For a write on a model (EloquentWrites::WRITES), how its receiver was typed (`via`: one model,
+     * a query builder, the model class, a relation or a collection, which decides whether Eloquent
+     * fires the model's events), keyed by the member so a line with two writes keeps both (Resolver
+     * merges the maps).
+     *
+     * @return array<string, mixed>
+     */
+    private function writeMeta(string $member, string $type, string $base, Node\Expr $call): array
+    {
+        if (! EloquentWrites::isWrite($member) || ! $this->index->isModel($base)) {
+            return [];
+        }
+        $via = match (true) {
+            str_starts_with($type, 'builder<') => EloquentWrites::VIA_BUILDER,
+            str_starts_with($type, 'collection<') => EloquentWrites::VIA_COLLECTION,
+            str_starts_with($type, 'relation<') => EloquentWrites::VIA_RELATION,
+            $call instanceof Node\Expr\StaticCall && $call->class instanceof Node\Name && strtolower($call->class->toString()) !== 'parent' => EloquentWrites::VIA_STATIC,
+            default => EloquentWrites::VIA_INSTANCE,
+        };
+
+        return ['via' => [$member => $via]];
+    }
+
+    /**
+     * A model hook: `static::created(function ($order) {...})` in a model's `boot()` or `booted()`,
+     * or in a trait's `boot{Trait}()`, or `Order::created(...)` anywhere else, for any of the model
+     * events (EloquentWrites::EVENTS). A `hooks` edge goes from the method the hook is written in to
+     * the model or trait, with the event, and for a closure the lines it spans (`until`): what runs
+     * when the event fires is the code of those lines, not the whole method. A callable
+     * (`[self::class, 'stamp']`, `self::stamp(...)`) gives the edge from that method instead, and
+     * runs whole. `forwards` says `static::`, `self::` or `parent::` registered it, so it holds for a
+     * model that extends this one (Laravel registers it for the class being booted); a hook
+     * registered on a named class holds only for that class.
+     */
+    private function detectModelHook(Node\Expr\StaticCall $node): void
+    {
+        if (! $node->name instanceof Node\Identifier || ! $node->class instanceof Node\Name) {
+            return;
+        }
+        $event = EloquentWrites::hookEvent($node->name->toString());
+        $arg = Calls::args($node)[0] ?? null;
+        if ($event === null || $arg === null) {
+            return;
+        }
+        $forwards = in_array(strtolower($node->class->toString()), ['self', 'static', 'parent'], true);
+        $class = $forwards ? $this->currentClass() : $this->resolveClassName($node->class->toString());
+        if ($class === null) {
+            return;
+        }
+        $trait = $forwards && $this->index->get($class)?->kind === 'trait';
+        if (! $trait && ! $this->index->isModel($class)) {
+            return;
+        }
+        $meta = ['event' => $event, ...($forwards ? ['forwards' => true] : [])];
+        $value = $arg->value;
+        if ($value instanceof Node\Expr\Closure || $value instanceof Node\Expr\ArrowFunction) {
+            $this->hookClosures[spl_object_id($value)] = $class;
+            $this->edges[] = new Edge(EdgeType::Hooks, $this->currentTargetKey(), Key::classLike($class), $this->file, $value->getStartLine(), null, 1.0, [...$meta, 'until' => $value->getEndLine()]);
+
+            return;
+        }
+        $method = $this->callableMethod($value);
+        if ($method !== null) {
+            $this->edges[] = new Edge(EdgeType::Hooks, $method, Key::classLike($class), $this->file, $node->getStartLine(), null, 1.0, $meta);
+        }
+    }
+
+    /** The method a callable names: `[self::class, 'stamp']`, `[Order::class, 'stamp']` or `self::stamp(...)`. */
+    private function callableMethod(Node\Expr $value): ?string
+    {
+        $class = null;
+        $name = null;
+        if ($value instanceof Node\Expr\Array_ && count($value->items) === 2
+            && $value->items[0]->value instanceof Node\Expr\ClassConstFetch && $value->items[0]->value->class instanceof Node\Name
+            && $value->items[1]->value instanceof Node\Scalar\String_) {
+            $class = $this->resolveClassName($value->items[0]->value->class->toString());
+            $name = $value->items[1]->value->value;
+        } elseif ($value instanceof Node\Expr\StaticCall && $value->isFirstClassCallable() && $value->class instanceof Node\Name && $value->name instanceof Node\Identifier) {
+            $class = $this->resolveClassName($value->class->toString());
+            $name = $value->name->toString();
+        }
+        if ($class === null || $name === null || $this->index->findMethod($class, $name) === null) {
+            return null;
+        }
+
+        return Key::method($this->index->findMethod($class, $name)[0], $name);
     }
 
     /**

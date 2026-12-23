@@ -184,3 +184,17 @@ it('reads an else that leaves, every branch of an elseif chain, and nothing from
         mark('after-plain-if');
         PHP))->toBe(['after-chain' => 'else $a > else $b', 'after-plain-if' => 'else $a > else $b']);
 });
+
+it('marks what runs inside withoutEvents() as quiet, whatever the number of conditions', function () {
+    expect(conditionsIn(<<<'PHP'
+        Order::withoutEvents(function () use ($a, $b, $items) {
+            foreach ($items as $item) {
+                if ($a) {
+                    if ($b) {
+                        mark('deep');
+                    }
+                }
+            }
+        });
+        PHP))->toBe(['deep' => 'quiet withoutEvents > loop $items > if $a > if $b']);
+});

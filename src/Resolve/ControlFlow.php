@@ -23,7 +23,9 @@ use PhpParser\PrettyPrinter\Standard;
  * - after an `if` that always leaves (its body ends in `return`, `throw`, `exit`, `abort()`,
  *   `continue` or `break`), the rest of the same block runs only when that `if` did not: `else`
  *   with its condition, or `if` with what a `!` negated (`if (! $order) return;` leaves the rest
- *   under `if $order`). An `if` whose `else` is the one that leaves gives `if` its condition.
+ *   under `if $order`). An `if` whose `else` is the one that leaves gives `if` its condition;
+ * - `quiet`: a closure given to `withoutEvents()`, where Eloquent fires no model event. It is kept
+ *   whatever the number of conditions.
  *
  * Anything else is transparent: a `try` body, a `finally`, a closure given to anything else
  * (`DB::transaction()`, a lock) runs where it is written. Code inside the condition of an `if`
@@ -50,6 +52,7 @@ final class ControlFlow
     public static function conditions(array $stack): array
     {
         $found = [];
+        $quiet = [];
         for ($i = count($stack) - 2; $i >= 0; $i--) {
             $node = $stack[$i];
             $child = $stack[$i + 1];
@@ -63,12 +66,14 @@ final class ControlFlow
                 break;
             }
             $condition = self::condition($node, $child, $stack[$i - 1] ?? null, $stack[$i - 2] ?? null);
-            if ($condition !== null) {
+            if ($condition !== null && $condition['kind'] === 'quiet') {
+                $quiet = [$condition];
+            } elseif ($condition !== null) {
                 $found[] = $condition;
             }
         }
 
-        return array_slice(array_reverse($found), -self::MAX);
+        return [...$quiet, ...array_slice(array_reverse($found), -self::MAX)];
     }
 
     /**
@@ -195,6 +200,9 @@ final class ControlFlow
         };
         if ($name === null) {
             return null;
+        }
+        if ($name === 'withoutevents') {
+            return ['kind' => 'quiet', 'cond' => 'withoutEvents'];
         }
         $args = $grandParent instanceof Node\Expr\CallLike ? Calls::args($grandParent) : [];
         if (($name === 'when' || $name === 'unless') && isset($args[0]) && $args[0] !== $parent) {

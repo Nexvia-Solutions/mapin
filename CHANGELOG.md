@@ -5,14 +5,31 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Added
+
+- `effects` follows a model's hooks: `static::created(...)` and the other model events in a
+  model's `boot()` or `booted()`, a trait's `boot{Trait}()`, a parent's `booted()` (what it
+  registers with `static::`), or `Order::created(...)` anywhere. Only the lines of the hook are
+  read, not the whole method, and its closure's first parameter is the model, so what the hook
+  calls on it resolves. New `hooks` list, `hooks` edges in the graph, and the events of a
+  `$dispatchesEvents` (a `dispatches` edge from the model) with their sync listeners.
+- `effects` says what it did not follow in `limits`: a hook, observer or listener reached again
+  from inside itself (a cycle, read once) and what the depth left out.
+
 ### Fixed
 
+- A write fires the model's hooks and wakes its observers only when Laravel fires the event:
+  `increment()` on a model fires updating and updated, not saving or saved; a relation's
+  `update()` or `delete()`, `Order::increment()`, `insert()` and `upsert()` go through a query and
+  fire nothing; a `...Quietly()` write and anything inside `withoutEvents()` fire nothing
+  (`quiet: true`). The build records how each write's receiver was typed (`via`).
 - What runs after an `if` that always leaves (`return`, `throw`, `exit`, `abort()`, `continue`,
   `break`) carries the negated condition instead of reading as "always": the rest of
   `if ($transfer) { ...; return; }` runs under `else $transfer`, and after `if (! $order) return;`
   under `if $order`.
 
-Needs one `--full` to have the new conditions everywhere (SPEC.md section 4.8).
+Needs one `--full` to have `via`, `hooks` and the new conditions everywhere (SPEC.md
+section 4.8).
 
 ## [0.7.1] - 2026-12-22
 

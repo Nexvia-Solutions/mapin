@@ -877,9 +877,10 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `relates` | class -> class (models) | `relation`: hasMany, belongsTo, ...; `method` |
 | `maps_table` | class -> table | from `$table` or naming convention; `source` |
 | `touches_table` | class or method -> table | migrations (`op`: create, alter, drop) and `DB::table` |
-| `dispatches` | method -> class (job or event) | `via`: dispatch, event, Bus, Event facade |
+| `dispatches` | method -> class (job or event), or class (model) -> class (event) | `via`: dispatch, event, Bus, Event facade. From a model, its `$dispatchesEvents`, with `events`: the model events that dispatch it |
 | `listens` | class -> class (event) | from `$listen`, `Event::listen`, `#[ListensTo]`-style discovery |
 | `observes` | class -> class (model) | `Model::observe()` and `#[ObservedBy]` |
+| `hooks` | method -> class (model or trait) | A model hook: `static::created(...)` and the other model events (`EloquentWrites::EVENTS`) in a model's `boot()` or `booted()`, a trait's `boot{Trait}()`, or `Order::created(...)` anywhere. From the method it is written in, with `event` and, for a closure, `until` (its last line; the edge's line is its first): the hook is those lines, not the method. A callable (`[self::class, 'stamp']`, `self::stamp(...)`) gives the edge from that method, which runs whole. `forwards` when `static::`, `self::` or `parent::` registered it: it holds for the models that extend this one |
 | `schedules` | method -> class (command) or method | from `Kernel::schedule` and `routes/console.php` |
 | `documents` | section -> any node | from Markdown mentions; `match`: class, path, route, table |
 | `links_doc` | doc -> doc | Markdown links |
@@ -1247,19 +1248,42 @@ actions goes to. It reads the graph, never the code, and calls no model.
 
 **The walk.** From the route's handler, `depth` hops of `calls` edges into project methods (default
 3, `mapin.effects.depth`), only at confidence 0.8 or more, the access analysis's bar (4.6). A sync
-listener of an event it dispatches and the observer methods a write wakes are followed too, one hop
-further, like a call. A queued listener and a queued job are listed and not followed: they run
-later, somewhere else. Vendor methods are not walked.
+listener of an event it dispatches is followed too, one hop further, like a call, and so is what a
+write that fires the model's events wakes: the observer methods, the model's hooks (only the lines
+of the hook) and the sync listeners of the events its `$dispatchesEvents` maps. A queued listener
+and a queued job are listed and not followed: they run later, somewhere else. Vendor methods are
+not walked.
+
+**Which writes fire the model's events.** Read from Laravel's code (`Eloquent\Model`, `Builder`,
+`SoftDeletes`, `Relations\HasOneOrMany`), and kept in `EloquentWrites`:
+
+| Write | Events |
+|---|---|
+| `save()`, `push()` on a model | saving, creating or updating, created or updated, saved |
+| `update()`, `touch()` on a model | saving, updating, updated, saved |
+| `increment()`, `decrement()`, `incrementEach()` on a model | updating and updated only |
+| `delete()` on a model, `Model::destroy()` | deleting, deleted (`forceDelete()` adds forceDeleting and forceDeleted) |
+| `restore()` on a model | restoring, the update events, restored |
+| `create()`, `forceCreate()`, `firstOrCreate()`, `updateOrCreate()`, `createMany()`, from a model, the class, a query or a relation; a relation's `save()` and `saveMany()` | the create events (`updateOrCreate()` the save ones) |
+| anything else through a query (`Order::where()->update()`, a builder variable, a relation's `update()` or `delete()`, `insert()`, `upsert()`), or on the class (`Order::increment()`) | none: `mass: true` |
+| a `...Quietly()` write, or one inside `Model::withoutEvents()` | none: `quiet: true` |
+| a pivot write, `associate()`, `dissociate()` | none |
+
+The build records how each write's receiver was typed (`via`), so a relation's `update()` and
+`Order::increment()` read as queries, and `Order::where()->first()->update()` as a write on one
+model. In a graph built before `via`, a write after a query start on the same line is a mass write.
 
 **What it lists.**
 
 | Kind | What it is |
 |---|---|
-| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`RouteEffects::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), which fires no model event and wakes no observer. `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true` |
+| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`EloquentWrites::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), `quiet: true` when it is quiet or inside `withoutEvents()`: neither fires a model event (the table above). `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true`. |
 | `tables` | `DB::table('x')` ending in a write (`op`: `insert`, `update`, `delete`, `upsert`, `increment` ...). One that only reads is no effect |
 | `events` | A dispatched event with its listeners (`queued: true` for a `ShouldQueue` one) |
 | `jobs` | A dispatched class with no listener that implements `ShouldQueue` (`queued: true`) or uses the bus `Dispatchable` |
-| `observers` | The observer of a model written one by one, with the methods the write wakes (`created`, `updated`, `saved`, `deleted` ...) |
+| `observers` | The observer of a model whose write fires its events, with the methods the write wakes (`created`, `updated`, `saved`, `deleted` ...). An observer is registered for one class: a parent's is not woken by a child's write |
+| `hooks` | A hook the write runs: `model`, `event`, `hook` (the method it is written in) and `hook_line`; `in` and `line` are where the write is. The model's own, its traits' and its parents' (those registered with `static::`, `self::` or `parent::`) |
+| `limits` | What the walk did not follow: `cycle` (a hook, observer or listener reached again from inside itself, as when a hook creates another row of its own model: it runs again in the application, and is read once here), and `depth` (`not_followed`, the hooks, observers and listeners one hop past the last one, and `calls_not_followed`, how many calls into project methods) |
 | `mails`, `notifications` | A class built with `new` whose parent chain reaches `Illuminate\Mail\Mailable` or `Illuminate\Notifications\Notification` |
 | `http` | A call to the `Http` facade, its factory or pending request, or Guzzle: one per line, with the verb when the line names one |
 | `redirects` | `redirect()->route()`, `Redirect::route()`, `to_route()`, `redirect(route())` and `->to(route())` (a route, and the screen it serves in the skeleton), `back()`, `redirect()->back()` and `redirect('/path')` |
@@ -1281,8 +1305,9 @@ the right side of `&&`, the right side of `??` as "left === null", a closure giv
 `exit`, `abort()`, `continue` or `break`), the rest of the block runs under `else` and that `if`'s
 condition, or `if` and what a `!` negated (`if (! $order) return;` leaves `if $order`); every
 branch of an `elseif` chain that leaves adds its own, and an `if` whose `else` leaves gives `if`. A
-`try`, a `finally` and a closure given to anything else (`DB::transaction()`, a lock) are
-transparent. At most 3 conditions per edge (the innermost) and 4 per effect (`when_more` counts the
+closure given to `withoutEvents()` is `quiet`, kept whatever the number of conditions. A `try`, a
+`finally` and a closure given to anything else (`DB::transaction()`, a lock) are transparent. At
+most 3 conditions per edge (the innermost; `quiet` aside) and 4 per effect (`when_more` counts the
 rest), each printed on one line and cut at 80 characters. No `when` means it runs whenever the
 route does, as far as a static reading tells: an exception thrown before it by a method it calls, an
 `if` that only leaves on some of its paths, or a loop over nothing is not seen.
@@ -1311,9 +1336,17 @@ lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and
   are read as dispatches, like `event()`.
 - On a project method's node, `messages` and `redirects` (back, a path), each with its line and
   conditions. They are not loaded into the symbol index the resolver uses.
+- On a `calls` edge with a write on a model, `via` (how its receiver was typed: `instance`,
+  `builder`, `static`, `relation` or `collection`), keyed by the write.
+- `hooks` edges for the model hooks, and a `dispatches` edge from a model for each event class of
+  its `$dispatchesEvents`, with the model `events`. The first parameter of a hook's closure is the
+  model, so what the hook calls on it resolves.
 
 **Limits.** A write on a variable whose type the graph does not know is not seen (it is in
-`unresolved`). A write a vendor base class does for the project (a repository's `create()` that
+`unresolved`). A hook given as an invokable object or a string, the events of a custom pivot model
+(`using()`), and `retrieved`, `replicating` and the other events that are not model writes are not
+read. A hook that writes its own model
+again is read once (`limits`), whatever the number of times it runs. A write a vendor base class does for the project (a repository's `create()` that
 calls `$this->model->create()` in a package), an event named by a string, a listener the graph does
 not know, a class built from a config value, a model event fired by hand, and a call below 0.8 are
 not effects here, and neither is a Closure made out of a write (`$order->update(...)`, a `callable` edge, section 4.1 rule 13), which writes nothing where it is made. A message held in a variable is listed by its source. Both sides of a condition

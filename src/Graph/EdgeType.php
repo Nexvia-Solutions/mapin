@@ -27,6 +27,7 @@ enum EdgeType: string
     case Dispatches = 'dispatches';
     case Listens = 'listens';
     case Observes = 'observes';
+    case Hooks = 'hooks';
     case Schedules = 'schedules';
     case Documents = 'documents';
     case LinksDoc = 'links_doc';
