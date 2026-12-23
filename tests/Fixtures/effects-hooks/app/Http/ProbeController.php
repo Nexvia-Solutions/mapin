@@ -2,6 +2,7 @@
 
 namespace HooksFixture\Http;
 
+use HooksFixture\Models\Account;
 use HooksFixture\Models\Entry;
 use HooksFixture\Models\Notice;
 use Illuminate\Http\Request;
@@ -84,6 +85,22 @@ class ProbeController
         abort_unless($request->b, 403);
         throw_if(! $request->c, new \RuntimeException('c'));
         $entry->delete();
+    }
+
+    public function savesForm(Entry $entry)
+    {
+        return view('hooks.probe.saves', ['entry' => $entry]);
+    }
+
+    public function saves(Request $request, Entry $entry)
+    {
+        Notice::create(['text' => 'opened']);
+        abort_unless($request->user(), 403);
+        abort_if($request->closed, 409);
+        $entry->update(['note' => 'checked']);
+        if ($request->kind === 'fee') {
+            Account::create(['name' => 'fee']);
+        }
     }
 
     public function branches(Request $request, Entry $entry)

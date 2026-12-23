@@ -8,6 +8,7 @@ use Illuminate\Console\Command;
 use Mapin\Mcp\Tools\EffectsTool;
 use Mapin\Query\GitStatus;
 use Mapin\Query\Query;
+use Mapin\Query\RouteEffects;
 use Mapin\Store\SqliteStore;
 
 final class EffectsCommand extends Command
@@ -75,13 +76,7 @@ final class EffectsCommand extends Command
             }
             $this->line(ucfirst($kind).':');
             foreach ($r[$kind] as $effect) {
-                $when = implode(' > ', array_map(static fn (array $c): string => $c['kind'].' '.$c['cond'], $effect['when']));
-                $more = array_filter([
-                    ($b = (int) ($effect['when_more'] ?? 0)) > 0 ? "+{$b} ".($b === 1 ? 'branch' : 'branches') : null,
-                    ($g = (int) ($effect['when_more_guards'] ?? 0)) > 0 ? "+{$g} ".($g === 1 ? 'check' : 'checks') : null,
-                ]);
-                $when = $more !== [] ? trim($when.' ('.implode(', ', $more).' not shown)') : ($when === '' ? 'always' : $when);
-                $this->line(sprintf('  %-60s %s   [%s:%s]', $describe($effect), $when, $effect['in'] ?? '', $effect['line'] ?? ''));
+                $this->line(sprintf('  %-60s %s   [%s:%s]', $describe($effect), RouteEffects::describeWhen($effect), $effect['in'] ?? '', $effect['line'] ?? ''));
             }
         }
         // What the walk did not follow, so a short list is not read as the whole story.

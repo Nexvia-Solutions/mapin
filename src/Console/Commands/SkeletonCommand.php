@@ -8,6 +8,7 @@ use Illuminate\Console\Command;
 use Mapin\Mcp\Tools\SkeletonTool;
 use Mapin\Query\GitStatus;
 use Mapin\Query\Query;
+use Mapin\Query\RouteEffects;
 use Mapin\Store\SqliteStore;
 
 final class SkeletonCommand extends Command
@@ -59,6 +60,19 @@ final class SkeletonCommand extends Command
         }
         foreach ($r['actions'] as $action) {
             $this->line(sprintf('  action %-28s %-7s -> %s', $action['label'] ?? $action['key'], $action['kind'], $action['route_name'] ?? $action['route'] ?? $action['path'] ?? '(nothing known)'));
+        }
+        // What a save does, in short: the writes, redirects and messages, each with when it runs.
+        foreach ($r['on_save'] as $save) {
+            $this->line('  save   '.$save['route'].(($save['possible'] ?? false) ? ' (possible)' : ''));
+            foreach ($save['writes'] as $write) {
+                $this->line(sprintf('    write    %-40s %s', $write['model'].' '.$write['op'], RouteEffects::describeWhen($write)));
+            }
+            foreach ($save['redirects'] as $redirect) {
+                $this->line(sprintf('    redirect %-40s %s', $redirect['to'], RouteEffects::describeWhen($redirect)));
+            }
+            foreach ($save['messages'] as $message) {
+                $this->line(sprintf('    message  %-40s %s', $message['kind'].': '.($message['text'] ?? '('.($message['source'] ?? '?').')'), RouteEffects::describeWhen($message)));
+            }
         }
         foreach ($r['limits'] as $limit) {
             $this->line("  limit  {$limit['kind']}: {$limit['detail']}");

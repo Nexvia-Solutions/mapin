@@ -321,8 +321,18 @@ final class ScreenSkeleton
             $effect['screen'] = $screens[$effect['to']]['key'];
             $effect['screen_title'] = $screens[$effect['to']]['title'];
         }
-        if ($effect['when'] === []) {
+        // Here `when` keeps only the branches; the guards before the effect are counted with the
+        // ones a cut left out. An effect with no `when` but a count runs after those checks, not
+        // always (RouteEffects::describeWhen() says it so).
+        $when = $effect['when'] ?? [];
+        $branches = array_values(array_filter($when, static fn (array $c): bool => ! ($c['guard'] ?? false)));
+        $effect['when'] = $branches;
+        $effect['when_more_guards'] = count($when) - count($branches) + (int) ($effect['when_more_guards'] ?? 0);
+        if ($branches === []) {
             unset($effect['when']);
+        }
+        if ($effect['when_more_guards'] === 0) {
+            unset($effect['when_more_guards']);
         }
 
         return $this->nonNull($effect);

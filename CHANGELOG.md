@@ -50,6 +50,12 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   (`mapin.effects.depth`): at 3, what the hooks of a write and the services they call write was
   cut off (a cash movement's commission, a receipt's cash entry). It costs about the same time per
   route; the answer is longer.
+- The skeleton's `on_save` keeps in `when` only the branches an effect is on, for every kind of
+  effect, and counts the guards before it in `when_more_guards`: the checks every save passes
+  doubled the section without saying when a write runs. An effect with no `when` but a count runs
+  after those checks, not always; the text outputs say `after 2 checks`, and only an effect with
+  nothing left out says `always`. The summary of `mapin:skeleton` prints the writes, redirects and
+  messages of each save route. `mapin:effects` keeps the guards (SPEC.md section 4.8).
 
 ### Fixed
 

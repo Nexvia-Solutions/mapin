@@ -21,7 +21,7 @@ final class EffectsTool implements ToolSpec
 
     public function description(): string
     {
-        return 'What happens when a route runs: the models and tables it writes, the events, jobs, listeners and observers it wakes, the mails, notifications and outbound HTTP calls, where it redirects and the messages the user reads after it. Each effect says the conditions it runs under (none means always) and where it is written. What a "what happens when you save" section is written from.';
+        return 'What happens when a route runs: the models and tables it writes, the events, jobs, listeners and observers it wakes, the mails, notifications and outbound HTTP calls, where it redirects and the messages the user reads after it. Each effect says the conditions it runs under and where it is written: `when` lists them, outermost first, the checks it passed marked `guard: true`; `when_more` counts branches left out (it may run on a branch not shown) and `when_more_guards` checks left out (it passed more checks). Only an effect with no `when` and neither count runs always. What a "what happens when you save" section is written from.';
     }
 
     public function arguments(): array

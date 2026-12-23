@@ -1158,7 +1158,8 @@ actions       key, kind, label, route, routes (when it goes to more than one), r
 connections   links_to, reached_from (screens, up to 50 each, and the totals)
 on_save       per route that changes data and that an action goes to: route, actions, and what it
               does (writes, tables, events, jobs, observers, mails, notifications, http, redirects,
-              messages), each with its conditions, without file, line or method (section 4.8)
+              messages), each with the branches it is on and the guards before it counted,
+              without file, line or method (section 4.8)
 limits        what could not be read: a view not found, an include with a computed name, a locale note
 fingerprint   skeleton, sections {screen, access, fields, actions, connections, on_save}
 ```
@@ -1432,10 +1433,21 @@ edge with four branches keeps the four. What is cut is not lost, and is counted 
 `when_more` is how many branches and `when_more_guards` how many guards were left out, on the edge
 or fact, and an effect's pair adds those of every edge on the way to its own cut. So `when_more`
 says the write may be on a branch not shown, and `when_more_guards` only that it passed more checks
-on the way. No `when`
+on the way. No `when` and neither count
 means it runs whenever the route does, as far as a static reading tells: an exception thrown before
 it by a method it calls (`$this->authorize()`, a `findOrFail()`), an `if` that only leaves on some
 of its paths, or a loop over nothing is not seen.
+
+**In the skeleton.** `on_save` keeps in `when` only the branches, for every kind of effect, and
+counts the guards in `when_more_guards`, those it took out and those a cut had left out already.
+So an effect with no `when` and a `when_more_guards` runs after those checks, never always, and
+only one with no `when`, no `when_more` and no `when_more_guards` runs always. The text outputs
+say it the same way, from `RouteEffects::describeWhen()`: `always`, `after 2 checks`, or the
+branches and what is not shown (`if $request->kind === 'fee' (+2 checks not shown)`).
+`mapin:effects` keeps the guards in `when`, the full answer for one route; the skeleton keeps a
+screen's sheet short, and a check every save passes (a permission, a validation that leaves) says
+little about when a write runs. The summary of `mapin:skeleton` prints the writes, redirects and
+messages of each save route with that text.
 
 **Grouping and order.** One entry per model and write, table and write, event, job, observer, class,
 client and verb, redirect target, and message. Effects rank by three counts, fewer first: the

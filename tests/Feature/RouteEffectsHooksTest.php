@@ -7,6 +7,7 @@ use HooksFixture\Http\ProbeController;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
+use Mapin\Query\RouteEffects;
 
 /*
  * Model hooks, the events a write fires and the columns it names (SPEC.md section 4.8). Invented
@@ -16,7 +17,8 @@ use Illuminate\Support\Facades\Route;
  */
 beforeEach(function () {
     File::copyDirectory(__DIR__.'/../Fixtures/effects-hooks/app', $this->app->basePath('app/HooksFixture'));
-    config(['mapin.paths' => ['app/HooksFixture']]);
+    File::copyDirectory(__DIR__.'/../Fixtures/effects-hooks/resources/views', $this->app->basePath('resources/views/hooks'));
+    config(['mapin.paths' => ['app/HooksFixture', 'resources/views/hooks']]);
 
     Route::post('/entries', [EntryController::class, 'store'])->name('entries.store');
     Route::put('/entries/{entry}', [EntryController::class, 'edit'])->name('entries.edit');
@@ -26,15 +28,17 @@ beforeEach(function () {
     Route::post('/accounts/{account}/bulk', [EntryController::class, 'bulk'])->name('entries.bulk');
     Route::delete('/entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
     Route::post('/entries/settle', [EntryController::class, 'settle'])->name('entries.settle');
-    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches'] as $probe) {
+    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches', 'saves'] as $probe) {
         Route::post('/probe/'.$probe.'/{entry}', [ProbeController::class, $probe])->name('probe.'.$probe);
     }
+    Route::get('/probe/saves/{entry}', [ProbeController::class, 'savesForm'])->name('probe.saves.form');
 
     Artisan::call('mapin:build', ['--full' => true]);
 });
 
 afterEach(function () {
     File::deleteDirectory($this->app->basePath('app/HooksFixture'));
+    File::deleteDirectory($this->app->basePath('resources/views/hooks'));
     @unlink(config('mapin.storage'));
 });
 
@@ -270,6 +274,41 @@ it('prints hooks, columns, quiet writes, when_more and the limits as text too', 
 
     expect($post)->toContain('Hooks:', 'HooksFixture\Models\Entry created -> method:HooksFixture\Models\Entry::boot:', 'Entry create [account_id, amount, kind]', 'Limits:', 'cycle: hook HooksFixture\Models\Entry created')
         ->and($quiet)->toContain('Entry saveQuietly (quiet) [note]');
+});
+
+it('keeps only the branches in a screen\'s on_save and counts the guards, so a guarded effect never reads as always', function () {
+    Artisan::call('mapin:skeleton', ['screen' => 'probe.saves.form', '--json' => true]);
+    $skeleton = json_decode(Artisan::output(), true)['result'];
+    $save = collect($skeleton['on_save'])->firstWhere('route', 'route:POST /probe/saves/{entry}');
+    $write = fn (string $model, string $op): array => collect($save['writes'])->first(fn (array $w): bool => $w['model'] === 'HooksFixture\\Models\\'.$model && $w['op'] === $op);
+
+    // Before the guards: no condition at all, so always. After them: no `when`, but the two guards
+    // counted. Inside an if after them: the branch, and the guards counted.
+    expect($write('Notice', 'create'))->not->toHaveKeys(['when', 'when_more_guards'])
+        ->and($write('Entry', 'update'))->not->toHaveKey('when')
+        ->and($write('Entry', 'update')['when_more_guards'])->toBe(2)
+        ->and($write('Account', 'create')['when'])->toBe([['kind' => 'if', 'cond' => "\$request->kind === 'fee'"]])
+        ->and($write('Account', 'create')['when_more_guards'])->toBe(2)
+        ->and(collect($skeleton['on_save'])->flatMap(fn (array $s): array => [...$s['writes'], ...$s['messages'], ...$s['redirects'], ...$s['observers']])
+            ->flatMap(fn (array $e): array => $e['when'] ?? [])->contains(fn (array $c): bool => $c['guard'] ?? false))->toBeFalse();
+
+    Artisan::call('mapin:skeleton', ['screen' => 'probe.saves.form']);
+    $text = Artisan::output();
+    $line = fn (string $what, string $when): string => sprintf('    write    %-40s %s', 'HooksFixture\\Models\\'.$what, $when);
+    expect($text)->toContain($line('Notice create', 'always'))
+        ->and($text)->toContain($line('Entry update', 'after 2 checks'))
+        ->and($text)->toContain($line('Account create', "if \$request->kind === 'fee' (+2 checks not shown)"));
+});
+
+it('says always only when nothing at all was left out of the conditions', function () {
+    $if = ['kind' => 'if', 'cond' => '$a'];
+
+    expect(RouteEffects::describeWhen(['when' => []]))->toBe('always')
+        ->and(RouteEffects::describeWhen(['when_more_guards' => 1]))->toBe('after 1 check')
+        ->and(RouteEffects::describeWhen(['when_more_guards' => 3]))->toBe('after 3 checks')
+        ->and(RouteEffects::describeWhen(['when' => [$if], 'when_more_guards' => 2]))->toBe('if $a (+2 checks not shown)')
+        ->and(RouteEffects::describeWhen(['when' => [$if], 'when_more' => 1, 'when_more_guards' => 1]))->toBe('if $a (+1 branch, +1 check not shown)')
+        ->and(RouteEffects::describeWhen(['when' => [$if]]))->toBe('if $a');
 });
 
 /** The line of the first line of a fixture file that contains $text. */

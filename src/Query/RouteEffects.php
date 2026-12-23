@@ -149,6 +149,30 @@ final class RouteEffects
     }
 
     /**
+     * The conditions of one effect as a line of text, for mapin:effects and mapin:skeleton: what
+     * `when` keeps, joined, and what it left out. With nothing kept and nothing left out it runs
+     * always; with nothing kept and only guards left out it runs after those checks, which is not
+     * always (the skeleton's on_save keeps only the branches and counts every guard).
+     *
+     * @param  array<string,mixed>  $effect
+     */
+    public static function describeWhen(array $effect): string
+    {
+        $kept = implode(' > ', array_map(static fn (array $c): string => $c['kind'].' '.$c['cond'], $effect['when'] ?? []));
+        $branches = (int) ($effect['when_more'] ?? 0);
+        $guards = (int) ($effect['when_more_guards'] ?? 0);
+        if ($kept === '' && $branches === 0) {
+            return $guards === 0 ? 'always' : "after {$guards} ".($guards === 1 ? 'check' : 'checks');
+        }
+        $more = array_filter([
+            $branches > 0 ? "+{$branches} ".($branches === 1 ? 'branch' : 'branches') : null,
+            $guards > 0 ? "+{$guards} ".($guards === 1 ? 'check' : 'checks') : null,
+        ]);
+
+        return trim($kept.($more !== [] ? ' ('.implode(', ', $more).' not shown)' : ''));
+    }
+
+    /**
      * The effects of one route, or null when the key is not a route of the graph.
      *
      * @return array<string,mixed>|null
