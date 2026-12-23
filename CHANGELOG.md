@@ -38,9 +38,10 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   before by another way (the hook calls back the service method that saved), and what the depth
   left out.
 - A screen's `on_save` lists the hooks each save runs, as which event of which model
-  (`{model, event}`, up to 8 with `hooks_total`), and what the walk did not follow, as counts
-  (`limits`: `calls_not_followed`, `not_followed`, `cycles`). A sheet of a screen that gets them
-  sees its fingerprint change once.
+  (`{model, event}`, up to 8 with `hooks_total`), and what the walk did not follow (`limits`:
+  `calls_not_followed: true` when calls past the depth were left, so a new call down there does not
+  move the fingerprint; `mapin:effects` has the count; and the counts `not_followed` and `cycles`).
+  A sheet of a screen that gets them sees its fingerprint change once.
 - `mapin:effects` without `--json` prints the hooks, each write's columns and `(quiet)`, the
   conditions an effect lost (`(+1 branch, +2 checks not shown)`) and the limits, not only the JSON
   does.

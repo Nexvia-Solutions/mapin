@@ -336,6 +336,17 @@ it('lists in a screen\'s on_save the hooks a save runs and what the walk did not
         ->and(collect($post['hooks'])->every(fn (array $h): bool => array_keys($h) === ['model', 'event']))->toBeTrue()
         ->and($post['limits'])->toBe(['cycles' => 2])
         ->and($skeleton['fingerprint']['sections'])->toHaveKey('on_save');
+
+    // Only the handler: the call to Ledger::record() is left past the depth. The sheet says only
+    // that (the count moves with any new call down there); mapin:effects has how many.
+    config(['mapin.effects.depth' => 0]);
+    Artisan::call('mapin:skeleton', ['screen' => 'entries.create', '--json' => true]);
+    $short = collect(json_decode(Artisan::output(), true)['result']['on_save'])->firstWhere('route', 'route:POST /entries/post');
+    Artisan::call('mapin:effects', ['route' => 'POST /entries/post', '--depth' => 0, '--json' => true]);
+    $depth = collect(json_decode(Artisan::output(), true)['result']['limits'])->firstWhere('kind', 'depth');
+
+    expect($short['limits']['calls_not_followed'])->toBeTrue()
+        ->and($depth['calls_not_followed'])->toBeInt()->toBeGreaterThan(0);
 });
 
 /** The line of the first line of a fixture file that contains $text. */

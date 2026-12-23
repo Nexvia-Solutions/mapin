@@ -1466,10 +1466,11 @@ whatever the checks. The skeleton
 lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and leaves out `in`,
 `line`, `depth` and `places`, so moving code around does not make a sheet stale. Its `hooks` say
 only which event of which model (`{model, event}`, once each, same cap), not where the hook is
-written nor the conditions of the write that fires it; its `limits` are counts, and only when the
-walk left something out: `calls_not_followed` (calls past the depth), `not_followed` (hooks,
-observers and listeners the depth left out) and `cycles` (places where a hook, observer or listener
-came back into itself). The skeleton's `schema_version` is 2.
+written nor the conditions of the write that fires it; its `limits` say, only when the walk left
+something out, `calls_not_followed: true` when there are calls past the depth (`mapin:effects` has
+how many: the count moves with any new call down there, and the sheet would go stale with it),
+and the counts `not_followed` (hooks, observers and listeners the depth left out) and `cycles`
+(places where a hook, observer or listener came back into itself). The skeleton's `schema_version` is 2.
 
 **What the build stores for it.** A `--full` build once to have it everywhere:
 

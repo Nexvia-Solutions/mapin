@@ -348,12 +348,13 @@ final class ScreenSkeleton
     }
 
     /**
-     * What the walk of a route did not follow, in counts: the calls past the depth, the hooks,
-     * observers and listeners the depth left out, and the cycles it read once. Nothing when it
-     * followed everything.
+     * What the walk of a route did not follow: `true` when there are calls past the depth (their
+     * count moves with any new call down there, and `mapin:effects` has it), and counts of the
+     * hooks, observers and listeners the depth left out and of the cycles it read once. Nothing
+     * when it followed everything.
      *
      * @param  array<int, array<string,mixed>>  $limits  RouteEffects' `limits`
-     * @return array{calls_not_followed?: int, not_followed?: int, cycles?: int}
+     * @return array{calls_not_followed?: true, not_followed?: int, cycles?: int}
      */
     private static function limitCounts(array $limits): array
     {
@@ -368,7 +369,7 @@ final class ScreenSkeleton
         }
 
         return array_filter([
-            'calls_not_followed' => (int) ($depth['calls_not_followed'] ?? 0),
+            'calls_not_followed' => ((int) ($depth['calls_not_followed'] ?? 0)) > 0 ? true : null,
             'not_followed' => count((array) ($depth['not_followed'] ?? [])),
             'cycles' => $cycles,
         ]);
