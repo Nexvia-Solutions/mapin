@@ -425,7 +425,10 @@ final class JsxTree
 
     /**
      * The values after an `if`: one both branches keep stays as it was; one a branch replaced is
-     * held only under the other branch's test.
+     * held only under the other branch's test, plus whatever that branch added to it (a nested
+     * `if` that left it in place only when its own test failed). A value both keep loses what
+     * either branch added: it holds when neither nested test replaced it, which a list of
+     * conditions that must all hold cannot say (SPEC.md section 4.4.1).
      *
      * @param  array<int, array{0: N\Node, 1: string[]}>  $before
      * @param  ?array<int, array{0: N\Node, 1: string[]}>  $then  null when the test is known false
@@ -437,19 +440,27 @@ final class JsxTree
         if ($then === null || $else === null) {
             return $then ?? $else ?? $before;
         }
-        $ids = static fn (array $list): array => array_flip(array_map(static fn (array $v): int => spl_object_id($v[0]), $list));
-        $inThen = $ids($then);
-        $inElse = $ids($else);
-        $old = $ids($before);
+        // The conditions each value left a branch with, the first time it is listed there.
+        $condsIn = static function (array $list): array {
+            $out = [];
+            foreach ($list as [$value, $valueConds]) {
+                $out[spl_object_id($value)] ??= $valueConds;
+            }
+
+            return $out;
+        };
+        $inThen = $condsIn($then);
+        $inElse = $condsIn($else);
+        $old = $condsIn($before);
         $out = [];
         foreach ($before as [$value, $valueConds]) {
             $id = spl_object_id($value);
             if (isset($inThen[$id], $inElse[$id])) {
                 $out[] = [$value, $valueConds];
             } elseif (isset($inThen[$id])) {
-                $out[] = [$value, [...$valueConds, $test]];
+                $out[] = [$value, [...$valueConds, $test, ...array_slice($inThen[$id], count($valueConds))]];
             } elseif (isset($inElse[$id])) {
-                $out[] = [$value, [...$valueConds, '!('.$test.')']];
+                $out[] = [$value, [...$valueConds, '!('.$test.')', ...array_slice($inElse[$id], count($valueConds))]];
             }
         }
         foreach ([...$then, ...$else] as $entry) {

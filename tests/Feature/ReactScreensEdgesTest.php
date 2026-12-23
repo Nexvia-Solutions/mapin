@@ -220,6 +220,31 @@ JSX);
         ->and($shown['Memo'])->toBe([]);
 });
 
+it('keeps the conditions a nested if adds to a value one branch leaves as it was', function () {
+    $skeleton = edgeScreen(<<<'JSX'
+export default function PlantList() {
+    const [x, setX] = useState(false);
+    const [y, setY] = useState(false);
+    let c = <button type="button">Kept</button>;
+    if (x) {
+        if (y) c = <button type="button">Nested</button>;
+    } else {
+        c = <button type="button">Other</button>;
+    }
+    return (<div>{c}</div>);
+}
+JSX);
+
+    $shown = [];
+    foreach ($skeleton['actions'] as $action) {
+        $shown[$action['label']] = $action['shown_when'] ?? [];
+    }
+
+    expect($shown['Kept'] ?? null)->toBe(['x', '!(y)'])
+        ->and($shown['Nested'] ?? null)->toBe(['x', 'y'])
+        ->and($shown['Other'] ?? null)->toBe(['!(x)']);
+});
+
 it('takes every value a reassigned let holds in front of a URL, as possible', function () {
     $skeleton = edgeScreen(<<<'JSX'
 let base = '/nowhere';
