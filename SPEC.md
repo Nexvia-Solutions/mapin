@@ -1231,8 +1231,11 @@ literal segment (an optional one, one or none) and the other segments are equal.
 URL as it is always wins, so `/books/featured` stays that page when it is a route. Among several
 routes, those of the call's verb come first, then the one with the most literal segments. A route
 made only of parameters (`/{slug}`, `/{tenant}/{page}`) is left out, since it would take every URL
-the application does not have. A `where()` constraint on a parameter is not read, so `/books/abc`
-matches `/books/{book}` even when the route only takes numbers.
+the application does not have. A last segment that ends like a file name (a dot, a letter and up to
+seven letters or digits: `logo.png`, `list.json`) is not taken by a parameter, so
+`/books/logo.png` does not match `/books/{book}`; a route that writes the extension
+(`/exports/{name}.json`) does take it. A `where()` constraint on a parameter is not read, so
+`/books/abc` matches `/books/{book}` even when the route only takes numbers.
 
 More than one candidate is an `unresolved` row of kind `requests` with every candidate; no
 candidate is nothing.

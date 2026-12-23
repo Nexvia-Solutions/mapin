@@ -29,6 +29,7 @@ beforeEach(function () {
     Route::post('/books/{book}/cover', [BookController::class, 'store']);
     Route::get('/books/{book}/pages/{page}', [DashboardController::class, 'index']);
     Route::get('/settings/general', [DashboardController::class, 'index']);
+    Route::get('/exports/{name}.json', [DashboardController::class, 'index']);
     // Takes any one-segment URL: a route made only of parameters says nothing about a call.
     Route::get('/{slug}', [DashboardController::class, 'index']);
     $this->app->bind(PricingEngine::class, StandardPricingEngine::class);
@@ -74,4 +75,11 @@ it('links nothing where no route takes the URL, and never a route made only of p
     expect($requests)->not->toHaveKey(28)
         ->and($requests)->not->toHaveKey(32)
         ->and($requests)->not->toHaveKey(36);
+});
+
+it('never lets a parameter take a last segment that ends like a file, unless the route writes the extension', function () {
+    $requests = jsLiteralRequests();
+
+    expect($requests)->not->toHaveKey(40)
+        ->and($requests[44] ?? null)->toBe('route:GET /exports/{name}.json');
 });

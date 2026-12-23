@@ -10,8 +10,9 @@ All notable changes to this project are documented here. Format loosely follows
 - A JS call to a literal URL with an id in it (`axios.delete('/books/5')`) matched no route, since a
   literal segment never stood for a parameter. It now matches the route that takes it as a
   parameter (`DELETE /books/{book}`), by verb first and then the route with the most literal
-  segments; a route at the URL as it is always wins, and a route made only of parameters
-  (`/{slug}`) is never matched this way (SPEC.md section 4.7). A graph built before gets the new
+  segments; a route at the URL as it is always wins, a route made only of parameters
+  (`/{slug}`) is never matched this way, and a last segment that ends like a file name
+  (`/books/logo.png`) is only taken by a route that writes the extension (SPEC.md section 4.7). A graph built before gets the new
   `requests` edges with one `--full`.
 
 ## [0.7.1] - 2026-12-22

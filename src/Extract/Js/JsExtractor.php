@@ -36,12 +36,15 @@ final class JsExtractor
 {
     private const CLIENT_VERBS = 'get|post|put|patch|delete|head|request';
 
+    /** A last URL segment that ends like a file name: a dot, a letter, then up to seven letters or digits. */
+    private const FILE_SEGMENT = '#/[^/]*\.[A-Za-z][A-Za-z0-9]{0,7}$#';
+
     private ?JsModules $modules = null;
 
     /** @var array<string, array<int, array{key: string, verb: string}>>|null routes by shape, read once per build */
     private ?array $routesByShape = null;
 
-    /** @var array<int, array{key: string, verbs: string[], pattern: string, literals: int}>|null routes that take a parameter, read once per build */
+    /** @var array<int, array{key: string, verbs: string[], pattern: string, literals: int, last_parameter: bool}>|null routes that take a parameter, read once per build */
     private ?array $routePatterns = null;
 
     public function requiresBoot(): bool
@@ -138,15 +141,21 @@ final class JsExtractor
      * literal segment (an optional one, for none), the other segments are equal. Among
      * several, the route of the call's verb first, then the one with the most literal segments; a
      * tie is an ambiguity. A route made only of parameters (`/{slug}`) is left out, since it would
-     * take any URL. A `where()` constraint on the parameter is not read.
+     * take any URL. A last segment that ends like a file (`logo.png`, `list.json`) is not taken by a
+     * parameter, only by a route that writes the extension (`/exports/{name}.json`). A `where()`
+     * constraint on the parameter is not read.
      *
      * @return string|string[]|null
      */
     private function matchParameters(string $url, ?string $verb, SqliteStore $store): string|array|null
     {
         $path = '/'.trim((string) preg_replace('/[?#].*$/s', '', $url), '/');
+        $file = preg_match(self::FILE_SEGMENT, $path) === 1;
         $matching = [];
         foreach ($this->routePatterns($store) as $route) {
+            if ($file && $route['last_parameter']) {
+                continue;
+            }
             if (preg_match($route['pattern'], $path) === 1) {
                 $matching[] = $route;
             }
@@ -166,7 +175,7 @@ final class JsExtractor
         return count($best) === 1 ? $best[0]['key'] : array_column($best, 'key');
     }
 
-    /** @return array<int, array{key: string, verbs: string[], pattern: string, literals: int}> the routes with at least one parameter and one literal segment */
+    /** @return array<int, array{key: string, verbs: string[], pattern: string, literals: int, last_parameter: bool}> the routes with at least one parameter and one literal segment */
     private function routePatterns(SqliteStore $store): array
     {
         if ($this->routePatterns !== null) {
@@ -181,13 +190,17 @@ final class JsExtractor
             $regex = '';
             $literals = 0;
             $parameters = 0;
+            $lastParameter = false;
             foreach (explode('/', trim($m[2], '/')) as $segment) {
+                $lastParameter = false;
                 if (preg_match('/^\{[^}]+\?\}$/', $segment) === 1) {
                     $regex .= '(?:/[^/]+)?';
                     $parameters++;
+                    $lastParameter = true;
                 } elseif (preg_match('/^\{[^}]+\}$/', $segment) === 1) {
                     $regex .= '/[^/]+';
                     $parameters++;
+                    $lastParameter = true;
                 } elseif (str_contains($segment, '{')) {
                     $parts = preg_split('/\{[^}]+\}/', $segment) ?: [$segment];
                     $regex .= '/'.implode('[^/]+', array_map(static fn (string $p): string => preg_quote($p, '#'), $parts));
@@ -198,7 +211,7 @@ final class JsExtractor
                 }
             }
             if ($parameters > 0 && $literals > 0) {
-                $this->routePatterns[] = ['key' => (string) $key, 'verbs' => explode('|', $m[1]), 'pattern' => '#^'.$regex.'$#', 'literals' => $literals];
+                $this->routePatterns[] = ['key' => (string) $key, 'verbs' => explode('|', $m[1]), 'pattern' => '#^'.$regex.'$#', 'literals' => $literals, 'last_parameter' => $lastParameter];
             }
         }
 

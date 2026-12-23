@@ -35,3 +35,11 @@ export function unknownBookPart() {
 export function anyPage() {
     return axios.get('/garden');
 }
+
+export function bookLogo() {
+    return axios.get('/books/logo.png');
+}
+
+export function exportList() {
+    return axios.get('/exports/list.json');
+}
