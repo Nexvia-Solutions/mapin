@@ -1242,6 +1242,12 @@ candidate is nothing.
 The edge meta keeps `verb` (when known), `url` as matched, and `source`, the argument as written,
 when it was not a plain literal.
 
+**Test files.** A call in a JS test file is a test's, not a request of the application, and gets
+no `requests` edge (nor an `unresolved` row). The file is still read. Which files are tests is
+`mapin.js.test_files`, `fnmatch` patterns on the path from the project root where `*` also
+crosses folders: `*.test.*`, `*.spec.*` and `*__tests__/*` by default; an empty list reads the
+calls of every JS file. A change there needs `--full`.
+
 **Limits.** A URL that arrives from outside the file (a prop, a `data-*` attribute, a function
 parameter, a value from the server) is state flow and is not followed. A module re-exporting a
 client is read when the importing file is; changing only the client's module needs `--full` for

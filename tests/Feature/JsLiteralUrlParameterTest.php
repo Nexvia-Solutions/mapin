@@ -83,3 +83,20 @@ it('never lets a parameter take a last segment that ends like a file, unless the
     expect($requests)->not->toHaveKey(40)
         ->and($requests[44] ?? null)->toBe('route:GET /exports/{name}.json');
 });
+
+it('gives no request to the calls of a JS test file, unless the list of test files is emptied', function () {
+    // A fresh store each time: a full build replaces the file, and an open connection keeps the old one.
+    $from = static fn (string $file): int => (int) (new SqliteStore(config('mapin.storage')))->pdo()->query(
+        "SELECT COUNT(*) FROM edges JOIN nodes f ON f.id = edges.from_id WHERE edges.type = 'requests' AND f.key = 'file:resources/js/{$file}'",
+    )->fetchColumn();
+
+    expect((new SqliteStore(config('mapin.storage')))->findNodeByKey('file:resources/js/ids.test.js'))->not->toBeNull()
+        ->and($from('ids.test.js'))->toBe(0)
+        ->and($from('__tests__/books.js'))->toBe(0);
+
+    config(['mapin.js.test_files' => []]);
+    Artisan::call('mapin:build', ['--full' => true]);
+
+    expect($from('ids.test.js'))->toBe(1)
+        ->and($from('__tests__/books.js'))->toBe(1);
+});

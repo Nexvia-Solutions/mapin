@@ -39,6 +39,9 @@ final class JsExtractor
     /** A last URL segment that ends like a file name: a dot, a letter, then up to seven letters or digits. */
     private const FILE_SEGMENT = '#/[^/]*\.[A-Za-z][A-Za-z0-9]{0,7}$#';
 
+    /** Where a project keeps the tests of its JavaScript: their calls are not the application's. */
+    public const TEST_FILES = ['*.test.*', '*.spec.*', '*__tests__/*'];
+
     private ?JsModules $modules = null;
 
     /** @var array<string, array<int, array{key: string, verb: string}>>|null routes by shape, read once per build */
@@ -46,6 +49,13 @@ final class JsExtractor
 
     /** @var array<int, array{key: string, verbs: string[], pattern: string, literals: int, last_parameter: bool}>|null routes that take a parameter, read once per build */
     private ?array $routePatterns = null;
+
+    /**
+     * @param  string[]  $testFiles  patterns (`fnmatch`, where `*` also crosses folders) on the path from
+     *                               the project root of the JS files whose HTTP calls are a test's, not
+     *                               requests of the application: they get no `requests` edge
+     */
+    public function __construct(private readonly array $testFiles = self::TEST_FILES) {}
 
     public function requiresBoot(): bool
     {
@@ -86,6 +96,9 @@ final class JsExtractor
         $fileKey = Key::file($path);
         $edges = [];
         $unresolved = [];
+        if ($this->isTest($path)) {
+            return ['edges' => [], 'unresolved' => []];
+        }
 
         foreach ($calls as $call) {
             $meta = array_filter([
@@ -104,6 +117,17 @@ final class JsExtractor
         }
 
         return ['edges' => $edges, 'unresolved' => $unresolved];
+    }
+
+    private function isTest(string $path): bool
+    {
+        foreach ($this->testFiles as $pattern) {
+            if (fnmatch($pattern, $path)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

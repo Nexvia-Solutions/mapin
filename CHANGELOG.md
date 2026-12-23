@@ -5,6 +5,12 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Changed
+
+- An HTTP call in a JS test file (`*.test.*`, `*.spec.*`, a `__tests__` folder) is no longer a
+  `requests` edge of the application. The list is `mapin.js.test_files`; an empty list reads the
+  calls of every JS file, as before. Needs one `--full` (SPEC.md section 4.7).
+
 ### Fixed
 
 - A JS call to a literal URL with an id in it (`axios.delete('/books/5')`) matched no route, since a

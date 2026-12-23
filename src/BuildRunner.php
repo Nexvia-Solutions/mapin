@@ -56,7 +56,7 @@ final class BuildRunner
      *                                        bin/benchmark, with no Laravel application booted)
      * @param  MenuProvider[]  $menuProviders  the host's menu, if it registered any (SPEC.md section 4.3)
      * @param  AccessProvider[]|null  $accessProviders  null means the generic one (middleware `can:` and `permission:`)
-     * @param  array<string,mixed>  $functionalOptions  `authorization` (SPEC.md section 4.4: the calls a host declares as access checks, its middleware classification and the handler depth), plus `locale`, `components` and `help_attributes` of the field reader (SPEC.md 4.4)
+     * @param  array<string,mixed>  $functionalOptions  `authorization` (SPEC.md section 4.4: the calls a host declares as access checks, its middleware classification and the handler depth), plus `locale`, `components` and `help_attributes` of the field reader (SPEC.md 4.4), and `js_test_files` (SPEC.md 4.7)
      */
     public function run(
         string $root,
@@ -241,7 +241,7 @@ final class BuildRunner
         // a link to another markdown file in this same batch needs that file's own doc node to
         // already exist by the time links are resolved in pass 2, not just be about to.
         $markdownExtractor = new MarkdownExtractor;
-        $jsExtractor = new JsExtractor;
+        $jsExtractor = new JsExtractor((array) ($functional[2]['js_test_files'] ?? JsExtractor::TEST_FILES));
         /** @var array<string, array<int, array{level: int, title: string, anchor: string, line: int, text: string}>> $markdownSectionsByFile */
         $markdownSectionsByFile = [];
         /** @var array<string, array<int, array{verb: ?string, url: string, runtime: int, line: int, source: ?string}>> $jsCallsByFile */
