@@ -198,3 +198,34 @@ it('marks what runs inside withoutEvents() as quiet, whatever the number of cond
         });
         PHP))->toBe(['deep' => 'quiet withoutEvents > loop $items > if $a > if $b']);
 });
+
+it('cuts the guards before the branch a call is on', function () {
+    expect(conditionsIn(<<<'PHP'
+        if ($a === 'transfer') {
+            if (! $b) {
+                return;
+            }
+            if ($items) {
+                return;
+            }
+            try {
+                if ($a > 2) {
+                    return;
+                }
+                mark('transfer-write');
+            } finally {
+            }
+        }
+        PHP))->toBe(['transfer-write' => "if \$a === 'transfer' > else \$items > else \$a > 2"]);
+});
+
+it('marks a guard, and fits conditions with guards cut first and quiet kept', function () {
+    $if = ['kind' => 'if', 'cond' => '$a'];
+    $loop = ['kind' => 'loop', 'cond' => '$items'];
+    $guard = static fn (string $cond): array => ['kind' => 'else', 'cond' => $cond, 'guard' => true];
+    $quiet = ['kind' => 'quiet', 'cond' => 'withoutEvents'];
+
+    expect(ControlFlow::fit([$guard('$x'), $if, $guard('$y'), $loop, $guard('$z')], 3))->toBe([[$if, $loop, $guard('$z')], 2])
+        ->and(ControlFlow::fit([$quiet, $if, $loop, ['kind' => 'if', 'cond' => '$b'], ['kind' => 'case', 'cond' => '1']], 3, 'outer'))
+        ->toBe([[$quiet, $if, $loop, ['kind' => 'if', 'cond' => '$b']], 1]);
+});

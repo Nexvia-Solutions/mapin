@@ -6,6 +6,7 @@ namespace Mapin\Query;
 
 use Mapin\Functional\Surface\Text;
 use Mapin\Functional\Translation\Translations;
+use Mapin\Resolve\ControlFlow;
 use Mapin\Resolve\EloquentWrites;
 use Mapin\Store\SqliteStore;
 
@@ -46,7 +47,10 @@ final class RouteEffects
     /** Eloquent and query-builder methods that write (EloquentWrites::WRITES). */
     public const WRITES = EloquentWrites::WRITES;
 
-    /** The most conditions an effect shows, outermost first; `when_more` says how many were left out. */
+    /**
+     * The most conditions an effect shows, outermost first; `when_more` says how many were left out.
+     * Guards go first, then the innermost (ControlFlow::fit()).
+     */
     private const MAX_CONDITIONS = 4;
 
     /**
@@ -242,9 +246,9 @@ final class RouteEffects
             usort($list, static fn (array $a, array $b): int => [count($a['when']), $a['depth']] <=> [count($b['when']), $b['depth']]);
             $list = array_values(array_map(static function (array $e): array {
                 unset($e['follow']);
-                if (count($e['when']) > self::MAX_CONDITIONS) {
-                    $e['when_more'] = count($e['when']) - self::MAX_CONDITIONS;
-                    $e['when'] = array_slice($e['when'], 0, self::MAX_CONDITIONS);
+                [$e['when'], $cut] = ControlFlow::fit($e['when'], self::MAX_CONDITIONS, 'outer');
+                if ($cut > 0) {
+                    $e['when_more'] = $cut;
                 }
 
                 return $e;

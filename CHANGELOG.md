@@ -33,7 +33,8 @@ All notable changes to this project are documented here. Format loosely follows
 - What runs after an `if` that always leaves (`return`, `throw`, `exit`, `abort()`, `continue`,
   `break`) carries the negated condition instead of reading as "always": the rest of
   `if ($transfer) { ...; return; }` runs under `else $transfer`, and after `if (! $order) return;`
-  under `if $order`.
+  under `if $order`. These conditions are marked `guard: true` and are the first to go when an
+  edge or an effect has more than it shows, so the branch a write is on stays.
 
 Needs one `--full` to have `via`, `columns`, `hooks` and the new conditions everywhere (SPEC.md
 section 4.8).

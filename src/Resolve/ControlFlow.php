@@ -73,15 +73,44 @@ final class ControlFlow
             }
         }
 
-        return [...$quiet, ...array_slice(array_reverse($found), -self::MAX)];
+        return self::fit([...$quiet, ...array_reverse($found)], self::MAX)[0];
+    }
+
+    /**
+     * Conditions cut to `$max`, outermost first. A guard (what an earlier `if` that leaves says) is
+     * cut first, the outermost one before the others: the branch, case, catch or loop a call is on
+     * says more about when it runs than a check it passed on the way. `quiet` is never cut. If there
+     * are still too many, `$keep` says which end stays, the innermost or the outermost.
+     *
+     * @param  array<int, array{kind: string, cond: string, guard?: true}>  $conditions  outermost first
+     * @return array{0: list<array{kind: string, cond: string, guard?: true}>, 1: int} what is kept, and how many were cut
+     */
+    public static function fit(array $conditions, int $max, string $keep = 'inner'): array
+    {
+        $quiet = array_values(array_filter($conditions, static fn (array $c): bool => $c['kind'] === 'quiet'));
+        $rest = array_values(array_filter($conditions, static fn (array $c): bool => $c['kind'] !== 'quiet'));
+        $cut = 0;
+        while (count($rest) > $max) {
+            $at = null;
+            foreach ($rest as $i => $condition) {
+                if ($condition['guard'] ?? false) {
+                    $at = $i;
+                    break;
+                }
+            }
+            array_splice($rest, $at ?? ($keep === 'inner' ? 0 : count($rest) - 1), 1);
+            $cut++;
+        }
+
+        return [[...$quiet, ...$rest], $cut];
     }
 
     /**
      * What the `if`s before `$child` in the same block say about it, when they always leave: the
      * rest of the block only runs when they did not. Innermost first, like conditions() collects:
-     * the last `if` before the child comes first.
+     * the last `if` before the child comes first. Each is marked `guard`.
      *
-     * @return array<int, array{kind: string, cond: string}>
+     * @return array<int, array{kind: string, cond: string, guard: true}>
      */
     private static function leftBefore(Node $node, Node $child): array
     {
@@ -105,10 +134,10 @@ final class ControlFlow
                     continue;
                 }
                 foreach (array_reverse($branches) as $cond) {
-                    $found[] = self::negated($cond);
+                    $found[] = [...self::negated($cond), 'guard' => true];
                 }
             } elseif (! $thenLeaves && $elseLeaves && $before->elseifs === []) {
-                $found[] = self::make('if', $before->cond);
+                $found[] = [...self::make('if', $before->cond), 'guard' => true];
             }
         }
 

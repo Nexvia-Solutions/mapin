@@ -1312,8 +1312,11 @@ condition, or `if` and what a `!` negated (`if (! $order) return;` leaves `if $o
 branch of an `elseif` chain that leaves adds its own, and an `if` whose `else` leaves gives `if`. A
 closure given to `withoutEvents()` is `quiet`, kept whatever the number of conditions. A `try`, a
 `finally` and a closure given to anything else (`DB::transaction()`, a lock) are transparent. At
-most 3 conditions per edge (the innermost; `quiet` aside) and 4 per effect (`when_more` counts the
-rest), each printed on one line and cut at 80 characters. No `when` means it runs whenever the
+most 3 conditions per edge (the innermost; `quiet` aside) and 4 per effect (the outermost;
+`when_more` counts the rest), each printed on one line and cut at 80 characters. What an earlier
+`if` that leaves says is marked `guard: true` and is cut first, the outermost guard before the
+others: the branch, case, catch or loop a write is on says more about when it runs than a check it
+passed on the way. No `when` means it runs whenever the
 route does, as far as a static reading tells: an exception thrown before it by a method it calls, an
 `if` that only leaves on some of its paths, or a loop over nothing is not seen.
 
