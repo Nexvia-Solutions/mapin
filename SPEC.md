@@ -1304,12 +1304,30 @@ conditions the verb is unknown.
 route with that URI whatever the verb. A URL with runtime parts matches by shape: every route
 parameter and every runtime part are written `{}` (`RouteShape`), the verb first, then the only
 route of that shape. A runtime part never stands for a literal segment, so
-`` `/settings/${tab}` `` matches neither `/settings/general` nor `/settings/billing`; nor does a
-literal segment stand for a parameter, so `/books/5` does not match `/books/{book}` (a static file
-or a catch-all route would otherwise catch every unknown URL). More than one
-candidate is an `unresolved` row of kind `requests` with every candidate; no candidate is nothing.
+`` `/settings/${tab}` `` matches neither `/settings/general` nor `/settings/billing`.
+
+A URL without runtime parts that no route has as it is can still be one a route takes as a
+parameter: `axios.delete('/books/5')` is `DELETE /books/{book}`. Each parameter segment takes one
+literal segment (an optional one, one or none) and the other segments are equal. The route at the
+URL as it is always wins, so `/books/featured` stays that page when it is a route. Among several
+routes, those of the call's verb come first, then the one with the most literal segments. A route
+made only of parameters (`/{slug}`, `/{tenant}/{page}`) is left out, since it would take every URL
+the application does not have. A last segment that ends like a file name (a dot, a letter and up to
+seven letters or digits: `logo.png`, `list.json`) is not taken by a parameter, so
+`/books/logo.png` does not match `/books/{book}`; a route that writes the extension
+(`/exports/{name}.json`) does take it. A `where()` constraint on a parameter is not read, so
+`/books/abc` matches `/books/{book}` even when the route only takes numbers.
+
+More than one candidate is an `unresolved` row of kind `requests` with every candidate; no
+candidate is nothing.
 The edge meta keeps `verb` (when known), `url` as matched, and `source`, the argument as written,
 when it was not a plain literal.
+
+**Test files.** A call in a JS test file is a test's, not a request of the application, and gets
+no `requests` edge (nor an `unresolved` row). The file is still read. Which files are tests is
+`mapin.js.test_files`, `fnmatch` patterns on the path from the project root where `*` also
+crosses folders: `*.test.*`, `*.spec.*` and `*__tests__/*` by default; an empty list reads the
+calls of every JS file. A change there needs `--full`.
 
 **Limits.** A URL that arrives from outside the file (a prop, a `data-*` attribute, a function
 parameter, a value from the server) is state flow and is not followed. A module re-exporting a

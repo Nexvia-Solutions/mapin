@@ -9,6 +9,7 @@ use Illuminate\Container\Container;
 use Mapin\BuildRunner;
 use Mapin\Extract\Blade\ViewRoots;
 use Mapin\Extract\Contracts\ExtractionContext;
+use Mapin\Extract\Js\JsExtractor;
 use Mapin\Extract\Js\TypeStripper;
 use Mapin\Functional\DeclaredAccessProvider;
 use Mapin\Functional\DeclaredMenuProvider;
@@ -106,7 +107,9 @@ final class BuildCommand extends Command
                 'components' => (array) config('mapin.functional.components', []),
                 'help_attributes' => (array) config('mapin.functional.help_attributes', ['data-help', 'data-ayuda']),
                 'scripts' => (array) config('mapin.functional.scripts', []),
-            ], static fn ($v): bool => $v !== null && $v !== []),
+            ], static fn ($v): bool => $v !== null && $v !== [])
+                // Outside the filter: an empty list is a choice (read the calls of every JS file).
+                + ['js_test_files' => (array) config('mapin.js.test_files', JsExtractor::TEST_FILES)],
         );
 
         if ($this->option('json')) {

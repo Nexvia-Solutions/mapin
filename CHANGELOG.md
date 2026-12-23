@@ -18,11 +18,29 @@ All notable changes to this project are documented here. Format loosely follows
 - A request whose URL starts with a value the file does not know (`` `${apiPrefix}/orders` ``, `provider.ordersUrl`) is kept on the file node as `js.prefixed_requests`, for a caller that knows the value. A graph built by an earlier version gets them on its JavaScript files with one `--full`.
 - Tests (`*.test.*`, `*.spec.*`, `test/`, `tests/`, `__tests__/` ...) are marked, and `callers` and `impact` leave them out unless `--include-tests` (`include_tests` over MCP) asks for them. `impact` has a `functions` group, and on a JS file it starts from what the file declares, so it lists who calls into the module and not only who imports it.
 
+### Changed
+
+- An HTTP call in a JS test file (`*.test.*`, `*.spec.*`, a `__tests__` folder) is no longer a
+  `requests` edge of the application. The list is `mapin.js.test_files`; an empty list reads the
+  calls of every JS file, as before. Needs one `--full` (SPEC.md section 4.7).
+
 ### Fixed
 
 - A view that names a script only in a comment (`{{-- drawn by OrderList.jsx --}}`, `// as in OrderList.jsx`) no longer gets the limit "the view loads OrderList.jsx: what that script draws is not read", nor that script's screen drawn into it.
 - A screen's `connections` missed every plain link of its Blade views (`<a href="{{ route('orders.index') }}">`): the link is stored from the view's file node and the skeleton looked for it from the view node, so `links_to` and `reached_from` only had the screens a button or a form goes to. They have the links too now, as SPEC.md section 4.5 says. Each skeleton with such a link gets a new fingerprint.
 - `mapin:install-hooks` run in a linked worktree wrote its hooks to `.git/worktrees/<name>/hooks`, which git never runs, so the graph silently stopped updating. It now asks git where the hooks go (`--git-path hooks`), which also follows `core.hooksPath`.
+- A JS call to a literal URL with an id in it (`axios.delete('/books/5')`) matched no route, since a
+  literal segment never stood for a parameter. It now matches the route that takes it as a
+  parameter (`DELETE /books/{book}`), by verb first and then the route with the most literal
+  segments; a route at the URL as it is always wins, a route made only of parameters
+  (`/{slug}`) is never matched this way, and a last segment that ends like a file name
+  (`/books/logo.png`) is only taken by a route that writes the extension (SPEC.md section 4.7). A graph built before gets the new
+  `requests` edges with one `--full`.
+
+## [0.7.1] - 2026-12-22
+
+### Fixed
+
 - A project file that makes a Closure out of a method, a static method or a function
   (first-class callable syntax, `$this->present(...)`, `self::compare(...)`, `strlen(...)`) or uses
   partial application (`$this->pad(?, 2)`) no longer stops the whole build with an
@@ -615,7 +633,8 @@ explicit `axios.get`/`axios.post` verb in favor of guessing from the URL alone; 
 own CI, which had never actually been run against real GitHub infrastructure until this release
 was being prepared, and needed three separate real fixes once it was.
 
-[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.7.0...main
+[Unreleased]: https://github.com/Nexvia-Solutions/mapin/compare/v0.7.1...main
+[0.7.1]: https://github.com/Nexvia-Solutions/mapin/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Nexvia-Solutions/mapin/compare/v0.4.0...v0.5.0

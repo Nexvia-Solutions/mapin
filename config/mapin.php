@@ -112,6 +112,22 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | JavaScript tests
+    |--------------------------------------------------------------------------
+    |
+    | Patterns (fnmatch, where `*` also crosses folders) on the path from the
+    | project root of the JS files that are tests. They are still read, but an
+    | HTTP call in them is a test's and not a request of the application, so it
+    | gets no `requests` edge. An empty list reads the calls of every JS file.
+    | A change here needs `--full`.
+    |
+    */
+    'js' => [
+        'test_files' => ['*.test.*', '*.spec.*', '*__tests__/*'],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Heuristic resolution
     |--------------------------------------------------------------------------
     |
