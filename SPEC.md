@@ -1223,10 +1223,19 @@ conditions the verb is unknown.
 route with that URI whatever the verb. A URL with runtime parts matches by shape: every route
 parameter and every runtime part are written `{}` (`RouteShape`), the verb first, then the only
 route of that shape. A runtime part never stands for a literal segment, so
-`` `/settings/${tab}` `` matches neither `/settings/general` nor `/settings/billing`; nor does a
-literal segment stand for a parameter, so `/books/5` does not match `/books/{book}` (a static file
-or a catch-all route would otherwise catch every unknown URL). More than one
-candidate is an `unresolved` row of kind `requests` with every candidate; no candidate is nothing.
+`` `/settings/${tab}` `` matches neither `/settings/general` nor `/settings/billing`.
+
+A URL without runtime parts that no route has as it is can still be one a route takes as a
+parameter: `axios.delete('/books/5')` is `DELETE /books/{book}`. Each parameter segment takes one
+literal segment (an optional one, one or none) and the other segments are equal. The route at the
+URL as it is always wins, so `/books/featured` stays that page when it is a route. Among several
+routes, those of the call's verb come first, then the one with the most literal segments. A route
+made only of parameters (`/{slug}`, `/{tenant}/{page}`) is left out, since it would take every URL
+the application does not have. A `where()` constraint on a parameter is not read, so `/books/abc`
+matches `/books/{book}` even when the route only takes numbers.
+
+More than one candidate is an `unresolved` row of kind `requests` with every candidate; no
+candidate is nothing.
 The edge meta keeps `verb` (when known), `url` as matched, and `source`, the argument as written,
 when it was not a plain literal.
 
