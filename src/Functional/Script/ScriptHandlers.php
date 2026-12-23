@@ -145,7 +145,7 @@ final class ScriptHandlers
             $named = array_slice($left, 0, 3);
             $more = count($left) - count($named);
             $list = $more > 0 ? implode(', ', $named).' and '.$more.' more' : self::andList($named);
-            $out['limits'][] = "the handler is followed {$this->maxDepth} calls deep (handler_depth): what {$list} ".(count($left) === 1 ? 'calls is' : 'call is')." not followed";
+            $out['limits'][] = "the handler is followed {$this->maxDepth} calls deep (handler_depth): what {$list} ".(count($left) === 1 ? 'calls is' : 'call is').' not followed';
         }
         unset($out['capped']);
         $out['limits'] = array_values(array_unique($out['limits']));
@@ -159,7 +159,21 @@ final class ScriptHandlers
         return $out;
     }
 
-    /** Whether a route key is only read: `route:GET /x`, `route:GET|HEAD /x`. */
+    /**
+     * How a limit names the function last reached: `save()`, or the effect a state change runs.
+     *
+     * @param  string[]  $via
+     */
+    private static function calledAs(array $via): string
+    {
+        $last = $via !== [] ? (string) end($via) : 'the handler';
+        if (str_ends_with($last, ' > useEffect')) {
+            return 'the effect that '.substr($last, 0, -strlen(' > useEffect')).'() runs';
+        }
+
+        return $last.'()';
+    }
+
     /**
      * @param  string[]  $items
      */
@@ -170,6 +184,7 @@ final class ScriptHandlers
         return $items === [] ? (string) $last : implode(', ', $items).' and '.$last;
     }
 
+    /** Whether a route key is only read: `route:GET /x`, `route:GET|HEAD /x`. */
     private static function reads(string $route): bool
     {
         return preg_match('/^route:([A-Z|]+) /', $route, $m) === 1 && array_diff(explode('|', $m[1]), ['GET', 'HEAD', 'OPTIONS']) === [];
@@ -372,7 +387,7 @@ final class ScriptHandlers
         $skip = array_flip(array_column($later, 2));
         if ($depth >= $this->maxDepth) {
             if ($this->callsOn($fn, $inner, $skip)) {
-                $out['capped'][$id] ??= [$fn, ($via !== [] ? end($via) : 'the handler').'()', $path.':'.$from];
+                $out['capped'][$id] ??= [$fn, self::calledAs($via), $path.':'.$from];
             }
 
             return;

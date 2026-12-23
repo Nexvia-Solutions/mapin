@@ -117,13 +117,21 @@ export default function PlantList() {
     function c() { hub(); }
     function b() { c(); }
     function a() { b(); }
+    const [page, setPage] = useState(1);
+    useEffect(() => { e(); }, [page]);
+    function v() { setPage(2); }
+    function y() { v(); }
+    function x() { y(); }
+    function w() { x(); }
     return (<div>
         <button type="button" onClick={a}>Wide</button>
+        <button type="button" onClick={w}>Through an effect</button>
     </div>);
 }
 JSX);
 
     $wide = edgeAction($skeleton, 'Wide');
+    expect(implode(' ', edgeAction($skeleton, 'Through an effect')['limits'] ?? []))->toContain('the effect that setPage() runs');
     expect($wide['limits'] ?? [])->toHaveCount(1)
         ->and($wide['limits'][0])->toContain('d1()')->toContain('d2()')->toContain('d3()')->toContain('2 more');
 });
