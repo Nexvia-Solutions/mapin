@@ -22,7 +22,9 @@ namespace Mapin\Resolve;
  *   a query or a relation.
  * - A `...Quietly()` write, and anything inside `Model::withoutEvents()`, fires nothing.
  *
- * A pivot write, `associate()` and `dissociate()` fire no event of either model.
+ * A pivot write, `associate()` and `dissociate()` fire no event of either model. A collection has no
+ * write of its own: `push()` on one adds an item (Laravel's `Collection::push()`), and no other write
+ * method exists on an Eloquent collection, so a write named on one is no write.
  */
 final class EloquentWrites
 {
@@ -32,7 +34,7 @@ final class EloquentWrites
         'save', 'savequietly', 'saveorfail', 'savemany', 'savemanyquietly', 'push', 'pushquietly',
         'update', 'updatequietly', 'updateorfail', 'updateorcreate', 'firstorcreate', 'upsert', 'insert', 'insertgetid', 'insertorignore',
         'delete', 'deletequietly', 'deleteorfail', 'destroy', 'forcedelete', 'forcedeletequietly', 'forcedestroy', 'restore', 'restorequietly',
-        'increment', 'decrement', 'incrementquietly', 'decrementquietly', 'incrementeach', 'decrementeach', 'touch', 'touchquietly', 'truncate',
+        'increment', 'decrement', 'incrementquietly', 'decrementquietly', 'incrementeach', 'decrementeach', 'incrementeachquietly', 'decrementeachquietly', 'touch', 'touchquietly', 'truncate',
         'attach', 'detach', 'sync', 'syncwithoutdetaching', 'syncwithpivotvalues', 'toggle', 'updateexistingpivot',
         'associate', 'dissociate',
     ];
@@ -57,7 +59,7 @@ final class EloquentWrites
 
     private const DELETE = ['deleting', 'deleted'];
 
-    /** How the receiver of a call was typed, for a write: one model, a query, the class, a relation or a collection. */
+    /** How the receiver of a call was typed, for a write: one model, a query, the class, a relation or a collection (no write). */
     public const VIA_INSTANCE = 'instance';
 
     public const VIA_BUILDER = 'builder';

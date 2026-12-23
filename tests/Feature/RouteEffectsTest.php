@@ -62,7 +62,7 @@ function writesOf(array $result): array
     return $out;
 }
 
-it('lists what a save writes, what always runs first, then closest to the handler', function () {
+it('lists what a save writes, what is on no branch first, then closest to the handler, then past fewer checks', function () {
     $r = effectsOf('orders.store')['result'];
 
     expect($r['handler'])->toBe('method:EffectsFixture\Http\OrderController::store')
@@ -72,12 +72,12 @@ it('lists what a save writes, what always runs first, then closest to the handle
             // One call away: the observer, the sync listener and the payment service.
             'AuditLog create' => '',
             'Receipt create' => '',
+            // After the `if` that throws when the gateway fails: a check passed, on no branch.
+            'Payment create' => 'else $answer->failed()',
             'OrderItem create via Order::items' => "loop \$request->input('items', [])",
             'Payment delete (query)' => 'catch RuntimeException',
-            // After the `if` that throws when the gateway fails.
-            'Payment create' => 'else $answer->failed()',
         ])
-        ->and(array_column($r['writes'], 'depth'))->toBe([0, 0, 1, 1, 0, 0, 1]);
+        ->and(array_column($r['writes'], 'depth'))->toBe([0, 0, 1, 1, 1, 0, 0]);
 });
 
 it('marks a write through a relation and a pivot write', function () {

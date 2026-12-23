@@ -5,6 +5,9 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+Needs one `mapin:build --full`: `via`, `columns`, `hooks`, the guards and `when_more` are written
+by the build, and a graph built before keeps reading the way it did (SPEC.md section 4.8).
+
 ### Added
 
 - `effects` follows a model's hooks: `static::created(...)` and the other model events in a
@@ -24,6 +27,8 @@ All notable changes to this project are documented here. Format loosely follows
   from inside itself (a cycle, read once), also when the cycle closes through a method read
   before by another way (the hook calls back the service method that saved), and what the depth
   left out.
+- `mapin:effects` without `--json` prints the hooks, each write's columns and `(quiet)`, the
+  conditions an effect lost (`(+2 more)`) and the limits, not only the JSON does.
 
 ### Fixed
 
@@ -35,11 +40,23 @@ All notable changes to this project are documented here. Format loosely follows
 - What runs after an `if` that always leaves (`return`, `throw`, `exit`, `abort()`, `continue`,
   `break`) carries the negated condition instead of reading as "always": the rest of
   `if ($transfer) { ...; return; }` runs under `else $transfer`, and after `if (! $order) return;`
-  under `if $order`. These conditions are marked `guard: true` and are the first to go when an
-  edge or an effect has more than it shows, so the branch a write is on stays.
-
-Needs one `--full` to have `via`, `columns`, `hooks` and the new conditions everywhere (SPEC.md
-section 4.8).
+  under `if $order`, also when the `if` has an `else` that does not leave. So does what runs after
+  `abort_if($x, 403)` or `throw_if()` (`else $x`) and `abort_unless()` or `throw_unless()`
+  (`if $x`). These conditions are marked `guard: true` and are the first to go when an edge or an
+  effect has more than it shows, so the branch a write is on stays.
+- Effects are ordered, and the place kept for each is picked, by the conditions that are no guard
+  first, then how far from the handler, then the guards. Before, every condition counted the same:
+  the main write of a route behind two checks went after one inside an `if`, and a place inside an
+  `if` could be kept over one that runs whenever the checks pass.
+- An edge or a method fact with more than three conditions cut the rest without a word. It keeps
+  `when_more` and `when_more_guards` now, and an effect's `when_more` adds those of every edge on
+  the way.
+- `push()` on a collection was listed as a write of the model; a collection has no write of its
+  own.
+- The columns of a `fill([...])` chained before a `save()` no longer pass to a later `update()` of
+  the same model, and what a closure sets on its parameter no longer shows up in another closure's
+  save with a parameter of the same name.
+- `incrementEachQuietly()` and `decrementEachQuietly()` are quiet writes.
 
 ## [0.7.1] - 2026-12-22
 

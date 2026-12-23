@@ -103,6 +103,18 @@ final class ReferenceVisitor extends NodeVisitorAbstract
      */
     private array $pendingColumns = [];
 
+    /**
+     * For each closure being read, the pending columns of its parameters' names from outside it:
+     * what a closure gets as a parameter starts clean inside it, and what is set on it there does
+     * not leave it.
+     *
+     * @var list<array<string, string[]>>
+     */
+    private array $closureColumns = [];
+
+    /** The writes that take a `fill()` chained right before them (`$order->fill([...])->save()`). */
+    private const FILL_TAKERS = ['save', 'savequietly', 'saveorfail', 'push', 'update', 'updatequietly', 'updateorfail'];
+
     private ?string $namespace = null;
 
     /** @var array<string,string> */
@@ -151,6 +163,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         }
         $this->collectPendingColumns($node);
         if (($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction)) {
+            $this->isolateParamColumns($node->params);
             $this->bindParams($node->params);
             // A model hook is called with the model: `static::created(function ($order) {...})`.
             $hooked = $this->hookClosures[spl_object_id($node)] ?? null;
@@ -243,8 +256,52 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $this->method = null;
             $this->scope = [];
         }
+        if (($node instanceof Node\Expr\Closure || $node instanceof Node\Expr\ArrowFunction) && $this->closureColumns !== []) {
+            // What was set inside on a parameter stays there; what was pending outside under the same name comes back.
+            $outside = array_pop($this->closureColumns);
+            foreach ($node->params as $param) {
+                if ($param->var instanceof Node\Expr\Variable && is_string($param->var->name)) {
+                    $this->forgetColumnsOf('$'.$param->var->name);
+                }
+            }
+            $this->pendingColumns = [...$this->pendingColumns, ...$outside];
+        }
 
         return null;
+    }
+
+    /**
+     * Sets aside the pending columns of a closure's parameter names (`$e`, `$e->items`) while it is read.
+     *
+     * @param  Node\Param[]  $params
+     */
+    private function isolateParamColumns(array $params): void
+    {
+        $outside = [];
+        foreach ($params as $param) {
+            if ($param->var instanceof Node\Expr\Variable && is_string($param->var->name)) {
+                $outside = [...$outside, ...$this->forgetColumnsOf('$'.$param->var->name)];
+            }
+        }
+        $this->closureColumns[] = $outside;
+    }
+
+    /**
+     * Drops the pending columns of a variable and of what hangs from it (`$e`, `$e->items`).
+     *
+     * @return array<string, string[]> what was dropped, by receiver
+     */
+    private function forgetColumnsOf(string $variable): array
+    {
+        $dropped = [];
+        foreach ($this->pendingColumns as $receiver => $columns) {
+            if ($receiver === $variable || str_starts_with($receiver, $variable.'->') || str_starts_with($receiver, $variable.'?->')) {
+                $dropped[$receiver] = $columns;
+                unset($this->pendingColumns[$receiver]);
+            }
+        }
+
+        return $dropped;
     }
 
     /** @param Node\Param[] $params */
@@ -966,11 +1023,11 @@ final class ReferenceVisitor extends NodeVisitorAbstract
                 ...(isset($args[0]) && $args[0]->value instanceof Node\Scalar\String_ ? [$args[0]->value->value] : []),
                 ...$keys(2),
             ],
-            in_array($write, ['incrementeach', 'decrementeach', 'firstorcreate', 'updateorcreate', 'createorfirst'], true) => [...$keys(0), ...$keys(1)],
+            in_array($write, ['incrementeach', 'decrementeach', 'incrementeachquietly', 'decrementeachquietly', 'firstorcreate', 'updateorcreate', 'createorfirst'], true) => [...$keys(0), ...$keys(1)],
             in_array($write, ['create', 'createquietly', 'forcecreate', 'forcecreatequietly', 'insert', 'insertgetid', 'insertorignore', 'upsert', 'createmany', 'createmanyquietly', 'forcecreatemany', 'update', 'updatequietly', 'updateorfail'], true) => $keys(0),
             default => [],
         };
-        if (in_array($write, ['save', 'savequietly', 'saveorfail', 'push', 'update', 'updatequietly', 'updateorfail'], true)
+        if (in_array($write, self::FILL_TAKERS, true)
             && ($call instanceof Node\Expr\MethodCall || $call instanceof Node\Expr\NullsafeMethodCall)) {
             $on = $call->var;
             // `$order->fill([...])->save()`: the fill is on the same line, read before it is visited.
@@ -1038,6 +1095,12 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             return;
         }
         $method = strtolower($node->name->toString());
+        // `$order->fill([...])->save()`: the save takes them (columnsOf()); they are not left for a later write.
+        $parent = $this->stack[count($this->stack) - 2] ?? null;
+        if (($parent instanceof Node\Expr\MethodCall || $parent instanceof Node\Expr\NullsafeMethodCall) && $parent->var === $node
+            && $parent->name instanceof Node\Identifier && in_array(strtolower($parent->name->toString()), self::FILL_TAKERS, true)) {
+            return;
+        }
         $args = Calls::args($node);
         $columns = match ($method) {
             'fill', 'forcefill' => isset($args[0]) ? self::literalKeys($args[0]->value) : [],
@@ -1599,16 +1662,14 @@ final class ReferenceVisitor extends NodeVisitorAbstract
     }
 
     /**
-     * The conditions this node runs under inside its method (ControlFlow), as edge meta: nothing
-     * when it always runs.
+     * The conditions this node runs under inside its method (ControlFlow::read()), as edge meta:
+     * nothing when it always runs, and how many were cut when there were more than fit.
      *
-     * @return array{when?: array<int, array{kind: string, cond: string}>}
+     * @return array{when?: array<int, array{kind: string, cond: string}>, when_more?: int, when_more_guards?: int}
      */
     private function when(): array
     {
-        $conditions = ControlFlow::conditions($this->stack);
-
-        return $conditions === [] ? [] : ['when' => $conditions];
+        return ControlFlow::read($this->stack);
     }
 
     private const TABLE_WRITES = ['insert', 'insertgetid', 'insertorignore', 'insertusing', 'update', 'updateorinsert', 'upsert', 'delete', 'truncate', 'increment', 'decrement', 'incrementeach', 'decrementeach', 'forcedelete'];

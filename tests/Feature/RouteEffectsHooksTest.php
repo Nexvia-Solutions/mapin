@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use HooksFixture\Http\EntryController;
+use HooksFixture\Http\ProbeController;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
@@ -25,6 +26,9 @@ beforeEach(function () {
     Route::post('/accounts/{account}/bulk', [EntryController::class, 'bulk'])->name('entries.bulk');
     Route::delete('/entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
     Route::post('/entries/settle', [EntryController::class, 'settle'])->name('entries.settle');
+    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts'] as $probe) {
+        Route::post('/probe/'.$probe.'/{entry}', [ProbeController::class, $probe])->name('probe.'.$probe);
+    }
 
     Artisan::call('mapin:build', ['--full' => true]);
 });
@@ -190,6 +194,65 @@ it('keeps a hook registered by name for that class: the parent\'s updated() by n
     $r = hooksEffects('entries.edit');
 
     expect(collect($r['hooks'])->pluck('hook')->all())->not->toContain('method:HooksFixture\Providers\HooksServiceProvider::boot');
+});
+
+/** @return string[] "kind cond" for each condition, "(guard)" after a guard */
+function whenRead(array $effect): array
+{
+    return array_map(static fn (array $c): string => $c['kind'].' '.$c['cond'].(($c['guard'] ?? false) ? ' (guard)' : ''), $effect['when']);
+}
+
+it('reads abort_if(), abort_unless(), throw_if() and an if that leaves with an else as guards', function () {
+    $aborts = hooksEffects('probe.aborts')['writes'][0];
+    $else = hooksEffects('probe.elseLeft')['writes'][0];
+
+    expect($aborts['op'])->toBe('delete')
+        ->and(whenRead($aborts))->toBe(['else $request->a (guard)', 'if $request->b (guard)', 'if $request->c (guard)'])
+        ->and(whenRead($else))->toBe(['else $request->a (guard)']);
+});
+
+it('says how many conditions an edge left out, and adds them to when_more', function () {
+    $delete = hooksEffects('probe.guards')['writes'][0];
+    Artisan::call('mapin:effects', ['route' => 'probe.guards']);
+
+    // Five guards: the edge keeps the three innermost and says it cut two.
+    expect(whenRead($delete))->toBe(['else $request->c (guard)', 'else $request->d (guard)', 'else $request->e (guard)'])
+        ->and($delete['when_more'])->toBe(2)
+        ->and(Artisan::output())->toContain('else $request->e (+2 more)');
+});
+
+it('ranks by the branches an effect is on, then depth, then guards, and keeps that place', function () {
+    $writes = hooksEffects('probe.main')['writes'];
+    $notice = collect($writes)->first(fn (array $w): bool => str_ends_with($w['model'], 'Notice'));
+
+    // The delete passed two checks and is on no branch: it comes before what runs only when
+    // $request->odd. The notice the delete's listener creates runs whenever the delete does, so that
+    // place is kept over the one under the branch, even one call further.
+    expect(writesRun(['writes' => $writes])[0])->toBe('Entry delete')
+        ->and($notice['in'])->toBe('method:HooksFixture\Listeners\NotifyRemoval::handle')
+        ->and($notice['places'])->toBe(2);
+});
+
+it('lists no write for a push() on a collection', function () {
+    expect(hooksEffects('probe.push')['writes'])->toBe([]);
+});
+
+it('keeps the columns of a chained fill() on its save, and those a closure sets on its parameter inside it', function () {
+    $own = collect(hooksEffects('probe.leak')['writes'])->where('in', 'method:HooksFixture\\Http\\ProbeController::leak');
+
+    expect($own->map(fn (array $w): array => [$w['op'], $w['columns'] ?? []])->values()->all())
+        ->toBe([['save', ['kind']], ['update', ['note']]])
+        ->and(hooksEffects('probe.closures')['writes'][0])->not->toHaveKey('columns');
+});
+
+it('prints hooks, columns, quiet writes, when_more and the limits as text too', function () {
+    Artisan::call('mapin:effects', ['route' => 'entries.post']);
+    $post = Artisan::output();
+    Artisan::call('mapin:effects', ['route' => 'entries.quiet']);
+    $quiet = Artisan::output();
+
+    expect($post)->toContain('Hooks:', 'HooksFixture\Models\Entry created -> method:HooksFixture\Models\Entry::boot:', 'Entry create [account_id, amount, kind]', 'Limits:', 'cycle: hook HooksFixture\Models\Entry created')
+        ->and($quiet)->toContain('Entry saveQuietly (quiet) [note]');
 });
 
 /** The line of the first line of a fixture file that contains $text. */

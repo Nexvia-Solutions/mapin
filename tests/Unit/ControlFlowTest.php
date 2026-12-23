@@ -229,3 +229,89 @@ it('marks a guard, and fits conditions with guards cut first and quiet kept', fu
         ->and(ControlFlow::fit([$quiet, $if, $loop, ['kind' => 'if', 'cond' => '$b'], ['kind' => 'case', 'cond' => '1']], 3, 'outer'))
         ->toBe([[$quiet, $if, $loop, ['kind' => 'if', 'cond' => '$b']], 1]);
 });
+
+it('reads abort_if(), abort_unless(), throw_if() and throw_unless() as guards', function () {
+    expect(conditionsIn(<<<'PHP'
+        abort_if($a, 403);
+        mark('after-abort-if');
+        abort_unless(! $b, 404);
+        throw_unless($items, new RuntimeException('none'));
+        mark('after-all');
+        throw_if(...);
+        mark('after-callable');
+        PHP))->toBe([
+        'after-abort-if' => 'else $a',
+        // The `!` is read as what it negates, like after an if.
+        'after-all' => 'else $a > else $b > if $items',
+        // A first-class callable leaves on nothing.
+        'after-callable' => 'else $a > else $b > if $items',
+    ]);
+});
+
+it('reads an if that leaves with an else that does not, and the leading branches of a chain that leave', function () {
+    expect(conditionsIn(<<<'PHP'
+        if ($a) {
+            return;
+        } else {
+            $x = 1;
+        }
+        mark('after-else');
+        if ($b) {
+            return;
+        } elseif ($b > 2) {
+            $x = 2;
+        } elseif ($b > 3) {
+            return;
+        }
+        mark('after-chain');
+        PHP))->toBe([
+        'after-else' => 'else $a',
+        // Past the chain $b was false; the elseif after one that does not leave says nothing sure.
+        'after-chain' => 'else $a > else $b',
+    ]);
+});
+
+it('says how many conditions it cut, and how many of those were guards', function () {
+    $stmts = (new ParserFactory)->createForNewestSupportedVersion()->parse(<<<'PHP'
+        <?php
+        class C { public function m($a, $b, $c, $items) {
+            abort_if($a, 403);
+            abort_if($b, 403);
+            foreach ($items as $item) {
+                if ($c) {
+                    if ($item) {
+                        mark();
+                    }
+                }
+            }
+        } }
+        PHP);
+    $stack = [];
+    $find = static function (array $nodes) use (&$find, &$stack): ?array {
+        foreach ($nodes as $node) {
+            if (! $node instanceof Node) {
+                continue;
+            }
+            $stack[] = $node;
+            if ($node instanceof Node\Expr\FuncCall && $node->name instanceof Node\Name && $node->name->toString() === 'mark') {
+                return $stack;
+            }
+            foreach ($node->getSubNodeNames() as $name) {
+                $found = $find(is_array($node->$name) ? $node->$name : [$node->$name]);
+                if ($found !== null) {
+                    return $found;
+                }
+            }
+            array_pop($stack);
+        }
+
+        return null;
+    };
+    $read = ControlFlow::read($find($stmts));
+
+    // Two guards and three branches: the two guards go first.
+    expect(array_column($read['when'], 'cond'))->toBe(['$items', '$c', '$item'])
+        ->and($read['when_more'])->toBe(2)
+        ->and($read['when_more_guards'])->toBe(2)
+        ->and(ControlFlow::read([]))->toBe([]);
+});

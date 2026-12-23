@@ -201,10 +201,7 @@ final class MethodFactsVisitor extends NodeVisitorAbstract
     /** @param array<string,mixed> $fact */
     private function add(string $list, array $fact): void
     {
-        $conditions = ControlFlow::conditions($this->stack);
-        if ($conditions !== []) {
-            $fact['when'] = $conditions;
-        }
+        $fact = [...$fact, ...ControlFlow::read($this->stack)];
         $class = (string) end($this->classes);
         $this->facts[$class][strtolower((string) $this->method)][$list][] = $fact;
     }

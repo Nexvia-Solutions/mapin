@@ -1282,11 +1282,14 @@ model. In a graph built before `via`, a write after a query start on the same li
 
 | Kind | What it is |
 |---|---|
-| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`EloquentWrites::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), `quiet: true` when it is quiet or inside `withoutEvents()`: neither fires a model event (the table above). `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true`. `columns`, the columns it names: the keys of its literal array (`create([...])`, `update([...])`, the rows of `insert()`, both arrays of `updateOrCreate()`), the literal column of `increment('stock')` and the keys of its extra array, and for `save()` and `update()` the columns set on the same receiver before it in the method (`$order->status = ...`, `fill([...])`, `forceFill([...])`, `setAttribute('status', ...)`); the columns of every place that reaches the write |
+| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`EloquentWrites::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), `quiet: true` when it is quiet or inside `withoutEvents()`: neither fires a model event (the table above). `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true`. `columns`, the columns it names: the keys of its literal array (`create([...])`, `update([...])`, the rows of `insert()`, both arrays of `updateOrCreate()`), the literal column of `increment('stock')` and the keys of its extra array, and for `save()` and `update()` the columns set on the same receiver before it in the method (`$order->status = ...`, `fill([...])`, `forceFill([...])`, `setAttribute('status', ...)`); a `fill([...])` chained right before a `save()` is that save's
+only, and what a closure sets on its parameter stays inside the closure (a parameter starts clean
+there); the columns of every place that reaches the write. A write named on a collection is no
+write: `push()` adds an item to it, and an Eloquent collection has no write method |
 | `tables` | `DB::table('x')` ending in a write (`op`: `insert`, `update`, `delete`, `upsert`, `increment` ...). One that only reads is no effect |
 | `events` | A dispatched event with its listeners (`queued: true` for a `ShouldQueue` one) |
 | `jobs` | A dispatched class with no listener that implements `ShouldQueue` (`queued: true`) or uses the bus `Dispatchable` |
-| `observers` | The observer of a model whose write fires its events, with the methods the write wakes (`created`, `updated`, `saved`, `deleted` ...). An observer is registered for one class: a parent's is not woken by a child's write |
+| `observers` | The observer of a model whose write fires its events, with the methods the write wakes (`created`, `updated`, `saved`, `deleted` ...). One registered by name (`Order::observe(...)` in a provider) is that class's only: a parent's is not woken by a child's write. A limit: one a parent registers with `static::observe()` in its `boot()`, or with `#[ObservedBy]`, does reach its children in Laravel, and is not followed for a child here |
 | `hooks` | A hook the write runs: `model`, `event`, `hook` (the method it is written in) and `hook_line`; `in` and `line` are where the write is. The model's own, its traits' and its parents' (those registered with `static::`, `self::` or `parent::`) |
 | `limits` | What the walk did not follow: `cycle` (a hook, observer or listener reached again from inside itself, as when a hook creates another row of its own model: it runs again in the application, and is read once here; also when it closes through a method read before by another way, as when the hook calls back the service method that saved, if that method saves itself; one entry per place it closes, `in` and `line`), and `depth` (`not_followed`, the hooks, observers and listeners one hop past the last one, and `calls_not_followed`, how many calls into project methods) |
 | `mails`, `notifications` | A class built with `new` whose parent chain reaches `Illuminate\Mail\Mailable` or `Illuminate\Notifications\Notification` |
@@ -1299,6 +1302,11 @@ is rendered with the application's translator in the language asked for (`--loca
 application's own by default); a computed part is `…`. A message with nothing literal keeps the code
 that builds it as `source`.
 
+Without `--json`, `mapin:effects` prints every list, the hooks included, one line each: a write with
+its `(pivot)`, `(query)` or `(quiet)` and its columns, then its conditions (`always` when there are
+none, `(+N more)` when some were left out) and where it is written; and at the end the `limits`, so a
+short list is not taken for the whole answer.
+
 **Conditions.** Every effect has `when`: the conditions it runs under, outermost first, those of
 each call on the way to it and those where it is written. `ControlFlow` reads them from the nodes
 above the code in its method: `if` (the body of an `if` or `elseif`, the true side of a ternary,
@@ -1308,24 +1316,33 @@ the right side of `&&`, the right side of `??` as "left === null", a closure giv
 (a loop body, or a closure given to a method that calls it once per item: `each`, `map`, `filter`,
 `chunk`, `array_map` ...). After an `if` that always leaves (its body ends in `return`, `throw`,
 `exit`, `abort()`, `continue` or `break`), the rest of the block runs under `else` and that `if`'s
-condition, or `if` and what a `!` negated (`if (! $order) return;` leaves `if $order`); every
-branch of an `elseif` chain that leaves adds its own, and an `if` whose `else` leaves gives `if`. A
-closure given to `withoutEvents()` is `quiet`, kept whatever the number of conditions. A `try`, a
-`finally` and a closure given to anything else (`DB::transaction()`, a lock) are transparent. At
-most 3 conditions per edge (the innermost; `quiet` aside) and 4 per effect (the outermost;
-`when_more` counts the rest), each printed on one line and cut at 80 characters. What an earlier
-`if` that leaves says is marked `guard: true` and is cut first, the outermost guard before the
-others: the branch, case, catch or loop a write is on says more about when it runs than a check it
-passed on the way. No `when` means it runs whenever the
-route does, as far as a static reading tells: an exception thrown before it by a method it calls, an
-`if` that only leaves on some of its paths, or a loop over nothing is not seen.
+condition, or `if` and what a `!` negated (`if (! $order) return;` leaves `if $order`), whether or
+not the `if` has an `else`; each `elseif` that leaves right after it adds its own (one after an
+`elseif` that does not leave says nothing sure), and an `if` whose `else` leaves gives `if`. A call
+that leaves on its first argument does the same: `abort_if($x, 403)` and `throw_if($x, ...)` give
+`else $x`, `abort_unless($x, 403)` and `throw_unless($x, ...)` give `if $x`. A closure given to
+`withoutEvents()` is `quiet`, kept whatever the number of conditions. A `try`, a `finally` and a
+closure given to anything else (`DB::transaction()`, a lock) are transparent. At most 3 conditions
+per edge and per method fact (`quiet` aside) and 4 per effect (the outermost), each printed on one
+line and cut at 80 characters. What an earlier `if` or call that leaves says is marked
+`guard: true` and is cut first, the outermost guard before the others: the branch, case, catch or
+loop a write is on says more about when it runs than a check it passed on the way. What an edge or a
+fact cuts is not lost: it keeps `when_more` (how many) and `when_more_guards` (how many of those were
+guards), and an effect's `when_more` adds those of every edge on the way to its own cut. No `when`
+means it runs whenever the route does, as far as a static reading tells: an exception thrown before
+it by a method it calls (`$this->authorize()`, a `findOrFail()`), an `if` that only leaves on some
+of its paths, or a loop over nothing is not seen.
 
 **Grouping and order.** One entry per model and write, table and write, event, job, observer, class,
-client and verb, redirect target, and message. The one kept is the one reached under the fewest
-conditions; `places` counts how many places reach it, and `in`, `line` and `depth` say where the
-kept one is written and how many calls away from the handler. Each list goes from what always runs
-to what runs under more conditions, and then from the closest to the handler: on a big flow the
-first lines are what happens on every save, and the rest is what happens in some cases. The skeleton
+client and verb, redirect target, and message. Effects rank by three counts, fewer first: the
+conditions that are no guard (the branches, cases, catches and loops it is on, those an edge cut
+included), then how many calls away from the handler it is, then the guards (the checks it passed
+on the way). `quiet` is no condition on whether it runs, and does not count. The one kept of a group
+is the one that ranks first; `places` counts how many places reach it, and `in`, `line` and `depth`
+say where the kept one is written and how many calls away from the handler. Each list goes in that
+order: on a big flow the first lines are what happens on every save that gets past the checks, and
+the rest is what happens in some cases. A write behind two checks goes before one inside an `if`,
+whatever the checks. The skeleton
 lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and leaves out `in`,
 `line`, `depth` and `places`, so moving code around does not make a sheet stale. The skeleton's
 `schema_version` is 2.
@@ -1333,7 +1350,8 @@ lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and
 **What the build stores for it.** A `--full` build once to have it everywhere:
 
 - `when` on `calls`, `instantiates`, `resolves`, `dispatches`, `touches_table` and `links_route`
-  edges that run under a condition.
+  edges that run under a condition, and on the method facts (messages, redirects), with `when_more`
+  and `when_more_guards` when more than 3 were found.
 - `members`, on a `calls` edge, every member called on one line from one place to one class, in
   order. The store keeps one edge per type, ends, file and line, so before only the last member
   written survived and `X::where()->update()` read as a `where`. `on` says the receiver was a query
