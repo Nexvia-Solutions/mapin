@@ -46,8 +46,8 @@ final class JsExtractor
     /** A last URL segment that ends like a file name: a dot, a letter, then up to seven letters or digits. */
     private const FILE_SEGMENT = '#/[^/]*\.[A-Za-z][A-Za-z0-9]{0,7}$#';
 
-    /** Where a project keeps the tests of its JavaScript: their calls are not the application's. */
-    public const TEST_FILES = ['*.test.*', '*.spec.*', '*__tests__/*'];
+    /** Where a project keeps the tests of its JavaScript: the default of `mapin.js.test_files`. */
+    public const TEST_FILES = TestFiles::DEFAULT;
 
     private ?JsModules $modules = null;
 
@@ -67,9 +67,9 @@ final class JsExtractor
 
     /**
      * @param  ?TypeStripper  $stripper  what removes TypeScript types before parsing (prepare())
-     * @param  string[]  $testFiles  patterns (`fnmatch`, where `*` also crosses folders) on the path from
-     *                               the project root of the JS files whose HTTP calls are a test's, not
-     *                               requests of the application: they get no `requests` edge
+     * @param  string[]  $testFiles  which JS files are tests (TestFiles, `mapin.js.test_files`): their
+     *                               nodes carry `test`, and their HTTP calls are a test's, not requests
+     *                               of the application, so they get no `requests` edge
      */
     public function __construct(private readonly ?TypeStripper $stripper = null, private readonly array $testFiles = self::TEST_FILES) {}
 
@@ -120,7 +120,7 @@ final class JsExtractor
     {
         $path = $file->relativePath;
         $content = $file->contents();
-        $isTest = TestFiles::matches($path);
+        $isTest = TestFiles::matches($path, $this->testFiles);
 
         $warnings = [];
         $symbols = null;
@@ -216,7 +216,7 @@ final class JsExtractor
             $unresolved = $resolved['unresolved'];
         }
         // A test file's symbols are code like any other; its HTTP calls are a test's, not requests.
-        if ($this->isTest($path)) {
+        if (TestFiles::matches($path, $this->testFiles)) {
             return ['edges' => $edges, 'unresolved' => $unresolved];
         }
 
@@ -235,17 +235,6 @@ final class JsExtractor
         }
 
         return ['edges' => $edges, 'unresolved' => $unresolved];
-    }
-
-    private function isTest(string $path): bool
-    {
-        foreach ($this->testFiles as $pattern) {
-            if (fnmatch($pattern, $path)) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**

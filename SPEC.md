@@ -1324,10 +1324,14 @@ The edge meta keeps `verb` (when known), `url` as matched, and `source`, the arg
 when it was not a plain literal.
 
 **Test files.** A call in a JS test file is a test's, not a request of the application, and gets
-no `requests` edge (nor an `unresolved` row). The file is still read. Which files are tests is
-`mapin.js.test_files`, `fnmatch` patterns on the path from the project root where `*` also
-crosses folders: `*.test.*`, `*.spec.*` and `*__tests__/*` by default; an empty list reads the
-calls of every JS file. A change there needs `--full`.
+no `requests` edge (nor an `unresolved` row). The file is still read, and its nodes carry `test`
+(section 4.9). Which files are tests is one list, `mapin.js.test_files`, read by both: an entry
+that ends in `/` and has no wildcard is a folder of exactly that name at any depth (`test/` takes
+`test/a.js` and `app/test/a.js`, not `latest/a.js` or `contest/a.js`; with more than one segment
+the folders follow each other in that order); any other entry is an `fnmatch` pattern on the path
+from the project root, where `*` also crosses folders. By default: `*.test.*`, `*.spec.*`,
+`__tests__/`, `__mocks__/`, `test/`, `tests/`, `spec/` and `e2e/`. An empty list makes no file a
+test. A change there needs `--full`.
 
 **Limits.** A URL that arrives from outside the file (a prop, a `data-*` attribute, a function
 parameter, a value from the server) is state flow and is not followed. A module re-exporting a
@@ -1469,10 +1473,10 @@ class field that is no function) says nothing either: `this.onTick()` calls what
 holds, often a function handed to the constructor. Found on a desktop client whose classes take
 their callbacks that way: 38 calls had been reported as missing methods.
 
-**Tests.** `*.test.*`, `*.spec.*` and a file under `test/`, `tests/`, `spec/`, `__tests__/`,
-`__mocks__/` or `e2e/` are tests: their nodes carry `test`, and `callers` and `impact` leave them
-out unless `include_tests` asks for them, so a function called from twenty tests does not drown
-the two places the application calls it.
+**Tests.** The files of `mapin.js.test_files` (section 4.7: `*.test.*`, `*.spec.*` and a file
+under `test/`, `tests/`, `spec/`, `__tests__/`, `__mocks__/` or `e2e/` by default) are tests: their
+nodes carry `test`, and `callers` and `impact` leave them out unless `include_tests` asks for them,
+so a function called from twenty tests does not drown the two places the application calls it.
 
 **TypeScript.** Node removes the types (`module.stripTypeScriptTypes` in strip mode, Node 22.13 or
 newer, set with `mapin.node`/`MAPIN_NODE`): every TS file of a build goes to one Node process,
