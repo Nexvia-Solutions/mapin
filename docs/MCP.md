@@ -89,11 +89,11 @@ and driven by the same `Mapin\Query\Query` service the CLI uses - an MCP answer 
 |---|---|
 | `find` | Where is this class, method, route, middleware, view, table or Artisan command? Takes any exact name (`Class::method`, a route name or URI, `module.access`, `emails:send`...); every hit says which in `matched_by`. Pass `fuzzy: true` for a partial match |
 | `node` | Full detail on one node: file, line, meta, edge counts by type |
-| `callers` | Who calls, injects, instantiates or resolves this? |
+| `callers` | Who calls, injects, instantiates or resolves this? Callers in tests only with `include_tests` |
 | `callees` | What does this call, render, or dispatch? |
-| `impact` | Everything reachable backward from here - routes, views, jobs, commands, methods, classes |
+| `impact` | Everything reachable backward from here - routes, views, jobs, commands, methods, functions, classes, JS files; tests only with `include_tests` |
 | `path` | Shortest edge path from one node to another |
-| `route` | A route's handler, middleware, views, models |
+| `route` | A route's handler, middleware, views, models; for an Express route also where it is registered, the routers it is mounted through and the checks its middleware make |
 | `view` | A Blade view's renderer, includes, components, linked routes |
 | `model` | An Eloquent model's table, relations, migrations, observers, call sites |
 | `unresolved` | References the resolver could not link with confidence, for improving code or the resolver itself |

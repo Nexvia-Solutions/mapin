@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Mapin\Functional\Surface;
 
+use Mapin\Functional\Script\JsxTree;
+
 /**
  * Reads the fields and actions of a screen from its masked markup (BladeMasker + HtmlParser).
  *
@@ -183,6 +185,14 @@ final class SurfaceExtractor
             }
         }
 
+        // A screen drawn by a script: an element that is no control but runs an action when
+        // clicked (a row, a div, a span with `onClick`). Only the script reader marks these, so
+        // a Blade view's elements never get here. A backdrop that closes its modal is chrome, and
+        // so is a handle that resizes a column or a panel (`role="separator"`).
+        if ($el->has(JsxTree::HANDLER_ATTR) && ! $this->isChrome($el) && ! $this->isBackdrop($el) && $el->attr('role') !== 'separator') {
+            $this->addAction($el, 'clickable', $form, $this->ownText($el));
+        }
+
         $this->walk($el, $form);
     }
 
@@ -190,7 +200,10 @@ final class SurfaceExtractor
 
     private function openForm(HtmlNode $el): int
     {
-        $method = strtoupper($el->attr('method') ?? 'GET');
+        // A form a script draws and submits itself has the verb its handler sends, not the GET a
+        // form without `method` would.
+        $scripted = $el->has(JsxTree::HANDLER_ATTR);
+        $method = $el->attr('method') !== null || ! $scripted ? strtoupper($el->attr('method') ?? 'GET') : null;
         foreach ($el->descendants() as $d) {
             if ($d->tag === 'input' && $d->attr('name') === '_method' && ($v = $d->attr('value')) !== null && $v !== '') {
                 $method = strtoupper($v);
@@ -207,6 +220,7 @@ final class SurfaceExtractor
             'line' => $el->line,
             'has_submit' => false,
             'fields' => 0,
+            'handler' => $el->attr(JsxTree::HANDLER_ATTR),
             'js_submit' => $el->has('@submit') || $el->has('@submit.prevent') || $el->has('v-on:submit') || $el->has('wire:submit') || $el->has('wire:submit.prevent') || $el->has('onsubmit') || $el->has('x-on:submit'),
         ];
 
@@ -229,9 +243,9 @@ final class SurfaceExtractor
                     'view' => $form['view'],
                     'line' => $form['line'],
                     'implicit' => true,
-                    'js' => (bool) $form['js_submit'],
+                    'js' => (bool) $form['js_submit'] || $form['handler'] !== null,
                     'order' => 1_000_000 + $index,
-                ];
+                ] + array_filter(['handler' => $form['handler']], static fn ($v): bool => $v !== null);
             }
         }
     }
@@ -320,7 +334,7 @@ final class SurfaceExtractor
             'via' => $via,
             'js' => $this->hasJsHandler($el),
             'order' => count($this->fields),
-        ];
+        ] + $this->scriptOf($el, null);
     }
 
     /**
@@ -561,7 +575,33 @@ final class SurfaceExtractor
             'implicit' => false,
             'js' => $this->hasJsHandler($el),
             'order' => count($this->actions),
-        ];
+        ] + $this->scriptOf($el, $kind === 'submit' && $form !== null ? ($this->forms[$form]['handler'] ?? null) : null);
+    }
+
+    /**
+     * What a screen drawn by a script (Script\JsxTree) says of a control: the conditions it is shown
+     * under, outermost first, and the event handler that runs when it is used (its own, or the
+     * form's `onSubmit` for a submit button). Nothing for markup that has neither.
+     *
+     * @return array<string,mixed>
+     */
+    private function scriptOf(HtmlNode $el, ?string $formHandler): array
+    {
+        $conditions = [];
+        for ($n = $el; $n !== null; $n = $n->parent) {
+            $own = $n->attr(JsxTree::IF_ATTR);
+            if ($own !== null && $own !== '') {
+                array_unshift($conditions, ...explode(JsxTree::CONDITION_SEPARATOR, $own));
+            }
+        }
+        $handler = $el->attr(JsxTree::HANDLER_ATTR) ?? $formHandler;
+        $change = $el->attr(JsxTree::CHANGE_ATTR);
+
+        return array_filter([
+            'conditions' => array_values(array_unique($conditions)),
+            'handler' => $handler,
+            'change_handler' => $change,
+        ], static fn ($v): bool => $v !== null && $v !== []);
     }
 
     /**
@@ -671,6 +711,44 @@ final class SurfaceExtractor
         }
         foreach (['data-toggle', 'data-bs-toggle'] as $name) {
             if (in_array($el->attr($name), ['tab', 'pill', 'collapse', 'dropdown', 'tooltip', 'popover'], true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The text of a clickable row or box without the text of the controls inside it, which are
+     * actions of their own: a row with a Delete button is the row, not "Name Delete".
+     */
+    private function ownText(HtmlNode $el): string
+    {
+        $parts = [];
+        foreach ($el->children as $child) {
+            if ($child->isText()) {
+                $parts[] = $child->text;
+            } elseif (! in_array($child->tag, ['button', 'a', 'input', 'select', 'textarea', 'script', 'style', 'template', 'small', 'option'], true) && ! $child->has(JsxTree::HANDLER_ATTR)) {
+                $parts[] = $this->ownText($child);
+            }
+        }
+
+        return trim((string) preg_replace('/\s+/u', ' ', implode(' ', $parts)));
+    }
+
+    /**
+     * A modal's backdrop: drawn over the whole screen, or a class that says so. An `overlay`
+     * class is a backdrop only when its click closes something: `card-img-overlay` is a card's
+     * content, and its click does what the card does.
+     */
+    private function isBackdrop(HtmlNode $el): bool
+    {
+        if ($el->has(JsxTree::OVERLAY_ATTR) || $el->attr('role') === 'presentation') {
+            return true;
+        }
+        foreach ($el->classes() as $class) {
+            if (preg_match('/(^|[-_])backdrop($|[-_])|^modal$/', $class) === 1
+                || preg_match('/(^|[-_])overlay($|[-_])/', $class) === 1 && $el->has(JsxTree::CLOSES_ATTR)) {
                 return true;
             }
         }
@@ -816,7 +894,7 @@ final class SurfaceExtractor
 
     private function isNamed(HtmlNode $el): bool
     {
-        return $el->has('name') || $el->has(':name') || $el->has('id') || $el->has('wire:model') || $el->has('x-model') || $el->has('v-model');
+        return $el->has('name') || $el->has(':name') || $el->has('id') || $el->has('wire:model') || $el->has('x-model') || $el->has('v-model') || $el->has(JsxTree::CONTROLLED_ATTR);
     }
 
     private function isLayoutComponent(string $tag): bool

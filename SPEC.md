@@ -43,7 +43,7 @@ Mapin is static analysis with a read-only peek at the booted container. It does 
 - Eloquent magic by property access (`$order->customer`) unless the receiver type is known; accessors, casts and dynamic scopes.
 - Anything stored in the database: enabled modules per tenant, permissions, feature flags, menu tables.
 - Raw SQL at column level. `DB::table('x')` and `Schema::create('x')` yield table names only.
-- JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL, also a URL the file builds itself (section 4.7); component trees, props, `data-*` attributes and state flow are out of scope.
+- JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL, also a URL the file builds itself (section 4.7), and the functions, classes, methods, imports and calls of JS and TS modules are read the way a PHP file is (section 4.9), with the routes of an Express app (section 4.10). Since section 4.4.1, the React components a screen's view mounts are drawn into the screen (elements, the props passed to child components, the condition each piece shows under as source text) and each button's handler is followed to the requests it sends. What stays out: React state is not simulated (a condition is kept as written, never evaluated), TypeScript types, TSX and Vue single-file components, markup built from HTML strings at runtime (a SweetAlert body), and listeners added outside JSX (keyboard shortcuts, `addEventListener`).
 - Runtime behaviour: real dead code, executed paths, performance. "No callers found" is never proof that something can be deleted.
 - Third-party code in `vendor/`. References to it become `external` nodes without content.
 - Business meaning. The Markdown module links docs to code; it does not infer intent from code.
@@ -801,6 +801,39 @@ and the warning names the file, the line and the error.
 type of the value a Closure call returns is not a Closure: `$f = $this->present(...)` gives `$f` no
 type, as before.
 
+### 1.36 Screens a React script draws: measured on a real application (2026-12-22, on the ERP of 1.30 to 1.34, and Bagisto)
+
+Section 4.4.1 on the ERP of 1.30 to 1.34 at a fixed commit (6,307 files, 85 `.jsx` modules, no TypeScript or Vue), comparing a `--full` build of this version against one of the version before, and on Bagisto. Before the reader was written, three screens of the ERP were listed by hand, each field, button and route, as the truth to measure against: two whole screens (a list of numbering series with its modals, and a list of points of sale) and three flows of the point-of-sale screen (add an item, empty the cart, charge), whose main component is 15,000 lines of JSX.
+
+| Measure | Before | After |
+|---|---|---|
+| Fields of the two whole screens found (of 38) | 0 | 38 |
+| Buttons of the two whole screens found (of 57) | 0 | 47 |
+| Fields and buttons found there that are not in the list | | 0 |
+| Their buttons with a route in the list that get all of it (of 16) | 0 | 16 |
+| Point of sale: fields of the three flows found (of 24) | 0 | 18 |
+| Point of sale: buttons drawn in JSX found (of 54) | 0 | 54 |
+| Point of sale: buttons with a route in the list, all / some / none of it (of 22) | 0 / 0 / 22 | 8 / 14 / 0 |
+| Point of sale: actions drawn from JSX that are a clickable element | | 223 of 223 |
+| Screens drawn by React | 0 | 18 |
+| Of the 100 most used screens, those with 3 controls or fewer | 17 | 14 |
+| Actions of the 100 most used screens; with a route | 950; 393 | 1,315; 539 (507 certain) |
+| Skeletons of the 614 screens with no React control that changed | | 3 |
+| Skeletons equal between two builds; graph equal node by node | | 632 of 632; yes |
+| Full build | 99.4 s, 563 MB | 105 s, 629 MB |
+
+The 10 buttons of the two whole screens not found are backdrops that close a modal (7) and close buttons of the chrome (2), both left out by rule, and a link of the layout, which is not the screen's. On the point of sale the list also has what a JSX reader cannot see, and is said as a limit instead: keyboard shortcuts bound with `addEventListener` (32), buttons and three fields of dialogs whose body is an HTML string (16 and 3), and three fields that are a `div` with a keyboard handler, not an input. The routes it misses are those a queue replays later from another place (14 of the 22 buttons lack one) and one a dialog's `didOpen` listener sends. The 31 certain routes it lists that the list does not are real: requests the handler makes on the way, two or three calls deeper than the list went.
+
+The 3 skeletons of screens with no React control that changed only gained, in `reached_from`, the point-of-sale screen that now links to them. The 14 screens of the most used with 3 controls or fewer have no React: 6 are hubs or lists of plain links, which section 4.4 does not count as actions, 2 build their links from an array the controller passes, and 6 are small for real (a selector, a form with one button).
+
+Mistakes the measurement caught before this was written up, each fixed with a fixture: a component written as an arrow function was drawn as an unknown tag (Peast's `ArrowFunctionExpression` is no `FunctionExpression`); in a function with several `try { const root = createRoot(el); root.render(...) }` every render read the first `root`; and a first rule that read a control drawn in two places once merged the close button of a modal component used in five modals. It now merges only places that cannot show together.
+
+Two older bugs the screens showed, outside React. A screen's `connections` never had the plain links of its Blade views, because a link is stored from the view's file node and the skeleton looked for it from the view node: screens with at least one `links_to` went from 448 to 536, and links between screens from 761 to 1,187 (the hub of the mobile app from 0 to 11). And a script named only in a comment gave the limit "what that script draws is not read" (3 screens). After both, no screen of the ERP has a limit about a script.
+
+Bagisto has no React. The graph of this version is the same as the one of the version before, node by node and edge by edge, once the random ids Blade compiles for `@once` are set aside; the build took 39.4 s against 40.0 s, 326 MB both.
+
+A review of the reader asked for nine fixes and six smaller ones before it was merged; section 4.4.1 says what it reads now. Measured again the same way, against the reader as first written: 6 routes went from possible to certain (two point-of-sale buttons, in the three screens that serve its view: a function the walk first met through an effect is walked again when the handler calls it itself), and 86 routes were added, 31 certain (functions passed by name to `forEach` or `setTimeout`, and functions a first visit used to hide) and 55 possible, almost all through an effect. No route went from certain to possible and none was lost. No control appeared that the screen does not have: four were merged because their places never show together (one indicator drawn by each of the three point-of-sale variants, of which one mounts, and an offers button drawn in four places of the mobile one, which only a chain of conditions told apart), and four buttons of a settings card, given to a `let` in an `if` chain, are drawn now. 318 actions have a limit that says which calls the depth cap left out, one limit each where there were up to 14; one screen says why a component is not drawn (a component chosen by a function call). The 10 skeletons that changed are all of screens with React controls. Six builds of the reviewed code took 101 to 112 s, with tests of other work running on the same machine, and 626 to 629 MB: what is remembered of a node now goes with it.
+
 ## 2. Architecture
 
 Pipeline, run by `mapin:build`:
@@ -828,11 +861,11 @@ Every node has a unique `key` built from its type and a stable identifier. Keys 
 
 | Type | Key format | Notes |
 |---|---|---|
-| `file` | `file:app/Services/Billing.php` | path relative to project root; `lang` in meta: php, blade, md, js |
+| `file` | `file:app/Services/Billing.php` | path relative to project root; `lang` in meta: php, blade, md, js. A JS or TS module keeps `js` in meta (its format, exports, re-exports, classes and packages, section 4.9) and `test` when it is a test |
 | `class` | `class:App\Services\Billing` | kind in meta: class, interface, trait, enum, anonymous; `category` derived (see 3.4); `constants` (project classes, only those built from strings, section 4.6) |
 | `method` | `method:App\Services\Billing::charge` | `name` (as declared), `return`, `static`, `params` in meta; the node's `line` is where it is declared (its first attribute's line when it has one, as for a class) |
-| `function` | `function:money` | global and namespaced functions, key in lowercase; `return` in meta; the node's `line` is where it is declared |
-| `route` | `route:GET /admin/orders/{id}` | name, action, middleware, domain in meta; searchable by name |
+| `function` | `function:money` | global and namespaced functions, key in lowercase; `return` in meta; the node's `line` is where it is declared. A JS or TS function is `function:<path>#<name>` (section 4.9), a class `class:<path>#<Name>` and a method `method:<path>#<Class>::<name>`, with `lang: js`, `params`, `async`, `static` and `test` in meta |
+| `route` | `route:GET /admin/orders/{id}` | name, action, middleware, domain in meta; searchable by name. An Express route (section 4.10) keeps its URI as Express writes it (`route:GET /api/staff/:id`) and adds `origin` (`express` or `declared`), `file`, `line`, `mounted` and `controls` |
 | `view` | `view:admin.orders.show` | Blade views; file linked via `declares` |
 | `component` | `component:alert` | Blade class or anonymous component |
 | `middleware` | `middleware:auth` | alias; resolved class in meta |
@@ -856,7 +889,7 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | Type | From -> To | Meta |
 |---|---|---|
 | `declares` | file -> class, function, view, doc; class -> method | |
-| `extends` | class -> class | |
+| `extends` | class -> class | also between JS classes (section 4.9) |
 | `implements` | class -> class | |
 | `uses_trait` | class -> class | to the trait's full name however the `use` is written: imported (also in a group), qualified or in the class's own namespace |
 | `calls` | method -> method or external | `member`, `resolution`, `confidence`, `gate` (`strict` or `branch` when the call's result decides something), `scope`, `only`, `except` (a call inside a closure middleware), `callable` (the reference only makes a Closure, section 4.1 rule 13) |
@@ -868,8 +901,8 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `checks_role` | method or view -> role | same, for role checks (`hasRole`, `@role`) |
 | `requires_role` | route or screen -> role | what the route's middleware or handler asks for; one edge per target, with the ways in meta (`mechanisms`, `via`) |
 | `defines_permission` | method -> permission | `Gate::define('name', ...)` |
-| `routes_to` | route -> method or class (invokable) | |
-| `uses_middleware` | route -> middleware | |
+| `routes_to` | route -> method or class (invokable), or JS function (section 4.10) | `via` (the wrapper a handler was handed to), `factory` (the function returns the handler) |
+| `uses_middleware` | route -> middleware | for an Express route: `text`, `order`, `file`, `line`, `via` (the router or app that registered it) |
 | `renders` | method -> view | `view()`, `View::make()`, `response()->view()` |
 | `includes` | view -> view | `directive`: include, includeIf, each, extends |
 | `uses_component` | view -> component | |
@@ -886,6 +919,8 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `mentions` | section -> concept | LLM layer only |
 | `relates_concept` | concept -> concept | LLM layer only; `source: llm` |
 | `requests` | file (js) -> route | phase 7; `verb`, `url` |
+| `imports` | file (js) -> file (js) | a `require`, `import`, `import()` or re-export whose specifier names a module of the graph (section 4.9); `spec`, `kind` (`require`, `import`, `dynamic`, `reexport`) |
+| `exports` | file (js) -> function or class | what the module exports, also a symbol of another module it passes on; `as` |
 | `served_by` | screen -> route | the GET route behind a screen |
 | `displays` | screen -> view | the main view: the first one the handler renders |
 | `opens` | menu_item -> screen | by route name or by URL of the menu entry |
@@ -1064,9 +1099,48 @@ Stage 2 of the functional layer reads what a screen asks of its user: its fields
 
 **The data-attribute convention.** A control with no `href`, `formaction` or form `action` of its own, whose script sends a request, can declare where in a data attribute whose name has `url`, `href`, `action`, `route` or `endpoint` as one of its dash-separated words: `data-url`, `data-url-prices`, `data-href`, `data-action`, `data-confirm-url`. Only a value built with `route()` or `url()` counts, so a `data-url` holding an image or a literal a script may never request is not a destination. The control goes to every route its attributes name, in the order they are written, and to both branches of a `$edit ? route('a') : route('b')`. The verb is the one `data-method` says, and unknown otherwise: a route name needs no verb, and a path matches only when one route has its shape. A control that has a destination of its own keeps it and its data attributes are not read. `action()` is not read (neither application measured uses it in a view). Each edge says `via: data` and the attribute in `attr`; the action's node keeps every attribute it read in `data_targets`, also the ones that name a route the application does not have.
 
-**What is not read.** JSX and Vue single-file components (the React POS of one host is the case that matters: stage 2 does not read it); fields written by a script; a view whose name is computed at runtime or that belongs to a package Mapin has no file for (each is a `limit` of the screen, see 4.5); a controller that renders one of several views by a condition (only the first is read); the layout. A tag opened in both branches of an `@if` leaves the tree one level deeper than the page, so the card or label around a field can be off; the field itself is still found.
+**What is not read.** Vue single-file components and TSX; fields written by a script outside JSX (see 4.4.1 for JSX); a view whose name is computed at runtime or that belongs to a package Mapin has no file for (each is a `limit` of the screen, see 4.5); a controller that renders one of several views by a condition (only the first is read); the layout. A tag opened in both branches of an `@if` leaves the tree one level deeper than the page, so the card or label around a field can be off; the field itself is still found.
 
 **Cost.** String work over each screen's view files: no compile, no PHP evaluated. A language file is an `include` of a plain PHP array, done by the host's own translator.
+
+### 4.4.1 Screens a React script draws
+
+A view often holds an empty `<div id="app">` and loads a script that draws the screen into it. Before 4.4.1 such a screen had no fields and the limit said why. Now the reader draws what the script would, statically, and reads it like the markup of the view (`src/Functional/Script/`).
+
+**Why a parser and not patterns.** Two ways were measured on one application (85 JSX files, 0.9 MB) before choosing. A JavaScript parser with JSX (`mck89/peast`, already a dependency of 4.9) parsed every file, in 4.2 s and 55 MB in all. A tag pattern found 143 tags the parser did not, 46 of them inside strings (a SweetAlert body, a template literal): a tag pattern cannot tell markup from text that only looks like it, nor follow a component to its file. So the reader works on the tree.
+
+**From the view to the component.** For each screen, the sources of its view, the views it includes and the layouts it extends are searched for script paths (`@vite`, `<script src>`, `mix()`, a plain path in a string). A path that is a file of the project is an entry. Each entry's module is parsed and its `createRoot(el).render(<X/>)`, `hydrateRoot(el, <X/>)` and `ReactDOM.render(<X/>, el)` calls are found (`ScriptMounts`), with the element they mount on when it is a `getElementById('id')` or `querySelector('#id')`, or a variable holding one. A mount whose element the screen's markup does not have is not this screen's. A mount whose component depends on a condition (`let Screen = A; if (window.x) Screen = B;`) draws each component under that condition.
+
+**Drawing.** `JsxTree` turns the component's JSX into the same tree `HtmlParser` builds for a view, so the field and action reader does not change. It follows:
+
+- a child component to its declaration: same file, a relative import (default, named, namespace, re-export, `React.lazy(() => import('./X'))`), with the props passed to it bound by name, so `<Field label="Name"/>` gives the child's `{label}` its literal value;
+- a component wrapped in `memo`, `forwardRef`, `observer` or `withRouter`, the `render()` of a class, an arrow function with an expression body, a `const` that holds JSX, an immediately called function, JSX kept in `useMemo(() => <X/>)` or returned by a helper wrapped in `useCallback()`;
+- a name given its JSX later (`let content; if (a) content = <A/>; else content = <B/>;`): each value it can hold where it is drawn, under the conditions that give it that value (the branch's test and the earlier tests negated); a value a branch replaces keeps the other branch's test and what that branch added to it (`if (x) { if (y) c = <B/>; } else c = <C/>;` leaves the first value under `x` and `!(y)`), and an assignment in a loop, a `switch` or a callback is one more value it may hold. A value both branches keep shows under no condition of its own, even when a nested `if` of one branch replaced it (without the `else` above, the first value is not shown under `x && y`): the conditions are a list that must all hold, and "not both" is not one of them;
+- a spread of props (`<Box {...props}/>`): the properties of an object literal written there or held by a name never reassigned, the props of the component it sits in, or the rest of its destructured props (`{...rest}`). A spread the reader cannot read may give any prop, so the props it does not name are unknown, not absent;
+- `cond && <X/>`, `cond ? <A/> : <B/>`, `list.map(i => <Row/>)`: each piece is drawn once, with the condition kept on it as source text (`shown_when`), and a mapped piece is repeated;
+- attributes: `className` and `htmlFor` as `class` and `for`; `value` or `checked` with `onChange` makes a field named by what it binds; `style` that covers the screen marks a backdrop.
+
+The same JSX drawn in two places that never show together (a panel in a phone sheet under `isMobile` and on the page under `!(isMobile)`) is one control, shown under what both places have in common and doing what either does. Two places that can show at once, like a modal component's close button in two modals, are two controls, as a Blade include used twice is. "Never together" is read from the conditions as written: one place needs a condition, or one of its `&&` parts, and the other its exact opposite. A place joins a control only when it can never show with any place already in it, so `a ? X : b ? X : X` is one control; a condition with `||` or `??` outside parentheses is not split into parts. The conditions are compared as text, without the component they belong to: a state `open` of one component and a state `open` of another are taken for one name, so two places of one control under `open` and `!(open)` of different components are taken for one control.
+
+A component from a package (`<Select/>` of a select library) is drawn as `x-` plus its name in kebab case and read through `mapin.functional.components`, like a Blade component; one not declared there is counted with the screen's unknown components. A component of the project the reader cannot find is a limit that says why: imported from a file that is not there, from a file that does not export it, through an alias it does not follow (`@/`, `~/`), declared nowhere, or held by a value it does not follow to a component. The depth is capped (`functional.scripts.max_depth`, default 16) and a module is parsed once per build (an LRU keeps the memory bounded).
+
+**What a button does.** An element with `onClick` (or `onSubmit`, `onMouseDown`, `onPointerDown`, `onDoubleClick`) is an action, also a clickable `<tr>`, `<div>` or `<span>` (`kind: clickable`, labelled by its own text, not by the controls inside it), unless it is a backdrop, a resize handle (`role="separator"`) or its handler only stops the event. Each handler is followed (`ScriptHandlers`) to the requests it sends:
+
+- the handler may be inline, a `useCallback`, a function of the component or of its file, a prop the parent passed, a function imported from another module or a method of an object literal;
+- the calls inside it are followed up to `functional.scripts.handler_depth` (default 4) calls deep, with literal arguments bound to the callee's parameters, so `savePlant('/garden', plant)` makes the callee's `` `${apiPrefix}/plants` `` the path `/garden/plants`. A name that holds one of several paths (`const apiPrefix = mobile ? '/m/api' : '/admin'`) is bound to each, only for a parameter the callee puts in front of a URL, and the routes are possible;
+- a request is one 4.7 already matched in that line range, or one whose URL starts with a value the caller gives (`js.prefixed_requests` on the file node), resolved once the value is known;
+- a function the handler passes by name is followed when the call is one that runs what it is given (`then`, `catch`, `finally`, `setTimeout`, `requestAnimationFrame`, `queueMicrotask`, `requestIdleCallback`, the array methods); given to any other call, what it reaches is possible (`how: callback`);
+- a function reached twice is walked again when the second way is surer or shallower: a route first reached through an effect and then called by the handler itself is certain;
+- a name in front of a URL that something reassigns (`let base = '/a'; if (x) base = '/b';`) is read as every value it is given, and the route is possible when they differ;
+- functions defined inside the handler that run later (a listener, a timer, a returned cleanup) are not followed as if they ran now.
+
+Each route reached is a `submits_to` edge with `via: script`, the chain of functions in `chain` and the line of the request in `at`. They are written certain first, then a route that changes data before the reads the handler makes on the way, otherwise in the order the handler sends them, so the action's `route` is the one it is for. A route that is only possible says `possible: true` and why in `how`: `effect` (the handler sets a state an effect watches, and the effect sends it), `hook` (through a custom hook), `value` (one of several values the URL may take, `CHANNELS[x] || CHANNELS.mail`), `call` (a function returned by a call). The skeleton lists those apart, as `possible_routes`, and an `on_save` entry reached only that way says `possible: true`. Where the handler sends the browser (`window.location.href = ...`, `location.assign`, `window.open`) is `navigates_to`.
+
+**What is said as a limit, never guessed.** A TypeScript or Vue entry; a module that does not parse; a component of the project not found, and why; the component depth cap reached; on the action itself (`limits` in the skeleton), a handler the reader cannot find, a request whose URL starts with a value it never learns (its lead is also kept as `unbound`), and the functions met at the handler depth cap whose calls no shallower way reached (one limit per action, naming the first three and how many more). What is not followed and says nothing: what a handler reaches through markup built from an HTML string, through a listener added in code, or a request that a queue replays later. React state is never simulated: a condition is kept as written.
+
+A request belongs to a handler when 4.7 found it in the lines of the handler's function. Two handlers written on one line (`onClick={() => save()} onBlur={() => check()}` with both bodies inline) both get every request on that line, each as certain: the line is what is matched, not the call.
+
+**Cost.** One parse per JS module a screen reaches, cached for the build within `functional.scripts.memory_budget` (bytes of source kept parsed, default 3,000,000; the least used module is dropped first and parsed again when needed). What the reader remembers of a node (the names a function declares, its effects, whether it has JSX) is kept with the node itself, so a module that is dropped takes it along and a module parsed again is read anew. Measured in section 1.36.
 
 ### 4.5 The skeleton of a screen (stage 2)
 
@@ -1127,7 +1201,7 @@ not another check of the route. The result per route is stored in meta
 
 **Guard.** A check in the handler is `strict` when it stops the request (a statement, `abort_if`,
 `authorize`), `branch` when it decides an `if` or a ternary (also through an assignment in the
-condition: `if ($denied = $this->rejection())`), `value` when its result is only returned or stored. A `value` check is reported as weak and does not count as protection. A helper's
+condition: `if ($denied = $this->rejection())`), `value` when its result is only returned or stored. A `value` check is reported as weak and does not count as protection, and so is a `when` check, an Express middleware registered under a top-level `if` (section 4.10). A helper's
 `value` check takes the gate of the call that reached it: `strict` through `abort_if(! $this->may())`,
 however the method that makes that call was reached (an abort stops the request from anywhere),
 `branch` through an `if`, and nothing (weak) when the call's result is only returned or stored.
@@ -1200,11 +1274,18 @@ project are followed; a package or a bundler alias is not.
 | `LIST_URL`, a constant of the file holding any of the above | its value |
 | `` id ? `/admin/books/${id}` : '/admin/books' `` | both URLs |
 | `` `${base}/books` `` with `base` a parameter, a prop or a property | nothing |
+| `` `${API}/books` `` with `const API = import.meta.env.VITE_API \|\| '/api'` | `/api/books`: an env var with a literal to fall back on reads as the literal (also `process.env.X ?? 'x'`) |
 
 A constant is a name the file declares once with a value and never assigns again, and that is
 never a parameter, a destructured name, a loop variable or an import anywhere in the file. Scope
 is not tracked, so a name used both ways is not read. The query string and the fragment are left
 out. A URL must start with `/` (not `//`); anything else is not this application's.
+
+**Base URL.** A client made with `axios.create({ baseURL })` puts its `baseURL` in front of every
+relative URL it calls, as axios does, when the base is a literal, a constant of the file or an env
+var with a literal to fall back on: `api.get('/staff')` on `baseURL: '/api'` requests `/api/staff`,
+also from a file that imports the client. A base the file cannot read (`window.location.origin`)
+leaves the URL as written, and an absolute URL (`https://...`) is never this application's.
 
 **Verb.** The call's own name (`axios.put`), else the `method` (or jQuery's `type`) of the options,
 also when the options object is a constant of the file. No options, or options without that key,
@@ -1333,6 +1414,196 @@ not know, a class built from a config value, a model event fired by hand, and a 
 not effects here, and neither is a Closure made out of a write (`$order->update(...)`, a `callable` edge, section 4.1 rule 13), which writes nothing where it is made. A message held in a variable is listed by its source. Both sides of a condition
 are listed, each with its condition; nothing says that two of them exclude each other.
 
+### 4.9 JavaScript and TypeScript symbols
+
+`JsExtractor` also parses each JS and TS file (Peast, ES2024 and JSX) and `JsSymbolReader` reads
+what it declares at its top level and what it calls. It works like the PHP side, with keys that
+carry the file because a JS name only means something inside its module:
+`function:src/db.js#query`, `class:src/queue.ts#Queue`, `method:src/queue.ts#Queue::add`.
+
+**What becomes a node.** A function declaration, a `const`/`let`/`var` holding a function, an
+arrow or a class, a class and its methods (also a field holding an arrow, with `static` and
+getters/setters marked), and a function or class an export defines in place
+(`module.exports.run = function () {}`, `export default function () {}`, named after the export).
+A value (a `Map`, an object, a client a package returned) is not a symbol: nothing is a node
+because of its name alone.
+
+**Modules.** Both systems are read: `require` (also destructured, inline or inside a function),
+`module.exports = ...`, `module.exports.x =`, `exports.x =`, `import` (default, named, namespace),
+`export` (declarations, lists, default, `export *` and `export { x } from`) and `import()` with a
+literal specifier. A specifier is followed when it is relative and names a file of the graph:
+without an extension it tries `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts` and the
+same as `/index.*`; a `.js` that does not exist tries the `.ts` next to it, which is how
+TypeScript writes its ES imports. A package, a `node:` module, a bundler alias (`@/x`) and an
+asset (`.css`, `.json`, `.svg` ...) are not modules of the graph and say nothing (the packages a
+module imports are listed in its file node). The default import of a CommonJS module is the module
+itself, as Node does it.
+
+**Calls.** A call belongs to the function or method whose body holds it, a callback inside it
+included; code at the top of the module belongs to the file. Followed, with the resolution and
+confidence of section 3.3:
+
+| Call | Resolution |
+|---|---|
+| a function of the same module, or one imported by name, by default or through a barrel | `static` (1.0) |
+| `mod.fn()` on a module that was required or imported whole | `static` (1.0) |
+| `new Foo()` | `new` (1.0), an `instantiates` edge |
+| `this.m()` in a class, also a method the class inherits from a class of the graph | `this` (1.0) |
+| `super.m()` | `parent` (1.0) |
+| `x.m()` where `x` holds a `new Foo()` of the same module or function | `local_assign` (0.8) |
+| a name bound with `let` or `var` at the top of the module | `local_assign` (0.8) |
+
+A name is only followed when the module binds it at its top or as a `require` inside the function:
+a parameter or a local with the same name hides it, so `function run(query) { query() }` says
+nothing. Block scopes are not told apart (a name bound anywhere in a function hides the outer one
+in all of it), which can only leave a call out, never point it at the wrong symbol.
+
+**Unresolved.** What should resolve and does not: a relative specifier with no file of the graph
+behind it, a name a module of the graph does not export (reported once at the import, not again at
+each use), a method missing from a class whose ancestors are all in the graph, and an `import()` or
+`require()` whose specifier is only known at runtime. A class that extends something the graph
+cannot name (a package's class, a global such as `HTMLElement`) may inherit the method, so a
+missing one says nothing; so does a module that builds its exports at runtime or spreads them. A
+member the class or an ancestor keeps in a field (`this.onTick = onTick` anywhere in its code, or a
+class field that is no function) says nothing either: `this.onTick()` calls whatever the field
+holds, often a function handed to the constructor. Found on a desktop client whose classes take
+their callbacks that way: 38 calls had been reported as missing methods.
+
+**Tests.** `*.test.*`, `*.spec.*` and a file under `test/`, `tests/`, `spec/`, `__tests__/`,
+`__mocks__/` or `e2e/` are tests: their nodes carry `test`, and `callers` and `impact` leave them
+out unless `include_tests` asks for them, so a function called from twenty tests does not drown
+the two places the application calls it.
+
+**TypeScript.** Node removes the types (`module.stripTypeScriptTypes` in strip mode, Node 22.13 or
+newer, set with `mapin.node`/`MAPIN_NODE`): every TS file of a build goes to one Node process,
+which runs only that function on the files' text, and the result keeps the original lines and
+columns. The standalone host's image carries a pinned Node for this (section 9.1). Strip mode
+cannot remove what has to become code (`enum`, `namespace`, parameter properties in a
+constructor): such a file, or every TS file when there is no Node, is left out with a warning, and
+its HTTP calls (section 4.7, which works on the text) are still read. A file that does not parse is
+kept the same way, with a warning.
+
+**Incremental builds.** A module is one symbol for `symbol_deps`, `jsmodule:<path>`. Every edge or
+unresolved row that read another module depends on it, and a lookup that found no file depends on
+each path it tried, so a change in a module, a new file and a deleted one re-resolve what reads it.
+
+**The PHP side.** JS classes and functions share the node types but not the namespace: they are
+kept out of the symbol index the PHP resolver uses, and out of the symbols a changed PHP file is
+compared with.
+
+**Measured** (2026-12-21, invented fixture in `tests/Fixtures/js-symbols`, and two real projects
+read-only): a Node project of 163 JS and TS files, all parsed, gives 757 functions, 2,625 calls,
+291 imports and no unresolved rows in a 3.4 s build at 31 MB; the 302 files of a Laravel app's
+`resources/js`, all parsed, give 1,185 functions and 5,571 calls in 6.9 s at 80 MB (0.5 s and 12
+MB before, when only URLs were read), with 4 unresolved rows, all real: three tests import files
+outside the indexed paths and one `import()` takes a variable.
+
+### 4.10 Express routes
+
+A Node API written with Express has its routes in the JS code, not in a route file Laravel can
+list, so they are put together from the code itself: `JsSymbolReader` (section 4.9) keeps, for
+every module, the apps and routers it makes and what it registers on them, in source order, and
+`ExpressRoutes` joins them across files once every module is in the graph (after pass 1, before
+pass 2, so a call from the browser finds the route it requests). Like Laravel's, Express routes are
+not tied to one file and are rebuilt in full on every build, incremental ones included.
+
+**Apps and routers.** `express()` makes an app; `express.Router()`, and `Router()` imported or
+required from `express`, make a router. Only a name the module binds at its top is followed. An app
+no other app mounts is a root, and its routes are the project's: an app made in a test (section
+4.9) is left out. `app.listen()`, `app.set()` and the rest are not registrations.
+
+**Mounts.** `use(path?, x)` mounts `x` when `x` is an app or a router: a local of the module, an
+export of a module of the graph (`module.exports = router`, `module.exports.router = router`,
+`export default router`, a property of an exported object: `accounts.openRouter`), or a `require()`
+written in place (`app.use('/hooks', require('./hooks').router)`). The path of a route is the paths
+of its mounts joined the way Express joins them (`/api` and `/staff` make `/api/staff`; `/` under
+`/api/reports` is `/api/reports`). `router.route('/notes').get(a).post(b)` registers both verbs on
+one path; `all` is `ANY`.
+
+**Middleware and order.** Every other `use()` argument is middleware, scoped to the path it was
+registered under. Express runs the registrations of an app or router in the order the code makes
+them, and so does this: middleware applies to every route registered after it under its path,
+including the routes of a router mounted later, and not to the ones registered before. That is how
+an open router mounted before `router.use(requireUser)` stays outside the login check while the
+rest of the API is behind it. The arguments of a route before its handler are its own middleware. Arrays are flattened at any
+depth, as Express does (`[requireUser, requireRight('see')]` is two middleware), and so is an
+array a top-level `const` of the module holds, given as it is (`guard`) or spread (`...guard`),
+except an array of strings given to `use()`, which is a list of paths. A spread of anything else
+(`...rights.guards`) is an unresolved row of kind `uses_middleware`: its checks cannot be read. Each becomes a `uses_middleware` edge with the text as written (`requireUser`,
+`requireRight("view_staff")`, `cors({...})`), the order, and the router or app that registered it.
+
+**Conditions.** A registration under an `if` at the top of the module (`if (process.env.DEMO) {
+app.get(...) }`) is read, and the route keeps the condition in `when` (`!(...)` for an `else`,
+one entry per nested `if`). A router mounted under one passes the condition on to its routes, and a
+middleware under one passes it on to the routes it applies to. A check that only runs when a
+condition holds is listed as weak (`guard: when`) and does not count as protection: whether the
+condition holds is only known when the module loads.
+
+**What is not placed.** A registration that is not a statement at the top of the module, or of a
+top-level `if`, is not made a route: inside a function (`function setup() { app.post(...) }`), in a
+callback (`paths.forEach((p) => app.get(p, h))`), in a loop, or on a router a function makes and
+returns (`function make() { const r = express.Router(); r.get(...); return r; }`). Express only
+runs it when that code runs, which a reading of the code cannot tell. Each is an unresolved row of
+kind `registers` with its line and the verb and path as written (two on one line, as in a
+ternary, are two rows), so a route is never left out without a trace. A parameter or a local that only shares the name of the module's app is not
+reported.
+
+**Handlers.** The last argument of a route is its handler, and `routes_to` points at the function
+the route runs:
+
+| Written as | Handler |
+|---|---|
+| `(req, res) => {}` or `function () {}` in place | a function of its own, `function:<file>#router.get /staff`, whose calls are its, not the module's |
+| `listNotes`, a function of the module or one imported | that function |
+| `const h = ...`, a constant holding a function | the function |
+| `wrap(updateStaff)`, a call given exactly one function | that function, with `via: wrap` |
+| `wrap(async (req, res) => {})` | the function in place, with `via: wrap` |
+| `lockFactory('lock')`, a call given no function | the function that builds the handler, `factory: true`, confidence 0.6 |
+
+A handler from a package (`cors()`), or one this reading cannot name, says nothing.
+
+**Checks.** A middleware that is a call to a function declared in `mapin.authorization.calls`
+(section 4.6) is a check of the route, with the argument the entry names as its target:
+`requireRight('manage_staff')` asks for the permission `manage_staff`. A constant that holds such a
+call is read the same (`const requireBoss = requireRight('manage_staff')`, then
+`router.post(..., requireBoss, ...)`). The match is by the function's own name, so
+`rights.requireRight(...)` matches `requireRight`. The checks are kept in the route's `controls`
+and the access analysis counts them as middleware checks (`mechanism: middleware:requireRight`).
+A middleware named in `authentication_middleware` or `access_middleware` is classified by its last
+dotted segment (`auth.requireUser` is `requireUser`); any other is listed as unclassified, as on the
+Laravel side.
+
+**Declared routes.** A route the code does not register with Express (a raw `http` server, a
+framework Mapin does not read) can be declared in `mapin.routes`: `method`, `uri` and an optional
+`handler` written `path#name` (a function of that module, or one it exports). It becomes a route
+node with `origin: declared`. A declared handler that is not a function of the graph is a build
+warning.
+
+**Unresolved.** What should resolve and does not: a registration that is not placed (kind
+`registers`, above), a spread of middleware only known at runtime (kind `uses_middleware`), a route whose path is only known at runtime (kind `route_path`), a `use()` argument taken from a module of the graph that is not there (kind
+`mounts`: it may have been a router), and a handler that names something the graph should have and does not, such as an
+export a module of the graph does not declare (kind `routes_to`). They carry `receiver_hint:
+express`. A handler from a package or a global says nothing, as in section 4.9.
+
+**Shape.** `RouteShape` (section 4.7) reads an Express parameter as a parameter: `:id`, `:id?` and
+`:id(\d+)` are `{}`, so `` api.patch(`/staff/${id}`) `` matches `PATCH /api/staff/:id`.
+
+**Measured** (2026-12-21, invented fixture in `tests/Fixtures/express-app`, and a real project
+read-only): a Node project of 345 files (an Express API and a React panel) gives 107 routes from
+one app and the ten routers it mounts, two levels deep, plus 6 declared ones, all with their handler but one (an
+`OPTIONS` route handled by a package's middleware). 32 routes carry a permission read from a
+middleware call, one of them through a constant. The 97 routes behind the login middleware have it
+and the 4 registered before it do not. The panel's 78 HTTP calls are linked to their routes through
+its client's `baseURL`; what is left out is a client handed in at runtime and a URL whose last
+segment is only known at runtime. The full build takes 5.3 s and leaves no unresolved row of its
+own.
+
+**Limits.** A router or app passed around at runtime (a parameter, a value returned by a function)
+is not followed: what a function registers on one is a `registers` row, not a route. An array of
+middleware imported from another module is not expanded (a spread of it is a row). A `requests` edge of a JS file
+that did not change is not re-resolved when only the routes change (an incremental build), as with
+Laravel's routes: `--full` re-links every call.
+
 ## 5. Storage
 
 SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild. `builds`, `query_misses` and `build_warnings` are the history that rebuild carries across instead of dropping (section 1.28).
@@ -1398,11 +1669,11 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 |---|---|---|
 | `find` | `name`, `type?`, `fuzzy?` | exact node(s) by key, FQCN, short class name, `Class::method`, route name or URI, middleware alias, trailing namespace segments, view name, table name, Artisan command name; each row carries `matched_by` (section 1.26) |
 | `node` | `key` | node details, edge counts by type, file and line |
-| `callers` | `key`, `depth=1`, `min_confidence=0` | who calls, injects, instantiates or resolves this node |
+| `callers` | `key`, `depth=1`, `min_confidence=0`, `include_tests=false` | who calls, injects, instantiates or resolves this node; a caller in a test only with `include_tests` (section 4.9) |
 | `callees` | `key`, `depth=1` | what this node calls, renders, dispatches |
-| `impact` | `key`, `depth=3`, `types?`, `min_confidence=0` | reverse reachability grouped by node type: methods, classes, routes, views, jobs, commands, docs; each item with path length and min confidence |
+| `impact` | `key`, `depth=3`, `types?`, `min_confidence=0`, `include_tests=false` | reverse reachability grouped by node type: methods, functions, classes, routes, views, jobs, commands, docs, JS files; each item with path length and min confidence. A JS module counts as what it declares, so its impact is who calls into it plus who imports it; what only a test reaches is left out without `include_tests` |
 | `path` | `from`, `to`, `max_depth=6` | shortest edge path |
-| `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions |
+| `route` | `uri` or `name` | route, handler chain, middleware, views rendered, models touched; a bare URI with several methods returns the candidates as suggestions. `handler` is the first target of `routes_to`; an Express or declared route adds `origin`, `file`, `line`, `mounted` and `controls` (section 4.10) |
 | `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
 | `skeleton` | `screen`, `locale?` | everything the graph knows about one screen in one deterministic document: title, menu paths, module, permissions, forms, fields (label, help, options, section), actions and the route each goes to, neighbouring screens, the limits of what was read, and a fingerprint (section 4.5). Same lookup and ambiguity rules as `screen` |
 | `effects` | `route`, `depth?`, `locale?` | what happens when the route runs: the models and tables it writes, the events, jobs, listeners and observers it wakes, the mails, notifications and outbound HTTP calls, where it redirects and what it tells the user, each with the conditions it runs under and where it is written (section 4.8) |
@@ -1471,7 +1742,25 @@ php artisan mapin:clear
 
 Every command supports `--json` for machine consumption. Exit code 1 on build errors, 2 on staleness warnings when `--strict` is passed (for CI).
 
-`mapin:install-hooks` (section 1.16) installs `post-commit`/`post-merge` hooks that rebuild in the background - opt-in, not run automatically by anything else in this package.
+`mapin:install-hooks` (section 1.16) installs `post-commit`/`post-merge` hooks that rebuild in the background - opt-in, not run automatically by anything else in this package. They go where git runs them (`git rev-parse --git-path hooks`): for a linked worktree that is the main checkout's hooks, and `core.hooksPath` moves them.
+
+### 9.1 The standalone host
+
+`host/` is a minimal Laravel 13 application that runs every command above on a project it does not boot (docs/HOST.md):
+
+```
+php host/bin/mapin [--project=<folder>] [--graph=<file>] <command> [arguments]
+host/bin/mapin-docker [--project=<folder>] [--graph=<file>] <command> [arguments]   # the same, in the host/Dockerfile image
+host/bin/mapin-docker install-hooks
+```
+
+The project is the application's base path, so paths in answers stay relative to it, but nothing of the project is loaded: the host builds its `Application` by hand rather than through `Application::configure()`, which would read the base path's `bootstrap/providers.php` and `app/Console/Commands`; its package manifest, provider manifest, config and storage are its own; and the environment that matters (`DB_*`, `CACHE_STORE`, ...) is set before Laravel reads anything. `tests/Fixtures/host-project` is a project whose `.env`, `config/`, `vendor/autoload.php`, `bootstrap/` and commands all throw or point nowhere when read, and a build over it must finish.
+
+The host sets `config('mapin.boot')` to `false`: a build runs as with `--no-boot` (the router and container in the process are the host's, not the project's), Blade goes through `DirectiveScanner`, `mapin:doctor` reports the router as not read instead of failing, and the MCP server's instructions say the project is read from its files. What `config/mapin.php` holds in an app, `mapin.json` at the project root holds here (`paths`, `exclude`, `auto_paths`, `vendor_paths`, `memory_limit`); without it the whole project is read minus dot-folders and build output. An unknown key is a warning, a wrong shape stops the run.
+
+`mapin-docker` runs one throwaway container per call: checkout read-only at `/project` (the git common dir of a linked worktree also read-only, at its own path), graph folder writable at `/graph`, no network, a memory cap, the caller's user. Builds on one graph are serialised with `flock`; a build's stdin is closed so it cannot take an MCP client's first message.
+
+The image carries Node 22 (the official binary, pinned, nothing else from npm) only to remove TypeScript types before a TS file is parsed (section 4.9). It runs inside the same container, with the same lack of network.
 
 ---
 

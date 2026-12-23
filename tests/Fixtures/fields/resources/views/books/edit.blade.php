@@ -10,4 +10,5 @@
     </div>
     <input type="text" name="subtitle" id="subtitle">
 </form>
+<p>Not this one? <a href="{{ route('books.index') }}">Back to the books</a></p>
 @endsection

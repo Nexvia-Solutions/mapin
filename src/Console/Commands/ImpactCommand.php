@@ -16,7 +16,7 @@ use Mapin\Store\SqliteStore;
 final class ImpactCommand extends Command
 {
     /** @var string */
-    protected $signature = 'mapin:impact {key} {--depth=3} {--min-confidence=0} {--json}';
+    protected $signature = 'mapin:impact {key} {--depth=3} {--min-confidence=0} {--include-tests} {--json}';
 
     /** @var string */
     protected $description = 'List everything reachable backward from a node: routes, views, jobs, commands, callers';
@@ -33,9 +33,10 @@ final class ImpactCommand extends Command
         $key = (string) $this->argument('key');
         $depth = (int) $this->option('depth');
         $minConfidence = (float) $this->option('min-confidence');
+        $includeTests = (bool) $this->option('include-tests');
         $query = new Query(new SqliteStore($storagePath), base_path());
-        $result = $query->impact($key, $depth, $minConfidence);
-        $envelope = $query->envelope('impact', ['key' => $key, 'depth' => $depth, 'min_confidence' => $minConfidence], $result);
+        $result = $query->impact($key, $depth, $minConfidence, $includeTests);
+        $envelope = $query->envelope('impact', ['key' => $key, 'depth' => $depth, 'min_confidence' => $minConfidence, ...($includeTests ? ['include_tests' => true] : [])], $result);
 
         if ($this->option('json')) {
             $this->line((string) json_encode($envelope, JSON_PRETTY_PRINT));

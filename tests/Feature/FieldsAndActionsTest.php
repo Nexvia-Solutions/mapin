@@ -229,6 +229,17 @@ it('changes the fingerprint when a screen changes and not when only the code aro
         ->and($changed['sections']['access'])->toBe($before['sections']['access']);
 });
 
+it('connects screens through a plain link, not only through a button', function () {
+    buildFields();
+    $edit = skeletonOf('books.edit')['result'];
+    $index = skeletonOf('books.index')['result']['connections'];
+
+    // "Back to the books" is a plain link: no action of the screen, but a way out of it.
+    expect(array_column($edit['actions'], 'label'))->not->toContain('Back to the books')
+        ->and(array_column($edit['connections']['links_to'], 'key'))->toContain('screen:books.index')
+        ->and(array_column($index['reached_from'], 'key'))->toContain('screen:books.edit');
+});
+
 it('lists the screens a screen links to and the ones that link to it', function () {
     buildFields();
     $index = skeletonOf('books.index')['result']['connections'];

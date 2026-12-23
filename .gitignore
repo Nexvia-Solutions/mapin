@@ -6,3 +6,5 @@
 /build/
 /storage/mapin/
 .DS_Store
+/host/vendor/
+/host/composer.lock

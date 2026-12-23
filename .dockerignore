@@ -1,0 +1,10 @@
+.git
+vendor
+host/vendor
+host/composer.lock
+tests
+spike
+build
+storage
+.phpunit.cache
+.pest.cache

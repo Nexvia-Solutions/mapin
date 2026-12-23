@@ -1,0 +1,139 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * The standalone host (SPEC.md section 9.1): runs Mapin's commands on a project that is not a
+ * Laravel application, or one whose own app should not be booted for it.
+ *
+ *   mapin [--project=<folder>] [--graph=<file>] <command> [arguments]
+ *
+ * <command> is a Mapin command without its prefix (build, find, impact, query, mcp, doctor, ...)
+ * or with it (mapin:build). The project defaults to MAPIN_PROJECT, then the current folder; the
+ * graph to MAPIN_STORAGE, then <project>/.mapin/graph.sqlite.
+ *
+ * What this host does not take from the project: its .env, its config/, its installed packages and
+ * its routes. The project is the base path, so every path Mapin reports is relative to it, and the
+ * only thing written is the graph.
+ */
+
+use Illuminate\Contracts\Console\Kernel as ConsoleKernelContract;
+use Illuminate\Contracts\Debug\ExceptionHandler as ExceptionHandlerContract;
+use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Bootstrap\LoadConfiguration;
+use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
+use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
+use Mapin\Host\InvalidProjectConfig;
+use Mapin\Host\ProjectConfig;
+use Symfony\Component\Console\Input\ArgvInput;
+
+$hostRoot = dirname(__DIR__);
+require $hostRoot.'/vendor/autoload.php';
+
+$args = array_slice($argv, 1);
+$project = getenv('MAPIN_PROJECT') ?: null;
+$graph = getenv('MAPIN_STORAGE') ?: null;
+foreach ($args as $i => $arg) {
+    if (str_starts_with($arg, '--project=')) {
+        $project = substr($arg, strlen('--project='));
+        unset($args[$i]);
+    } elseif (str_starts_with($arg, '--graph=')) {
+        $graph = substr($arg, strlen('--graph='));
+        unset($args[$i]);
+    }
+}
+$args = array_values($args);
+
+$project = rtrim($project ?? (string) getcwd(), '/');
+if (! is_dir($project)) {
+    fwrite(STDERR, "Mapin: the project folder {$project} does not exist. Pass the folder to read with --project=<folder>, or run mapin from inside it.\n");
+    exit(2);
+}
+$graph ??= $project.'/.mapin/graph.sqlite';
+
+try {
+    $projectConfig = ProjectConfig::load($project);
+} catch (InvalidProjectConfig $e) {
+    fwrite(STDERR, $e->getMessage()."\n");
+    exit(2);
+}
+
+// A graph a group shares (MAPIN_UMASK=0002) needs its files, the -wal and -shm SQLite creates next to
+// it included, writable by that group, which PHP's own umask would not give them.
+// SQLite creates a database with 0644 whatever the umask allows, and a full build swaps in a new
+// file, so the graph is given its mode when the command ends; the -wal and -shm SQLite creates
+// later copy the database file's own mode.
+$umask = getenv('MAPIN_UMASK');
+if (is_string($umask) && preg_match('/^0?[0-7]{3}$/', $umask) === 1) {
+    $mask = (int) octdec($umask);
+    umask($mask);
+    register_shutdown_function(static function () use ($graph, $mask): void {
+        $me = function_exists('posix_geteuid') ? posix_geteuid() : null;
+        foreach ([$graph, $graph.'-wal', $graph.'-shm'] as $file) {
+            if (is_file($file) && ($me === null || @fileowner($file) === $me)) {
+                @chmod($file, 0666 & ~$mask);
+            }
+        }
+    });
+}
+
+$command = $args[0] ?? 'list';
+if (! in_array($command, ['list', 'help', '--help', '-h', '--version', '-V'], true) && ! str_starts_with($command, 'mapin:')) {
+    $command = 'mapin:'.$command;
+}
+$args[0] = $command;
+if (in_array($command, ['mapin:build', 'mapin:doctor'], true)) {
+    foreach ($projectConfig->warnings as $warning) {
+        fwrite(STDERR, $warning."\n");
+    }
+}
+
+// Nothing of the host's own framework setup may need a database, a cache or a session, and none
+// of it may come from the project's .env: these are set here, before Laravel reads anything.
+foreach ([
+    'APP_ENV' => 'production',
+    'APP_DEBUG' => 'false',
+    'CACHE_STORE' => 'array',
+    'SESSION_DRIVER' => 'array',
+    'QUEUE_CONNECTION' => 'sync',
+    'LOG_CHANNEL' => 'stderr',
+    'DB_CONNECTION' => 'sqlite',
+    'DB_DATABASE' => ':memory:',
+    // Package discovery reads the host's own vendor/, never the project's.
+    'COMPOSER_VENDOR_DIR' => $hostRoot.'/vendor',
+] as $name => $value) {
+    if (getenv($name) === false) {
+        putenv("{$name}={$value}");
+        $_ENV[$name] = $_SERVER[$name] = $value;
+    }
+}
+
+// The framework's own caches (the package and provider manifests) go to a scratch folder per user
+// and per host install, never to the project's bootstrap/: a stale one there, or the project's own
+// cached config, would bring the project's providers into the host.
+$installed = $hostRoot.'/vendor/composer/installed.json';
+$scratch = sys_get_temp_dir().'/mapin-host-'.(function_exists('posix_getuid') ? posix_getuid() : 'u')
+    .'-'.substr(md5($hostRoot.'|'.(is_file($installed) ? filemtime($installed) : 0)), 0, 10);
+foreach (['/bootstrap/cache', '/storage/framework/views', '/storage/logs'] as $dir) {
+    if (! is_dir($scratch.$dir)) {
+        @mkdir($scratch.$dir, 0700, true);
+    }
+}
+
+// Built by hand rather than with Application::configure(): that one also reads the base path's
+// bootstrap/providers.php and app/Console/Commands, which here are the project's, not the host's.
+$app = new Application($project);
+$app->useBootstrapPath($scratch.'/bootstrap');
+$app->useEnvironmentPath($hostRoot);
+$app->useConfigPath($hostRoot.'/config');
+$app->useStoragePath($scratch.'/storage');
+$app->singleton(ConsoleKernelContract::class, ConsoleKernel::class);
+$app->singleton(ExceptionHandlerContract::class, ExceptionHandler::class);
+$app->afterBootstrapping(LoadConfiguration::class, function (Application $app) use ($projectConfig, $graph): void {
+    // Set before the providers register: MapinServiceProvider's mergeConfigFrom() keeps values
+    // that are already there and fills in its defaults around them.
+    $app['config']->set('mapin', [...$projectConfig->config, 'storage' => $graph, 'boot' => false]);
+});
+
+exit($app->handleCommand(new ArgvInput(['mapin', ...$args])));

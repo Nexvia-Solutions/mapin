@@ -114,6 +114,15 @@ pregunta nunca difieren. Ver [docs/MCP.md](docs/MCP.md) para la configuración d
 (`.mcp.json` de Claude Code, `.cursor/mcp.json` de Cursor, incluida la variante con `docker exec`
 para una aplicación en containers).
 
+## Proyectos que no son una app Laravel
+
+El host independiente de `host/` corre Mapin sobre un proyecto sin arrancarlo: un código en Node u
+otro que no es Laravel, o una app Laravel que preferís no levantar solo para indexarla. Lee los
+archivos del proyecto, guarda el grafo al lado (o donde le digas) y ofrece las mismas herramientas
+de CLI y MCP, desde una imagen Docker o con un `composer install` común. Las rutas y los bindings
+del contenedor necesitan la app arrancada, así que un grafo armado así no los tiene. Ver
+[docs/HOST.md](docs/HOST.md) (en inglés).
+
 ## Usar Mapin con Laravel Boost
 
 Boost le cuenta a tu agente qué tiene tu app. Mapin le cuenta qué depende de qué, antes de que toque
@@ -175,7 +184,21 @@ forma habitual (ver arriba y [docs/MCP.md](docs/MCP.md)).
 - **JavaScript**: llamadas `fetch`/`axios`/`$.ajax` de jQuery (y clientes hechos con
   `axios.create()`), unidas a la ruta que piden por URL y verbo. La URL puede ser literal o armada
   en el archivo (`` `/books/${id}` ``, una constante del archivo); lo que solo se sabe en tiempo de
-  ejecución se une a un parámetro de la ruta.
+  ejecución se une a un parámetro de la ruta. El `baseURL` de un cliente se pone delante de las URL
+  que llama.
+- **Rutas de Express**: las rutas de una API de Node hecha con Express, armadas a través de los
+  routers que monta, con los middleware que tiene delante cada una en el orden en que Express los
+  corre, la función que la atiende (escrita ahí, importada o pasada por un envoltorio como
+  `wrap(fn)`) y los controles que hace un middleware que es una llamada
+  (`requireRight('manage_staff')`) cuando el proyecto los declara. Una ruta que el código no
+  registra en Express se puede declarar. `route`, `access` y las llamadas del navegador andan sobre
+  ellas igual que sobre las de Laravel.
+- **Símbolos de JavaScript y TypeScript**: las funciones, clases y métodos de cada módulo, sus
+  `require`, `import` y exports en los dos sistemas de módulos, y las llamadas entre ellos de un
+  archivo a otro (a través de un barrel, un import por default, `this`, `super`, un método
+  heredado), así `callers` e `impact` responden para JS como para PHP. Los tests quedan marcados y
+  fuera de `callers` e `impact` salvo que los pidas (`--include-tests`). TypeScript se lee cuando
+  Node 22.13 o más nuevo le saca los tipos; sin Node esos archivos se saltean con un aviso.
 - **Análisis**: detección de comunidades con Louvain y grado de hub/bridge sobre el grafo de
   llamadas e inyecciones, corrido a demanda (`mapin:communities`), nunca durante un build normal.
 - **Documentación semántica** (opcional, `mapin:docs --with-llm`): conceptos y relaciones entre
@@ -211,6 +234,7 @@ La lista completa, con el razonamiento detrás de cada punto, está en
 
 - [docs/MCP.md](docs/MCP.md) - configuración del servidor MCP y la lista completa de tools
 - [docs/EXTENDING.md](docs/EXTENDING.md) - cómo agregar tu propio extractor o tool de consulta
+- [docs/HOST.md](docs/HOST.md) - el host independiente: Mapin sobre un proyecto sin arrancarlo
 - [SPEC.md](SPEC.md) - la especificación completa (en inglés): modelo del grafo, cada extractor y
   regla de resolución, el contrato de las queries, y un relato fase por fase de qué se construyó,
   qué se verificó contra una aplicación real, y cada bug real encontrado en el camino

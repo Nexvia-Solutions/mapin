@@ -33,13 +33,24 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: sqlite3, pdo_sqlite
+          extensions: sqlite3, pdo_sqlite, mbstring
           coverage: none
+
+      # TypeScript files are read once Node removes their types (module.stripTypeScriptTypes,
+      # 22.13 or newer); the tests that need it skip without it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Install dependencies
         run: |
           composer require "illuminate/contracts=${{ matrix.laravel }}" --no-interaction --no-update
           composer update --prefer-dist --no-interaction --prefer-stable
+
+      # The standalone host (host/) is its own Laravel 13 app; its tests skip without it.
+      - name: Install the standalone host
+        if: matrix.laravel == '13.*'
+        run: composer install -d host --prefer-dist --no-interaction --no-progress
 
       - name: Pint
         run: vendor/bin/pint --test

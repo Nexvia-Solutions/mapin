@@ -61,6 +61,33 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Read the booted application
+    |--------------------------------------------------------------------------
+    |
+    | Routes, container bindings and the Blade compiler come from the running
+    | application. The standalone host (SPEC.md section 9.1) sets this to false:
+    | the application running there is the host, not the project, so what its
+    | router and container hold says nothing about the project. A build then
+    | runs as if --no-boot had been given.
+    |
+    */
+    'boot' => true,
+
+    /*
+    |--------------------------------------------------------------------------
+    | Node, for TypeScript
+    |--------------------------------------------------------------------------
+    |
+    | TypeScript files are read once their types are removed, which Node does
+    | (`module.stripTypeScriptTypes`, Node 22.13 or newer). Nothing else runs in
+    | it. Without it the TypeScript files are left out with a warning and the
+    | rest of the build goes on.
+    |
+    */
+    'node' => env('MAPIN_NODE', 'node'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Vendor paths indexed for type resolution only
     |--------------------------------------------------------------------------
     |
@@ -181,7 +208,16 @@ return [
     |   for another one without a rebuild.
     |
     | 'components': Blade components the field reader should know, as `'x-my-select' => 'select'`
-    |   (select, text, textarea, checkbox, radio, date, file, label, button, form or ignore).
+    |   (select, text, textarea, checkbox, radio, date, file, label, button, form or ignore). A
+    |   React component that comes from a package is drawn as the same kind of tag, its name in
+    |   kebab case (`<Select>` from react-select is `x-select`), so it is declared here too.
+    |
+    | 'scripts': a view whose React entry point (named in the view, an include or its layout)
+    |   mounts a component on one of its elements gets that component drawn there and read like
+    |   its markup: fields, buttons, sections, the condition each one shows under, and the routes
+    |   each button's handler reaches. 'max_depth' caps how deep components are followed,
+    |   'handler_depth' how many calls deep a handler is, and 'memory_budget' how many bytes of
+    |   script source stay parsed at once (3,000,000 by default). Off with 'enabled' => false.
     |
     | 'help_attributes': attributes whose value is the help text of a field. `data-help` is the
     |   convention; `data-ayuda` is the same in Spanish.
@@ -198,6 +234,11 @@ return [
         'locale' => null,
         'components' => [],
         'help_attributes' => ['data-help', 'data-ayuda'],
+        'scripts' => [
+            'enabled' => true,
+            'max_depth' => 16,
+            'handler_depth' => 4,
+        ],
         'menu_providers' => [],
         'access_providers' => [
             DefaultAccessProvider::class,
@@ -220,6 +261,8 @@ return [
     |   holds what it asks about (`kind` is `permission`, `module` or `role`; `arg` is the position,
     |   starting at 0; `action_arg` the position of an action such as `view` or `edit`). Example:
     |       ['name' => 'userMay', 'checks' => [['kind' => 'permission', 'arg' => 0]]],
+    |   The same entry reads an Express middleware that is a call (`requireRight('x')`, or a
+    |   constant that holds one), named by the function's bare name (SPEC.md section 4.10).
     |
     | 'authentication_middleware': route middleware that only checks who you are or shapes the
     |   request, never what you may do. `auth`, `throttle`, `verified` and the like are built in.
@@ -239,6 +282,22 @@ return [
         'access_middleware' => [],
         'handler_depth' => 1,
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Routes the code does not register through a router Mapin reads
+    |--------------------------------------------------------------------------
+    |
+    | Laravel's routes and an Express app's are read by themselves (SPEC.md sections 4.1 and 4.10).
+    | A route served some other way (a raw `http` server, a framework Mapin does not read) can be
+    | declared here, with its handler as `path#name` (the path relative to the project, the name a
+    | function the file declares or exports). It becomes a route node like any other, so a call
+    | from the browser finds it:
+    |     ['method' => 'POST', 'uri' => '/webhook', 'handler' => 'src/webhook.js#handleEvent'],
+    | `middleware` (a list of names) and `name` are optional.
+    |
+    */
+    'routes' => [],
 
     /*
     |--------------------------------------------------------------------------

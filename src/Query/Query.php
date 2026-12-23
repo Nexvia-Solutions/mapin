@@ -27,7 +27,7 @@ final class Query
         'calls', 'routes_to', 'renders', 'dispatches', 'schedules', 'listens',
         'observes', 'injects', 'instantiates', 'resolves', 'links_route',
         'includes', 'uses_component', 'documents', 'requests',
-        'served_by', 'displays', 'opens',
+        'served_by', 'displays', 'opens', 'imports',
     ];
 
     private readonly NameAliases $aliases;
@@ -140,7 +140,10 @@ final class Query
         ]);
     }
 
-    public function callers(string $key, int $depth, float $minConfidence): QueryResult
+    /**
+     * @param  bool  $includeTests  whether callers in a test (a node marked `test`, SPEC.md section 4.9) count
+     */
+    public function callers(string $key, int $depth, float $minConfidence, bool $includeTests = false): QueryResult
     {
         if ($this->store->findNodeByKey($key) === null) {
             return QueryResult::notFound($this->toSuggestions($this->store->findNodes($key)));
@@ -155,7 +158,7 @@ final class Query
             $next = [];
             foreach ($frontier as $currentKey) {
                 foreach ($this->store->callersOf($currentKey) as $edge) {
-                    if ((float) $edge['confidence'] < $minConfidence) {
+                    if ((float) $edge['confidence'] < $minConfidence || (! $includeTests && self::isTest($edge['from_meta'] ?? null))) {
                         continue;
                     }
                     $callers[] = [
@@ -215,7 +218,10 @@ final class Query
         return QueryResult::found($callees);
     }
 
-    public function impact(string $key, int $depth, float $minConfidence): QueryResult
+    /**
+     * @param  bool  $includeTests  whether what reaches the node only from a test (a node marked `test`) counts
+     */
+    public function impact(string $key, int $depth, float $minConfidence, bool $includeTests = false): QueryResult
     {
         $node = $this->store->findNodeByKey($key) ?? ($this->store->findNodes($key)[0] ?? null);
         if ($node === null) {
@@ -252,6 +258,21 @@ final class Query
             $methodStmt->execute([(int) $node['id']]);
             $seedIds = [...$seedIds, ...array_map('intval', $methodStmt->fetchAll(\PDO::FETCH_COLUMN))];
         }
+        // The same for a JavaScript module: what it declares, and the methods of its classes, is
+        // what the rest of the code calls; the file itself is only what imports it.
+        if ($node['type'] === NodeType::File->value) {
+            $declared = $pdo->prepare(
+                "SELECT target.id FROM edges JOIN nodes target ON target.id = edges.to_id
+                 WHERE edges.from_id = ? AND edges.type = 'declares' AND target.type IN ('function', 'class')
+                 UNION
+                 SELECT method.id FROM edges JOIN nodes cls ON cls.id = edges.to_id
+                 JOIN edges d ON d.from_id = cls.id AND d.type = 'declares'
+                 JOIN nodes method ON method.id = d.to_id AND method.type = 'method'
+                 WHERE edges.from_id = ? AND edges.type = 'declares' AND cls.type = 'class'",
+            );
+            $declared->execute([(int) $node['id'], (int) $node['id']]);
+            $seedIds = [...$seedIds, ...array_map('intval', $declared->fetchAll(\PDO::FETCH_COLUMN))];
+        }
 
         $visited = array_fill_keys($seedIds, true);
         $frontier = $seedIds;
@@ -262,6 +283,9 @@ final class Query
             foreach ($frontier as $id) {
                 $stmt->execute([$id, ...self::REVERSE_IMPACT_EDGE_TYPES, $minConfidence]);
                 foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+                    if (! $includeTests && self::isTest($row['meta'])) {
+                        continue;
+                    }
                     $rowId = (int) $row['id'];
                     $found[$row['key']] ??= [
                         'key' => $row['key'],
@@ -279,7 +303,7 @@ final class Query
             $frontier = $next;
         }
 
-        $grouped = ['routes' => [], 'screens' => [], 'menu_items' => [], 'views' => [], 'jobs' => [], 'commands' => [], 'methods' => [], 'classes' => [], 'docs' => [], 'js_files' => []];
+        $grouped = ['routes' => [], 'screens' => [], 'menu_items' => [], 'views' => [], 'jobs' => [], 'commands' => [], 'methods' => [], 'functions' => [], 'classes' => [], 'docs' => [], 'js_files' => []];
         foreach ($found as $item) {
             $bucket = match ($item['type']) {
                 'route' => 'routes',
@@ -289,6 +313,7 @@ final class Query
                 'job' => 'jobs',
                 'command' => 'commands',
                 'method' => 'methods',
+                'function' => 'functions',
                 'section' => 'docs',
                 'file' => 'js_files',
                 default => 'classes',
@@ -394,6 +419,11 @@ final class Query
              )",
         );
         $renders->execute([$node['id']]);
+        $handler = $this->store->pdo()->prepare(
+            "SELECT nodes.key FROM edges JOIN nodes ON nodes.id = edges.to_id WHERE edges.type = 'routes_to' AND edges.from_id = ? LIMIT 1",
+        );
+        $handler->execute([$node['id']]);
+        $handlerKey = $handler->fetchColumn();
 
         return QueryResult::found([
             'key' => $node['key'],
@@ -402,7 +432,18 @@ final class Query
             'middleware' => $meta['middleware'] ?? [],
             'domain' => $meta['domain'] ?? null,
             'views' => array_column($renders->fetchAll(\PDO::FETCH_ASSOC), 'view'),
-        ]);
+            'handler' => $handlerKey !== false ? (string) $handlerKey : null,
+        ] + array_filter([
+            // An Express or declared route (SPEC.md section 4.10): where it is registered, the
+            // apps and routers it is mounted through, the checks its middleware makes, and the
+            // conditions of the top-level `if`s it is registered under.
+            'origin' => $meta['origin'] ?? null,
+            'file' => $meta['file'] ?? null,
+            'line' => $meta['line'] ?? null,
+            'mounted' => $meta['mounted'] ?? null,
+            'controls' => $meta['controls'] ?? null,
+            'when' => $meta['when'] ?? null,
+        ], static fn ($v): bool => $v !== null && $v !== []));
     }
 
     /**
@@ -740,6 +781,17 @@ final class Query
     }
 
     /** Job/command are not distinct node types (they are `class` nodes); this is a lightweight, one-hop heuristic, not the full category system SPEC.md section 3.4 describes. */
+    /** Whether a node's meta marks it as part of a test. */
+    private static function isTest(mixed $metaJson): bool
+    {
+        if (! is_string($metaJson) || ! str_contains($metaJson, '"test"')) {
+            return false;
+        }
+        $meta = json_decode($metaJson, true);
+
+        return is_array($meta) && ($meta['test'] ?? false) === true;
+    }
+
     private function classify(string $nodeType, ?string $metaJson): string
     {
         if ($nodeType !== 'class') {

@@ -1,0 +1,26 @@
+{
+    "name": "nexvia-solutions/mapin-host",
+    "description": "Runs Mapin on a project without booting it: a project that is not a Laravel application, or one whose own app should not be started for this.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "laravel/framework": "^13.0",
+        "nexvia-solutions/mapin": "*@dev"
+    },
+    "repositories": [
+        {
+            "type": "path",
+            "url": "..",
+            "options": {
+                "symlink": true
+            }
+        }
+    ],
+    "config": {
+        "optimize-autoloader": true,
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

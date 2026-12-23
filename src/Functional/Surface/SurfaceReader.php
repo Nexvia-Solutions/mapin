@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin\Functional\Surface;
 
+use Mapin\Functional\Script\ScriptScreens;
 use Mapin\Functional\Slug;
 use Mapin\Functional\Translation\Translations;
 
@@ -12,7 +13,8 @@ use Mapin\Functional\Translation\Translations;
  * together, from the Blade source of its main view and of every view it includes.
  *
  * It is the whole pipeline of this part of the layer in one call: mask the Blade (BladeMasker),
- * read the markup (HtmlParser), extract (SurfaceExtractor), then turn the marked texts into plain
+ * read the markup (HtmlParser), draw what the screen's React scripts render into it
+ * (ScriptScreens, when given), extract (SurfaceExtractor), then turn the marked texts into plain
  * text in the host's language (Text).
  */
 final class SurfaceReader
@@ -33,6 +35,7 @@ final class SurfaceReader
         private readonly ?Translations $translations,
         array $componentMap = [],
         array $helpAttributes = ['data-help', 'data-ayuda'],
+        private readonly ?ScriptScreens $scripts = null,
     ) {
         $this->masker = new BladeMasker($loadView);
         $this->parser = new HtmlParser;
@@ -40,11 +43,12 @@ final class SurfaceReader
     }
 
     /**
-     * @return array{fields: array<int, array<string,mixed>>, actions: array<int, array<string,mixed>>, forms: array<int, array<string,mixed>>, limits: array<int, array{kind:string, detail:string}>, unknown_components: array<string,int>, missing_keys: string[]}
+     * @param  string[]  $layoutSources  the sources of the layouts the view extends, where its scripts are often loaded
+     * @return array{fields: array<int, array<string,mixed>>, actions: array<int, array<string,mixed>>, forms: array<int, array<string,mixed>>, limits: array<int, array{kind:string, detail:string}>, unknown_components: array<string,int>, missing_keys: string[], scripts: string[]}
      */
-    public function read(string $viewName): array
+    public function read(string $viewName, array $layoutSources = []): array
     {
-        $empty = ['fields' => [], 'actions' => [], 'forms' => [], 'limits' => [], 'unknown_components' => [], 'missing_keys' => []];
+        $empty = ['fields' => [], 'actions' => [], 'forms' => [], 'limits' => [], 'unknown_components' => [], 'missing_keys' => [], 'scripts' => []];
         $source = ($this->loadView)($viewName);
         if ($source === null) {
             return [...$empty, 'limits' => [['kind' => 'view', 'detail' => "the view {$viewName} could not be read"]]];
@@ -54,7 +58,15 @@ final class SurfaceReader
         }
 
         $masked = $this->masker->mask($viewName, $source);
-        $raw = $this->extractor->extract($this->parser->parse($masked, $viewName));
+        $tree = $this->parser->parse($masked, $viewName);
+        $graft = $this->scripts?->graft($tree, [$source, $masked, ...$layoutSources]) ?? ['entries' => [], 'named' => [], 'drawn' => 0, 'limits' => []];
+        $raw = $this->extractor->extract($tree);
+        $raw['fields'] = self::drawnOnce($raw['fields'], ['view', 'line', 'type', 'name', 'label_raw']);
+        $raw['actions'] = self::drawnOnce($raw['actions'], ['view', 'line', 'kind', 'label_raw']);
+        foreach ($raw['actions'] as &$rawAction) {
+            $rawAction['script'] = isset($rawAction['handler']) ? $this->scripts?->resolve((string) $rawAction['handler']) : null;
+        }
+        unset($rawAction);
 
         $missing = [];
         $fields = [];
@@ -82,27 +94,171 @@ final class SurfaceReader
             'fields' => $fields,
             'actions' => $actions,
             'forms' => $forms,
-            'limits' => $this->withScriptDrawn($this->masker->notes(), $source),
+            'limits' => [...$this->withScriptDrawn($this->masker->notes(), $source, $graft['named']), ...$graft['limits']],
             'unknown_components' => $raw['unknown_components'],
             'missing_keys' => array_values(array_unique($missing)),
+            'scripts' => $graft['entries'],
         ];
     }
 
     /**
+     * The same JSX drawn in two places that never show together (the payment panel in a phone
+     * sheet when `isMobile`, and on the page when `!(isMobile)`) is one control: shown under what
+     * both places have in common, and doing what either does. Two places that can show at once,
+     * like a modal component's close button in two modals, stay two controls, as a Blade include
+     * used twice does. Only for what a script drew.
+     *
+     * @param  array<int, array<string,mixed>>  $items
+     * @param  string[]  $identity  the keys that make two items the same source
+     * @return array<int, array<string,mixed>>
+     */
+    private static function drawnOnce(array $items, array $identity): array
+    {
+        $out = [];
+        $bySource = [];
+        /** @var array<int, array<int, array<int, mixed>>> $members the conditions of every place merged into each kept item */
+        $members = [];
+        foreach ($items as $item) {
+            if (! isset($item['conditions']) || preg_match('/\.(jsx?|mjs)$/', (string) $item['view']) !== 1) {
+                $out[] = $item;
+
+                continue;
+            }
+            $id = json_encode(array_map(static fn (string $k) => $item[$k] ?? null, $identity));
+            $conditions = array_values((array) $item['conditions']);
+            foreach ($bySource[$id] ?? [] as $at) {
+                // One control only when this place can never show together with any place already
+                // merged into it: `a ? X : b ? X : X` is one, `a ? X : Y` beside `b && X` is not.
+                foreach ($members[$at] as $member) {
+                    if (! self::exclusive($member, $conditions)) {
+                        continue 2;
+                    }
+                }
+                $members[$at][] = $conditions;
+                $out[$at]['conditions'] = array_values(array_intersect((array) $out[$at]['conditions'], $conditions));
+                if (isset($item['handler'])) {
+                    $handlers = [...preg_split('/\s+/', (string) ($out[$at]['handler'] ?? '')) ?: [], ...preg_split('/\s+/', (string) $item['handler']) ?: []];
+                    $out[$at]['handler'] = trim(implode(' ', array_unique($handlers)));
+                }
+
+                continue 2;
+            }
+            $members[count($out)] = [$conditions];
+            $bySource[$id][] = count($out);
+            $out[] = $item;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Whether two places can never show at once: one needs a condition, or one of its `&&`
+     * parts, the other needs the exact opposite of. Read as written, never evaluated. A condition
+     * with a `||` outside parentheses needs none of its parts on its own, so it is not split.
+     *
+     * The conditions are compared as text: a name in one component and the same name in another
+     * are taken for one (SPEC.md section 4.4.1).
+     *
+     * @param  array<int, mixed>  $a
+     * @param  array<int, mixed>  $b
+     */
+    private static function exclusive(array $a, array $b): bool
+    {
+        $parts = static function (array $conditions): array {
+            $out = [];
+            foreach ($conditions as $c) {
+                $out[] = trim((string) $c);
+                foreach (self::andParts((string) $c) as $part) {
+                    $out[] = trim($part);
+                }
+            }
+
+            return array_values(array_unique($out));
+        };
+        $pa = $parts($a);
+        $pb = $parts($b);
+        foreach ($pa as $part) {
+            $opposite = preg_match('/^[\w$.]+$/', $part) === 1 ? ['!('.$part.')', '!'.$part] : ['!('.$part.')'];
+            if (array_intersect($opposite, $pb) !== []) {
+                return true;
+            }
+        }
+        foreach ($pb as $part) {
+            $opposite = preg_match('/^[\w$.]+$/', $part) === 1 ? ['!('.$part.')', '!'.$part] : ['!('.$part.')'];
+            if (array_intersect($opposite, $pa) !== []) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The parts of `a && b && c` that must all hold, split only outside parentheses and strings;
+     * none when the condition has a `||` or `??` outside them.
+     *
+     * @return string[]
+     */
+    private static function andParts(string $condition): array
+    {
+        $parts = [];
+        $depth = 0;
+        $quote = null;
+        $start = 0;
+        $length = strlen($condition);
+        for ($i = 0; $i < $length; $i++) {
+            $ch = $condition[$i];
+            if ($quote !== null) {
+                if ($ch === '\\') {
+                    $i++;
+                } elseif ($ch === $quote) {
+                    $quote = null;
+                }
+
+                continue;
+            }
+            if ($ch === '"' || $ch === "'" || $ch === '`') {
+                $quote = $ch;
+            } elseif ($ch === '(' || $ch === '[' || $ch === '{') {
+                $depth++;
+            } elseif ($ch === ')' || $ch === ']' || $ch === '}') {
+                $depth--;
+            } elseif ($depth === 0 && ($ch === '|' || $ch === '?') && ($condition[$i + 1] ?? '') === $ch) {
+                return [];
+            } elseif ($depth === 0 && $ch === '&' && ($condition[$i + 1] ?? '') === '&') {
+                $parts[] = substr($condition, $start, $i - $start);
+                $start = $i + 2;
+                $i++;
+            }
+        }
+        $parts[] = substr($condition, $start);
+
+        return count($parts) > 1 ? $parts : [];
+    }
+
+    /**
      * A view that loads a JSX, TSX or Vue entry point hands part of the screen (often all of it) to
-     * a script, which this reader does not read (SPEC.md section 4.4). Said in the limits so a
-     * screen with no fields is not mistaken for a screen with none.
+     * a script. One whose mounts were drawn into the screen was read; any other is not (SPEC.md
+     * section 4.4), and is said in the limits so a screen with no fields is not mistaken for a
+     * screen with none.
      *
      * @param  array<int, array{kind:string, detail:string}>  $limits
+     * @param  string[]  $read  the entries the script reader drew or already named as a limit
      * @return array<int, array{kind:string, detail:string}>
      */
-    private function withScriptDrawn(array $limits, string $source): array
+    private function withScriptDrawn(array $limits, string $source, array $read = []): array
     {
-        if (preg_match_all('/[\w\/.\-]+\.(?:jsx|tsx|vue)\b/', $source, $m) > 0) {
+        // A name in a comment (`{{-- drawn by OrderList.jsx --}}`, `// as in OrderList.jsx`) is
+        // no script the view loads.
+        $code = ScriptScreens::withoutComments($source);
+        if (preg_match_all('/[\w\/.\-]+\.(?:jsx|tsx|vue)\b/', $code, $m) > 0) {
             $entries = array_unique($m[0]);
-            // `ListaTalonarios.jsx` in a comment and the full path in the code are one entry point.
+            // `OrderList.jsx` in a comment and the full path in the code are one entry point.
             $entries = array_filter($entries, static fn (string $e): bool => count(array_filter($entries, static fn (string $o): bool => $o !== $e && str_ends_with($o, '/'.$e))) === 0);
             foreach ($entries as $entry) {
+                if (array_filter($read, static fn (string $r): bool => $r === $entry || str_ends_with($r, '/'.$entry)) !== []) {
+                    continue;
+                }
                 $limits[] = ['kind' => 'script', 'detail' => "the view loads {$entry}: what that script draws is not read"];
             }
         }
@@ -203,6 +359,7 @@ final class SurfaceReader
             'via' => $f['via'],
             'js' => (bool) $f['js'],
             'order' => $f['order'],
+            'conditions' => $f['conditions'] ?? [],
         ];
     }
 
@@ -242,6 +399,8 @@ final class SurfaceReader
             'view' => $a['view'],
             'line' => $a['line'],
             'order' => $a['order'],
+            'conditions' => $a['conditions'] ?? [],
+            'script' => $a['script'] ?? null,
         ];
     }
 

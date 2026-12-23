@@ -14,6 +14,7 @@ final class CallersCommand extends Command
     protected $signature = 'mapin:callers {key : Exact node key, e.g. "class:App\\Services\\Billing" or "method:App\\Services\\Billing::charge"}
         {--depth=1}
         {--min-confidence=0}
+        {--include-tests : Count callers in test files too}
         {--json}';
 
     /** @var string */
@@ -31,9 +32,10 @@ final class CallersCommand extends Command
         $key = (string) $this->argument('key');
         $depth = (int) $this->option('depth');
         $minConfidence = (float) $this->option('min-confidence');
+        $includeTests = (bool) $this->option('include-tests');
         $query = new Query(new SqliteStore($storagePath), base_path());
-        $result = $query->callers($key, $depth, $minConfidence);
-        $envelope = $query->envelope('callers', ['key' => $key, 'depth' => $depth, 'min_confidence' => $minConfidence], $result);
+        $result = $query->callers($key, $depth, $minConfidence, $includeTests);
+        $envelope = $query->envelope('callers', ['key' => $key, 'depth' => $depth, 'min_confidence' => $minConfidence, ...($includeTests ? ['include_tests' => true] : [])], $result);
 
         if ($this->option('json')) {
             $this->line((string) json_encode($envelope, JSON_PRETTY_PRINT));
