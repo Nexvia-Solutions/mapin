@@ -410,7 +410,6 @@ final class ScriptMounts
         };
     }
 
-    /** A string literal, or a template literal with nothing interpolated. */
     /** The value a declarator gives its name. Peast types it as always there; `let x;` has none. */
     public static function valueOf(N\VariableDeclarator $declarator): ?N\Node
     {
@@ -434,6 +433,7 @@ final class ScriptMounts
         return $entries;
     }
 
+    /** A string literal, or a template literal with nothing interpolated. */
     public static function stringValue(mixed $node): ?string
     {
         $node = self::unwrap($node);

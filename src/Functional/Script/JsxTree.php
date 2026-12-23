@@ -86,13 +86,13 @@ final class JsxTree
         return array_values($this->limits);
     }
 
-    /** Draws what `render(<Component ...props />)` mounts, inside the element it mounts on. */
     /** @return string[] the modules something of the screen was drawn from */
     public function drawnModules(): array
     {
         return array_keys($this->drawn);
     }
 
+    /** Draws what `render(<Component ...props />)` mounts, inside the element it mounts on. */
     public function mount(ScriptModule $module, string $component, ?N\JSX\JSXOpeningElement $opening, ?string $condition, HtmlNode $parent): void
     {
         $scope = new Scope($module);
@@ -1433,16 +1433,16 @@ final class JsxTree
         return $name instanceof N\JSX\JSXIdentifier ? $name->getName() : '';
     }
 
-    /**
-     * `e => e.stopPropagation()`, `(e) => e.preventDefault()`: a handler that only keeps the event
-     * from going further does nothing of its own (a modal's box, a button that keeps the focus).
-     */
     /** Whether a handler, as written, closes something: what a modal's backdrop does when clicked. */
     private static function closes(string $handler): bool
     {
         return preg_match('/currentTarget|\b(?:on)?(?:close|hide|dismiss)\w*|\bset\w*\(\s*(?:false|null)\s*\)/i', $handler) === 1;
     }
 
+    /**
+     * `e => e.stopPropagation()`, `(e) => e.preventDefault()`: a handler that only keeps the event
+     * from going further does nothing of its own (a modal's box, a button that keeps the focus).
+     */
     private static function onlyStopsTheEvent(mixed $expr): bool
     {
         $expr = ScriptMounts::unwrap($expr);

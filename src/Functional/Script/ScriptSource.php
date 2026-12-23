@@ -22,8 +22,11 @@ final class ScriptSource
         $this->lines = explode("\n", $source);
     }
 
-    /** The node's source on one line, whitespace collapsed, cut at `$max` characters. */
-    /** @param  mixed  $node  a node, also one typed by an interface of the parser (an Expression) */
+    /**
+     * The node's source on one line, whitespace collapsed, cut at `$max` characters.
+     *
+     * @param  mixed  $node  a node, also one typed by an interface of the parser (an Expression)
+     */
     public function text(mixed $node, int $max = 160): string
     {
         if (! $node instanceof Node) {
