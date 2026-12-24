@@ -492,6 +492,13 @@ final class Journey
             'connection_unknown' => $effect['connection_unknown'] ?? null,
             'relation' => $effect['relation'] ?? null,
             'pivot' => $effect['pivot'] ?? null,
+            'related' => $effect['related'] ?? null,
+            'pivot_table' => $effect['pivot_table'] ?? null,
+            'pivot_model' => $effect['pivot_model'] ?? null,
+            'pivot_table_unknown' => $effect['pivot_table_unknown'] ?? null,
+            'pivot_qualified' => $effect['pivot_qualified'] ?? null,
+            'pivot_columns' => $effect['pivot_columns'] ?? null,
+            'pivot_columns_unknown' => $effect['pivot_columns_unknown'] ?? null,
             'mass' => $effect['mass'] ?? null,
             'quiet' => $effect['quiet'] ?? null,
             'when' => $effect['when'],
@@ -634,6 +641,27 @@ final class Journey
             foreach ($write['columns'] ?? [] as $column) {
                 $groups[$what]['columns'][$column] = true;
             }
+            // A write on the rows that join two models is seen where those rows are, in a group of
+            // its own; the owner's group stays.
+            if (isset($write['pivot'], $write['relation']) && (isset($write['pivot_table']) || isset($write['pivot_table_unknown']))) {
+                $key = 'pivot:'.($write['pivot_table'] ?? $write['relation']);
+                $groups[$key] ??= ['what' => $write['pivot_table'] ?? $write['relation'], 'table' => true, 'ops' => [], 'by' => [], 'columns' => [], 'extra' => ['pivot' => array_filter([
+                    'relation' => $write['relation'],
+                    'owner' => $write['model'],
+                    'related' => $write['related'] ?? null,
+                    'model' => $write['pivot_model'] ?? null,
+                    'table_unknown' => isset($write['pivot_table_unknown']) ? true : null,
+                    'qualified' => isset($write['pivot_qualified']) ? true : null,
+                ])]];
+                $groups[$key]['ops'][$write['op']] = true;
+                $groups[$key]['by'][$write['by']] = true;
+                foreach ($write['pivot_columns'] ?? [] as $column) {
+                    $groups[$key]['columns'][$column] = true;
+                }
+                if (isset($write['pivot_columns_unknown'])) {
+                    $groups[$key]['extra']['columns_unknown'] = true;
+                }
+            }
         }
         $out = [];
         foreach ($groups as $group) {
@@ -652,7 +680,7 @@ final class Journey
      * @param  string[]  $ops
      * @param  string[]  $written  what the journey writes of it, but the keys of other rows
      * @param  array<string, true>  $landing
-     * @param  array{connection?: string, connection_unknown?: true, columns_unknown?: true}  $table  of a table written with DB::table(): its connection, and what the writes do not name
+     * @param  array{connection?: string, connection_unknown?: true, columns_unknown?: true, pivot?: array<string,mixed>}  $table  of a table written with DB::table(): its connection, and what the writes do not name; of a pivot, its relation and the two models
      * @return array<string,mixed>
      */
     private function group(string $what, bool $isTable, array $ops, string $by, array $written, array $landing, ?string $startScreen, string $startModule, int $limit, array $table = []): array
@@ -660,6 +688,7 @@ final class Journey
         $distinctive = $this->distinctive();
         $columns = array_values(array_filter($written, static fn (string $c): bool => ($distinctive['models'][$c] ?? 0) <= $distinctive['at_most']));
         $limits = [];
+        $relations = null;
         $models = [];
         if (! $isTable) {
             $readers = $this->modelReaders($what, $limits);
@@ -667,6 +696,13 @@ final class Journey
             // On a connection made at run time it could be any table of that name: none is counted.
             $readers = [];
             $limits['connection'] = ['kind' => 'write_connection_unknown', 'table' => $what];
+        } elseif (isset($table['pivot'])) {
+            $relations = $this->pivotRelations(isset($table['pivot']['table_unknown']) ? null : $what, (string) $table['pivot']['relation']);
+            // What goes through the relation reads its rows whatever the connection.
+            $readers = [...$this->pivotReaders($what, $table['pivot'], $limits, $models, $connection), ...$this->relationCallers($relations)];
+            if ($connection !== null) {
+                $table['connection'] = $connection;
+            }
         } elseif (! $this->byConnection) {
             // A graph built before connections were kept answers as it did: the queries on the table.
             $readers = $this->tableReaders($what);
@@ -684,6 +720,9 @@ final class Journey
         $candidates = $this->screensReading($readers, $limits);
         foreach ($isTable ? $models : [$what] as $model) {
             $candidates = $this->throughRelations($model, $candidates);
+        }
+        if ($relations !== null) {
+            $candidates = $this->throughPivot($relations, $candidates);
         }
 
         foreach ($candidates as $key => $candidate) {
@@ -742,7 +781,8 @@ final class Journey
         ksort($byModule);
 
         return array_filter([
-            $isTable ? 'table' : 'model' => $what,
+            $isTable ? 'table' : 'model' => isset($table['pivot']['table_unknown']) ? null : $what,
+            'pivot' => $table['pivot'] ?? null,
             'connection' => $table['connection'] ?? null,
             // The models of the table, whose readers count too; two or more when they share it.
             'models' => $models === [] ? null : $models,
@@ -855,6 +895,121 @@ final class Journey
         }
 
         return array_values($once);
+    }
+
+    /**
+     * What reads a pivot table outside its relation: the queries on it and the models that map it,
+     * on the connection of its rows. Laravel reads and writes them on the connection of the related
+     * model, which is the owner's when the related one names none; two models on different
+     * connections are not guessed at, and neither is a model whose connection cannot be read. The
+     * screens that load the relation count either way (throughPivot()).
+     *
+     * @param  array<string,mixed>  $pivot
+     * @param  array<string, array<string,mixed>>  $limits
+     * @param  list<string>  $models
+     * @return array<int, array{id: int, key: string, type: string, line: ?int, how: string}>
+     */
+    private function pivotReaders(string $table, array $pivot, array &$limits, array &$models, ?string &$connection): array
+    {
+        $connection = null;
+        if (isset($pivot['table_unknown'])) {
+            $limits['pivot'] = ['kind' => 'pivot_table_unknown', 'relation' => $pivot['relation']];
+
+            return [];
+        }
+        if (isset($pivot['qualified'])) {
+            // In another database: a query on a table of that name on a connection is not on it.
+            $limits['pivot'] = ['kind' => 'pivot_table_in_another_database', 'table' => $table, 'relation' => $pivot['relation']];
+
+            return [];
+        }
+        $ends = ['owner' => (string) $pivot['owner'], 'related' => (string) ($pivot['related'] ?? '')];
+        $of = [];
+        foreach ($ends as $end => $model) {
+            $of[$end] = $model === '' ? ['name' => null] : $this->connectionOf($model);
+            if (isset($of[$end]['unknown'])) {
+                $limits['connection:'.$model] = ['kind' => 'connection_unknown', 'model' => $model, 'table' => $table, 'why' => $of[$end]['unknown'], 'class' => $of[$end]['class']];
+
+                return [];
+            }
+        }
+        if ($of['related']['name'] !== null && $of['related']['name'] !== $of['owner']['name']) {
+            $limits['pivot'] = ['kind' => 'pivot_models_on_other_connections', 'table' => $table, 'models' => [$ends['owner'] => $of['owner']['name'], $ends['related'] => $of['related']['name']]];
+
+            return [];
+        }
+        $connection = $of['owner']['name'];
+
+        return $this->tableGroupReaders($table, $connection, $limits, $models);
+    }
+
+    /**
+     * The relations on a pivot: the one written and every relation declared on the same pivot
+     * table, its inverse among them.
+     *
+     * @return list<string> method keys
+     */
+    private function pivotRelations(?string $table, string $written): array
+    {
+        $relations = ['method:'.$written => true];
+        if ($table !== null) {
+            $q = $this->pdo->prepare("SELECT key FROM nodes WHERE type = 'method' AND json_extract(meta, '$.pivot.table') = ? ORDER BY key");
+            $q->execute([$table]);
+            foreach ($q->fetchAll(\PDO::FETCH_COLUMN) as $key) {
+                $relations[(string) $key] = true;
+            }
+        }
+
+        return array_keys($relations);
+    }
+
+    /**
+     * The calls to relation methods, anywhere (a method of the model that wraps one counts, and so
+     * does what calls it, through screensReading()).
+     *
+     * @param  list<string>  $relations
+     * @return array<int, array{id: int, key: string, type: string, line: ?int, how: string}>
+     */
+    private function relationCallers(array $relations): array
+    {
+        $readers = [];
+        $calls = $this->pdo->prepare("SELECT e.from_id, e.line, f.key, f.type FROM edges e JOIN nodes t ON t.id = e.to_id JOIN nodes f ON f.id = e.from_id WHERE t.key = ? AND +e.type = 'calls' ORDER BY f.key, e.line");
+        foreach ($relations as $relation) {
+            $calls->execute([$relation]);
+            foreach ($calls->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+                $readers[] = ['id' => (int) $row['from_id'], 'key' => (string) $row['key'], 'type' => (string) $row['type'], 'line' => $row['line'] !== null ? (int) $row['line'] : null,
+                    'how' => self::short($relation).'()'];
+            }
+        }
+
+        return $readers;
+    }
+
+    /**
+     * The screens that load a pivot's relation, from either model: those that read the model a
+     * relation is declared on and name the relation (namesRelation()), as `with('tags')` does.
+     *
+     * @param  list<string>  $relations
+     * @param  array<string, array<string,mixed>>  $candidates
+     * @return array<string, array<string,mixed>>
+     */
+    private function throughPivot(array $relations, array $candidates): array
+    {
+        foreach ($relations as $relationKey) {
+            [$owner, $name] = array_pad(explode('::', substr($relationKey, 7), 2), 2, '');
+            if ($name === '') {
+                continue;
+            }
+            foreach ($this->ownerScreens($owner) as $screen => $candidate) {
+                $current = $candidates[$screen] ?? null;
+                if (($current !== null && $current['hops'] <= $candidate['hops']) || ! $this->namesRelation($candidate, $name)) {
+                    continue;
+                }
+                $candidates[$screen] = [...$candidate, 'path' => [...$candidate['path'], 'relation '.self::short($relationKey)], 'relation' => $relationKey];
+            }
+        }
+
+        return $candidates;
     }
 
     /**

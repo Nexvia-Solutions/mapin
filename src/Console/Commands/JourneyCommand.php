@@ -92,7 +92,8 @@ final class JourneyCommand extends Command
                 default => '',
             };
             $where = $write['at'].(isset($write['from']) ? ' from '.implode(' > ', $write['from']) : '').(isset($write['ways']) ? ", {$write['ways']} ways" : '');
-            $this->line(sprintf('  %-60s %-9s %s   [%s]', ($write['model'] ?? $write['table'].RouteEffects::describeConnection($write)).' '.$write['op'].$columns, $write['by'], self::when($write), $where));
+            $pivot = isset($write['pivot']) ? ' (pivot'.(isset($write['pivot_table']) ? ' '.$write['pivot_table'] : '').(isset($write['pivot_columns']) ? ' ['.implode(', ', $write['pivot_columns']).']' : '').')' : '';
+            $this->line(sprintf('  %-60s %-9s %s   [%s]', ($write['model'] ?? $write['table'].RouteEffects::describeConnection($write)).' '.$write['op'].$columns.$pivot, $write['by'], self::when($write), $where));
         }
         if ($r['triggers'] !== []) {
             $this->line('Triggers:');
@@ -114,7 +115,9 @@ final class JourneyCommand extends Command
             $this->line("  a written column tells a screen apart when at most {$d['at_most']} of the {$d['models']} models have it".($apart === [] ? '' : ' ('.implode('; ', $apart).')'));
         }
         foreach ($r['seen_in'] as $group) {
-            $what = $group['model'] ?? $group['table'].RouteEffects::describeConnection($group);
+            $what = isset($group['pivot'])
+                ? 'pivot '.($group['table'] ?? '(its table is made at run time)').' of '.$group['pivot']['relation'].RouteEffects::describeConnection($group)
+                : $group['model'] ?? $group['table'].RouteEffects::describeConnection($group);
             $this->line("  {$what} (".implode(', ', $group['ops']).")   {$group['screens']} screens");
             if (isset($group['models'])) {
                 $this->line(count($group['models']) > 1
@@ -137,6 +140,12 @@ final class JourneyCommand extends Command
                     });
                 } elseif ($limit['kind'] === 'models_on_another_connection') {
                     $this->line('    on another connection, not counted: '.implode(', ', array_map(static fn (string $m, ?string $c): string => $m.' ('.($c ?? 'the default one').')', array_keys($limit['models']), $limit['models'])));
+                } elseif ($limit['kind'] === 'pivot_table_in_another_database') {
+                    $this->line('    its table is named with a database before it: only the screens that go through the relation count');
+                } elseif ($limit['kind'] === 'pivot_table_unknown') {
+                    $this->line('    its table is made at run time: only the screens that go through the relation count');
+                } elseif ($limit['kind'] === 'pivot_models_on_other_connections') {
+                    $this->line('    its two models are on different connections ('.implode(', ', array_map(static fn (string $m, ?string $c): string => $m.' '.($c ?? 'the default one'), array_keys($limit['models']), $limit['models'])).'): only the screens that go through the relation count');
                 } elseif ($limit['kind'] === 'write_connection_unknown') {
                     $this->line('    its connection is made at run time: it could be any table of that name, no screen counted');
                 }

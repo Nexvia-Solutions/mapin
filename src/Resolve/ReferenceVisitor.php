@@ -1095,8 +1095,67 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             default => EloquentWrites::VIA_INSTANCE,
         };
         $columns = $this->columnsOf($member, $call);
+        [$pivotColumns, $pivotWhole] = $via === EloquentWrites::VIA_RELATION && EloquentWrites::isPivot($member) ? $this->pivotColumns($member, $call) : [[], true];
 
-        return ['via' => [$member => $via], ...($columns !== [] ? ['columns' => [$member => $columns]] : [])];
+        return [
+            'via' => [$member => $via],
+            ...($columns !== [] ? ['columns' => [$member => $columns]] : []),
+            ...($pivotColumns !== [] ? ['pivot_columns' => [$member => $pivotColumns]] : []),
+            ...(! $pivotWhole ? ['pivot_columns_unknown' => [$member => true]] : []),
+        ];
+    }
+
+    /**
+     * The columns of the pivot a write through a many-to-many names besides the two keys: the keys
+     * of the attributes of `attach($id, [...])` and `updateExistingPivot($id, [...])`, of the values
+     * of `syncWithPivotValues($ids, [...])`, and those given per id (`sync([$id => [...]])`,
+     * `attach([$id => [...]])`). Whether those are all of them: not when the ids or the attributes
+     * come in a variable (which may carry attributes per id) or with a key made at run time.
+     *
+     * @return array{0: string[], 1: bool}
+     */
+    private function pivotColumns(string $member, Node\Expr $call): array
+    {
+        if (! $call instanceof Node\Expr\CallLike) {
+            return [[], true];
+        }
+        $args = Calls::args($call);
+        $write = strtolower($member);
+        if ($write === 'detach') {
+            return [[], true];
+        }
+        $columns = [];
+        $whole = true;
+        // The attributes for every id, as their own argument.
+        $attributes = match ($write) {
+            'attach', 'updateexistingpivot', 'syncwithpivotvalues' => $args[1] ?? null,
+            default => null,
+        };
+        if ($attributes !== null) {
+            [$keys, $all] = self::keysOf($attributes->value);
+            $columns = $keys;
+            $whole = $all;
+        }
+        // The ids, each maybe with its own attributes.
+        $ids = $write === 'updateexistingpivot' ? null : ($args[0] ?? null);
+        if ($ids !== null) {
+            if ($ids->value instanceof Node\Expr\Array_) {
+                foreach ($ids->value->items as $item) {
+                    if ($item->unpack) {
+                        $whole = false;
+                    } elseif ($item->value instanceof Node\Expr\Array_) {
+                        [$keys, $all] = self::keysOf($item->value);
+                        $columns = [...$columns, ...$keys];
+                        $whole = $whole && $all;
+                    }
+                }
+            } elseif (! $ids->value instanceof Node\Scalar && $attributes === null) {
+                // A variable or a call: a list of ids, or ids with attributes.
+                $whole = false;
+            }
+        }
+
+        return [array_values(array_unique($columns)), $whole];
     }
 
     /**

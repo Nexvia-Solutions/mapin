@@ -20,6 +20,10 @@ final class BuildFeatures
             'the columns of a DB::table() write and the database connection of a query and of a model',
             'the screens that see a DB::table() write through the model of that table, and the line between a table on one connection and its namesake on another',
         ],
+        'pivots' => [
+            'the pivot table of a many-to-many and the columns a pivot write names',
+            'the group of the rows that join two models, with the screens that load their relation',
+        ],
     ];
 
     /**

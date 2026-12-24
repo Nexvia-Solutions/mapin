@@ -97,7 +97,7 @@ final class Resolver
                 $meta['on'] = $previous->meta['on'];
             }
             // How each write on the line was called and the columns it names (ReferenceVisitor::writeMeta()).
-            foreach (['via', 'columns'] as $byMember) {
+            foreach (['via', 'columns', 'pivot_columns', 'pivot_columns_unknown'] as $byMember) {
                 if (isset($previous->meta[$byMember]) || isset($edge->meta[$byMember])) {
                     $meta[$byMember] = [...(array) ($previous->meta[$byMember] ?? []), ...(array) ($edge->meta[$byMember] ?? [])];
                 }

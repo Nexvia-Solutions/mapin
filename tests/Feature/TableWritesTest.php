@@ -166,9 +166,10 @@ it('says in words that a graph built before this version needs a full build, in 
     Artisan::call('mapin:build');
     Artisan::call('mapin:effects', ['route' => 'credit.grant', '--json' => true]);
     $graph = json_decode(Artisan::output(), true)['graph'];
-    expect($graph['full_build']['missing'])->toBe(['table_writes'])
+    expect($graph['full_build']['missing'])->toBe(['table_writes', 'pivots'])
         ->and($graph['full_build']['advice'])->toContain('Run mapin:build --full')
-        ->and($graph['full_build']['advice'])->toContain('the columns of a DB::table() write');
+        ->and($graph['full_build']['advice'])->toContain('the columns of a DB::table() write')
+        ->and($graph['full_build']['advice'])->toContain('the pivot table of a many-to-many');
 
     Artisan::call('mapin:journey', ['start' => 'credit.grant']);
     expect(Artisan::output())->toContain('Note: This graph was built before Mapin kept');

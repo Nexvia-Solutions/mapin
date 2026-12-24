@@ -66,7 +66,7 @@ final class EffectsCommand extends Command
         };
         $lines = [
             'writes' => static fn (array $e): string => $e['model'].' '.$e['op'].(isset($e['relation']) ? ' via '.$e['relation'] : '')
-                .(($e['pivot'] ?? false) ? ' (pivot)' : '').(($e['mass'] ?? false) ? ' (query)' : '').(($e['quiet'] ?? false) ? ' (quiet)' : '').$columns($e),
+                .(($e['pivot'] ?? false) ? ' (pivot'.(isset($e['pivot_table']) ? ' '.$e['pivot_table'] : '').(isset($e['pivot_columns']) ? ' ['.implode(', ', $e['pivot_columns']).']' : '').')' : '').(($e['mass'] ?? false) ? ' (query)' : '').(($e['quiet'] ?? false) ? ' (quiet)' : '').$columns($e),
             'tables' => static fn (array $e): string => $e['table'].RouteEffects::describeConnection($e).' '.$e['op'].$columns($e),
             'events' => static fn (array $e): string => $e['event'].($e['listeners'] === [] ? '' : ' -> '.implode(', ', array_map(static fn (array $l): string => $l['class'].(($l['queued'] ?? false) ? ' (queued)' : ''), $e['listeners']))),
             'jobs' => static fn (array $e): string => $e['job'].(($e['queued'] ?? false) ? ' (queued)' : ''),
