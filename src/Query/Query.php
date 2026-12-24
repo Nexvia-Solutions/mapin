@@ -487,6 +487,34 @@ final class Query
     }
 
     /**
+     * A journey (SPEC.md section 4.11): what a click sends, writes and wakes, where the user lands and where
+     * what was saved is seen. `$start` is a route (name, URL, "METHOD /uri" or key), an action key
+     * (`action:...`) or a screen key (`screen:...`, which lists the actions that write).
+     */
+    public function journey(string $start, int $depth = RouteEffects::DEPTH, ?Translations $translations = null, int $limit = Journey::LIMIT, int $hookLimit = Journey::HOOK_LIMIT, int $readDepth = Journey::READ_DEPTH, int $columnLimit = Journey::COLUMN_LIMIT, int $moreNames = Journey::MORE_NAMES): QueryResult
+    {
+        $start = trim($start);
+        $journey = new Journey($this->store, $this->projectRoot, max(0, $depth), $translations, max(0, $limit), max(0, $hookLimit), max(0, $readDepth), max(0, $columnLimit), max(0, $moreNames));
+        if (str_starts_with($start, 'action:')) {
+            $result = $journey->fromAction($start);
+
+            return $result === null ? QueryResult::notFound() : QueryResult::found($result, confidence: 1.0);
+        }
+        if (str_starts_with($start, 'screen:')) {
+            $result = $journey->fromScreen($start);
+
+            return $result === null ? QueryResult::notFound() : QueryResult::found($result, confidence: 1.0);
+        }
+        $found = $this->route(str_starts_with($start, 'route:') ? substr($start, 6) : $start);
+        if (! $found->found) {
+            return $found;
+        }
+        $result = $journey->fromRoute((string) $found->result['key']);
+
+        return $result === null ? QueryResult::notFound() : QueryResult::found($result, confidence: 1.0);
+    }
+
+    /**
      * The skeleton of a screen's sheet (SPEC.md 4.5): the screen's sheet plus its fields, actions,
      * neighbours and a fingerprint. `$translations` asks for another language than the build's.
      */

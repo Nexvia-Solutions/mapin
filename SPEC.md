@@ -669,7 +669,7 @@ What the reading turned up, and where the fix belongs:
   only contains `_method` (`payment_method_id`) is not a spoofed verb.
 - **Not fixed in Mapin on purpose, because the page is wrong.** Four calls go to a URL no route
   has: a toggle that adds a segment its route does not have, a list that asks for the user's
-  receipt books under the wrong prefix and hides the 404 with a `catch`, a create call to a path
+  own records under the wrong prefix and hides the 404 with a `catch`, a create call to a path
   that was never registered, and a call in a component no screen mounts. A URL that matches nothing is not an edge, and nothing guesses the route it meant.
 - **Known limits.** 14 calls reach no route: those four, five in test files, two to a static file,
   a probe with a made-up id where the route has a parameter, and two that glue a parameter of
@@ -1699,6 +1699,136 @@ middleware imported from another module is not expanded (a spread of it is a row
 that did not change is not re-resolved when only the routes change (an incremental build), as with
 Laravel's routes: `--full` re-links every call.
 
+### 4.11 A journey: from a click to where it is seen
+
+`mapin:journey <start>` (and the `journey` tool) answers, for one click, the whole way: what it
+sends, what it writes and under which condition, what that wakes, where the user lands and what
+they read, and then which screens show what was saved. The start is a route (name, URL or
+`METHOD /uri`), an action of a screen (`action:<screen>#<id>`, the requests it sends and the rest
+from the first one that is no GET: the verb a form or a call says, when the route takes it, so a
+form that posts to a route taking GET and POST is followed), or a screen (`screen:...`, which lists its actions that send
+something, one journey each). It reads the graph, and the views and handlers of the screens it
+finds only to tell whether they name a column; it calls no model.
+
+**The first part is `effects` (4.8) in its trace mode.** Each write, hook, observer, event, job,
+mail and notification carries what ran it (`by`: the handler's own calls, a `hook`, an `observer`
+or a `listener`), the trigger it runs inside, and the methods on the way; what is woken from two
+places is two effects, each with its conditions. Without the trace mode
+(`mapin:effects`, the skeleton's `on_save`) the answer is the same as before, byte for byte.
+
+| Key | What |
+|---|---|
+| `start` | `kind`, `key`, `label`, `screen`; from a route also `from`, the actions that send it |
+| `requests` | `route`, `verb`, `via` (`form`, `script`, `link`, `data`), `certain`, `when`; `followed` is the one the rest is about |
+| `outcomes` | one row per way out of the handler's own code: `when`, `redirect` (`back`, a `path`, or `route`, `name` and the `screen` it serves), `response` (a status), `messages`. A message on the line of a redirect goes with it; one flashed before goes with every redirect after it in the same method that is under its conditions (a flash with no condition, with all of them); the same way out under other conditions is a row of its own; a JSON answer is a row of its own, so a handler that answers JSON or redirects depending on `expectsJson()` lists both |
+| `writes` | `model` or `table`, `op`, `columns`, `when`, `when_per_way`, `at` (`Class::method:line`), `by`, `trigger`, `from`, `via`, `ways`, `places` |
+| `triggers` | `kind` (`hook`, `observer`, `event`, `job`, `mail`, `notification`), `name`, `when`, `when_per_way`, `by`, `inside` (the trigger it runs in: a job an observer dispatches), `writes` (what it is the closest trigger of), `ways` |
+| `seen_in` | one group per model or table written, in the order of `writes` (below) |
+| `limits` | `effects`' limits |
+
+**A service reached by two ways.** The walk reads each method once, and notes every call into it.
+A write in a method the handler reaches by more than one way (`adjust()` and `refill()` both call
+`Logbook::record()`, and `adjust()` is called twice) is one row per way from the handler, every
+method more than one way reaches counted, not only the first: `from` lists the calls on that way
+into such methods, `when` holds the conditions of that way down to the write and nothing from
+another way, and `via` the methods on it. Past 20 ways for one write the rest is a limit `ways`.
+What a hook, observer or listener writes is one row for each set of conditions inside it, however
+many ways woke it: `ways` counts them, `when` keeps the conditions every way has (those inside the
+hook, which are the same, and those before it the ways share), and `when_per_way` says some way has
+more of its own that the row does not list, so a row never reads as if it happened with no
+condition when each way has one. A trigger woken by more than one way is one row the same way.
+
+**Where it is seen.** A screen sees a model when the GET route that serves it reaches a read of the
+model in `read_depth` calls or fewer (default 3, `mapin.journey.read_depth`), or when one of the
+views it is drawn from does (and what they include, not their layouts). A read is a query or a call
+on the model that reads (not one that only writes, nor `observe()`, a hook registration or a
+relation's declaration; a chain that ends in a write, `whereKey(...)->increment(...)`, picks the
+rows it writes), a collection of it, a relation method that returns it, or a query on its table.
+A screen also sees a model through a relation of another one its handler or views read themselves
+(`Bin`, whose `moves` returns `Move`), when it names the relation off an object (`$bin->moves`) or to a call that
+loads it (`with('moves')`, `with('moves.shelf')`, `load([...])`, `withCount('moves')`), in its views,
+its handler or the method that reads the other model; its `path` ends in `relation Bin::moves`, and
+at the same number of calls it goes after the screens that read the model themselves. A loading
+call is read up to the parenthesis that closes it, at its own level: not the rest of the chain
+(`with('shelf')->get()->sortBy('moves')` names only `shelf`), nor what a closure among its
+arguments does. A `->with()` on a view or a redirect (`view(...)->with('moves', ...)`,
+`redirect()->with('error', ...)`, `back()->with(...)`) names data for the view or a flash message,
+not a relation. A
+GET that is no screen (JSON, mostly) goes up to the screens that ask for it, a button that sends it
+or a view that names its route, and that step stays in `path` (`asks GET /x`). A GET only a
+JavaScript file requests, with no screen found for that file, is a limit `script_screen_unknown`
+with the files.
+
+Each group: `model` or `table`, `ops`, `by`, `columns` (the distinctive columns the journey
+writes of it, those that tell a screen apart), `screens` (how many), `shown` (`screen`, `route`,
+`why`, `hops`, `path`), `more` (up to 30 screens past the cap, by name), `left_out` (the rest,
+counted by module: the module the screen belongs to, else its controller's folder), `not_screens`
+(what reads the model without reaching a screen in `read_depth` calls, by what it reaches: a
+`command`, a `job`, a `listener`, another `route`, or nothing, `service`), and `limits`
+(`columns_without_fillable` for a model with no `$fillable`, `columns_from_graph` with `file`
+`changed` or `missing` for one whose file changed since the build or is gone). The journey says
+how the columns were counted in `distinctive`: the cut (`at_most`), how many `models`, and how many
+of them had no `$fillable` (`without_fillable`) or were read from the graph alone (`from_graph`).
+
+The order: the screen the journey leads to (`redirect`), then those that show more distinctive
+columns the journey writes, then fewer calls between the handler and the read, a direct read before
+one through a relation, then the start's module (the controller's folder, or the route name without
+its last part), then the route name. The screen the journey leads to is always shown; the rest fill
+up to 5 per model the journey writes (`mapin.journey.limit`) and 3 per model only a hook, observer
+or listener writes (`mapin.journey.hook_limit`); past that, only those that show a distinctive
+column, up to 20 screens per model in all (`mapin.journey.column_limit`). The next 30 are listed by
+name (`mapin.journey.more_names`) and the rest counted. A screen shows a column when a view it is
+drawn from, the handler of its route or the handler of the JSON it asks for reads it off an object
+or an array (`$bin->check_date`, `$row['check_date']`, `data.check_date`) or names it to a call that
+takes values out (`->sum('stock_level')`, `->get(['name', 'gross_weight'])`). The name of a form
+field (`name="check_note"`, `old('check_note')`) is not showing it.
+
+A column is distinctive when few models have one with that name, and how few comes from the
+application: for each column name, how many of its models have it, ordered, and the cut is the name
+at the 90th percentile. A name every model has (the timestamps, in a small application) is left out
+of that count and is never distinctive. A model's columns are its `$fillable`, read from its file
+when the journey runs, the casts and docblock properties the graph keeps, the keys of a `casts()`
+method, `created_at` and `updated_at` unless `$timestamps = false`, and `deleted_at` with
+SoftDeletes. A model with no `$fillable` (one with `$guarded`) has only its casts and docblock: a
+column it writes that is in no list counts as one no other model has, so its screens do not fall
+behind for it, and its group says so. A model whose file changed since the build or is gone is read
+from what the graph keeps, and says so too. A column that names another row (`*_id`) shows that row
+and does not count: that is the one rule by name.
+
+No screen in a group means none found in `read_depth` calls, never that the model is not seen:
+the text summary says "found no screen within 3 calls".
+
+**Measured** on one write-heavy POST of a real application (a form whose handler and the
+services it calls run to about 1,100 lines), against a journey written by hand from the code before this stage existed:
+the 9 writes of the handler and the services, each place with its condition (the three calls of a
+shared service apart), and one more the hand-written journey does not name that the code
+has; a hook that writes from three places under three conditions, three rows; the hooks, observers
+and the job an observer dispatches, and those a hook's own write wakes; and, for each model, the
+screen the journey lands on, those that show what was written and the one that asks for a JSON
+route. About 5 s for the whole answer on that graph, 6 MB more than `effects` for the same route,
+the same answer twice. The first order and cap were set on that measurement.
+
+The column rule, the order and the caps as they are now were set on three journeys of the same
+application written by hand (78 screen and model pairs), choosing between rules on half of the
+pairs and checking on the other half. Of the 70 pairs the rule before found, 69 are still found (57
+shown, 12 by name) and one more is only counted by module; 3 the rule before missed are found. It
+was checked afterwards on two more journeys, written by hand and sealed before it ran on them (63
+pairs): 38 shown, 11 by name and 14 not found, against 42, 5 and 16 with the rule before; two pairs
+it found are only counted by module now. On both sets, 121 pairs found against 117, 3 of them
+lost, but 96 shown in full against 102: the rule trades detail for coverage. A list of the model
+written (the index of what the journey creates) can fall to the names behind detail screens that
+show more of its columns.
+Reading the `$fillable` of the 383 models takes about 30 ms per journey once the files are in the
+disk cache, about 400 ms when they are not; the graph alone, about 10 ms.
+
+**Limits.** A relation is matched by its name, not by the type of what it is read off: a column or
+another model's relation with the same name (`$line->details` when `details` is also a relation
+of the model read) counts as reading it. One relation, not a chain (`$move->shelf` off a move read
+through `$bin->moves`), and the other model read by the handler or the views, not further down. A relation called as
+a method in a view (`$bin->moves()->count()`) is not matched. A message held in a variable is listed by its source,
+as in `effects`. A JSON answer says no status unless the code gives one. A call past `depth` is
+not walked, so what it writes is not in the journey (`limits`).
+
 ## 5. Storage
 
 SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild. `builds`, `query_misses` and `build_warnings` are the history that rebuild carries across instead of dropping (section 1.28).
@@ -1772,6 +1902,7 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 | `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
 | `skeleton` | `screen`, `locale?` | everything the graph knows about one screen in one deterministic document: title, menu paths, module, permissions, forms, fields (label, help, options, section), actions and the route each goes to, neighbouring screens, the limits of what was read, and a fingerprint (section 4.5). Same lookup and ambiguity rules as `screen` |
 | `effects` | `route`, `depth?`, `locale?` | what happens when the route runs: the models and tables it writes, the events, jobs, listeners and observers it wakes, the mails, notifications and outbound HTTP calls, where it redirects and what it tells the user, each with the conditions it runs under and where it is written (section 4.8) |
+| `journey` | `start`, `depth?`, `limit?`, `read_depth?`, `locale?` | one click from start to end: what it sends, writes (each place and condition, a shared service once per call) and wakes, where the user lands and what they read, and the screens that show what was saved, in order, with the way each reads it and what reads it without being a screen (section 4.11) |
 | `access` | `route?`, `only?` (`unprotected`/`protected`), `writes?`, `prefix?`, `limit` | what protects each route: controls (kind, name, mechanism, guard, file:line, how it was reached), weak checks, unclassified middleware, and the summary of the last build |
 | `view` | `name` | who renders it, what it includes, components, routes it links to |
 | `model` | `name` | table, relations, migrations, observers, usages |

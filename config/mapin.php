@@ -326,4 +326,26 @@ return [
         'listed' => 8,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Journeys
+    |--------------------------------------------------------------------------
+    |
+    | mapin:journey: what a click writes and where it is seen after. `limit`
+    | screens are shown per model the journey writes and `hook_limit` per model
+    | only a hook, observer or listener writes. Past that, a screen that shows a
+    | distinctive column the journey writes (one few models have) is shown too,
+    | up to `column_limit` screens per model; the next `more_names` are listed
+    | by name and the rest counted by module. A read counts up to `read_depth`
+    | calls away from the GET handler of a screen.
+    |
+    */
+    'journey' => [
+        'limit' => 5,
+        'hook_limit' => 3,
+        'column_limit' => 20,
+        'more_names' => 30,
+        'read_depth' => 3,
+    ],
+
 ];
