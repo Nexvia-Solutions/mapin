@@ -39,6 +39,18 @@ class ReportController
         return view('jr.reports.labels', compact('bins'));
     }
 
+    // Loads the shelf of each bin, sorts by a word after that call, and gives the view and a flash
+    // something called "moves": of the relations, it names only the shelf.
+    public function stock()
+    {
+        $bins = Bin::with('shelf')->orderBy('name')->get()->sortBy('moves');
+        if ($bins->isEmpty()) {
+            return redirect()->route('bins.index')->with('moves', 'There are no bins yet: add one first.');
+        }
+
+        return view('jr.reports.stock', compact('bins'))->with('moves', $bins->count());
+    }
+
     public function archive()
     {
         $rows = app(Archive::class)->one();

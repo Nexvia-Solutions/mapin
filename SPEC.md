@@ -1748,7 +1748,12 @@ A screen also sees a model through a relation of another one its handler or view
 (`Bin`, whose `moves` returns `Move`), when it names the relation off an object (`$bin->moves`) or to a call that
 loads it (`with('moves')`, `with('moves.shelf')`, `load([...])`, `withCount('moves')`), in its views,
 its handler or the method that reads the other model; its `path` ends in `relation Bin::moves`, and
-at the same number of calls it goes after the screens that read the model themselves. A
+at the same number of calls it goes after the screens that read the model themselves. A loading
+call is read up to the parenthesis that closes it, at its own level: not the rest of the chain
+(`with('shelf')->get()->sortBy('moves')` names only `shelf`), nor what a closure among its
+arguments does. A `->with()` on a view or a redirect (`view(...)->with('moves', ...)`,
+`redirect()->with('error', ...)`, `back()->with(...)`) names data for the view or a flash message,
+not a relation. A
 GET that is no screen (JSON, mostly) goes up to the screens that ask for it, a button that sends it
 or a view that names its route, and that step stays in `path` (`asks GET /x`). A GET only a
 JavaScript file requests, with no screen found for that file, is a limit `script_screen_unknown`

@@ -39,6 +39,7 @@ beforeEach(function () {
     Route::get('/reports/moves', [ReportController::class, 'moves'])->name('reports.moves');
     Route::get('/reports/counts', [ReportController::class, 'counts'])->name('reports.counts');
     Route::get('/reports/labels', [ReportController::class, 'labels'])->name('reports.labels');
+    Route::get('/reports/stock', [ReportController::class, 'stock'])->name('reports.stock');
 
     Artisan::call('mapin:build', ['--full' => true]);
 });
@@ -98,7 +99,7 @@ it('keeps one row per way into a shared service, each with its own condition', f
     $writes = journeyOf('bins.check')['result']['writes'];
     $moves = array_values(array_filter($writes, static fn (array $w): bool => $w['model'] === 'JourneyFixture\Models\Move'));
 
-    expect($writes[0])->toMatchArray(['model' => 'JourneyFixture\Models\Bin', 'op' => 'save', 'columns' => ['gross_weight', 'check_note', 'check_date', 'status'], 'at' => 'Bin::check:23', 'by' => 'handler'])
+    expect($writes[0])->toMatchArray(['model' => 'JourneyFixture\Models\Bin', 'op' => 'save', 'columns' => ['gross_weight', 'check_note', 'check_date', 'status'], 'at' => 'Bin::check:24', 'by' => 'handler'])
         ->and(array_map(static fn (array $w): array => [$w['at'], $w['from'], $w['via'], end($w['when'])['cond']], $moves))->toBe([
             ['Logbook::record:14', ['BinController::adjust:68'], ['BinController::adjust'], "\$request->boolean('adjust')"],
             ['Logbook::record:14', ['BinController::refill:74'], ['BinController::refill'], '$amount > 0'],
@@ -132,8 +133,8 @@ it('names what each trigger writes and the trigger a job runs inside', function 
 it('finds the screens that show what was saved, the landing first and those naming a written column next', function () {
     $bin = seenGroup(journeyOf('bins.check')['result'], 'Bin');
 
-    expect($bin['screens'])->toBe(9)
-        ->and($bin['more'])->toBe(['screen:bins.redo', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves'])
+    expect($bin['screens'])->toBe(10)
+        ->and($bin['more'])->toBe(['screen:bins.redo', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves', 'screen:reports.stock'])
         ->and($bin['columns'])->toBe(['gross_weight', 'check_note', 'check_date'])
         ->and(array_map(static fn (array $s): array => [$s['screen'], $s['why'], $s['hops']], $bin['shown']))->toBe([
             ['screen:bins.show', ['redirect', 'shows check_date'], 0],
@@ -156,8 +157,8 @@ it('counts what reads the model without reaching a screen, and a read too many c
         ->and(array_column($bin['shown'], 'screen'))->not->toContain('screen:reports.archive');
 
     $deeper = seenGroup(journeyOf('bins.check', ['--read-depth' => 4])['result'], 'Bin');
-    expect($deeper['screens'])->toBe(10)
-        ->and($deeper['more'])->toBe(['screen:bins.redo', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves', 'screen:reports.archive'])
+    expect($deeper['screens'])->toBe(11)
+        ->and($deeper['more'])->toBe(['screen:bins.redo', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves', 'screen:reports.stock', 'screen:reports.archive'])
         ->and($deeper['not_screens'])->toBe(['reads' => 5, 'command' => 1, 'route' => 4]);
 });
 
@@ -165,7 +166,7 @@ it('shows every screen naming a written column past the cap, and lists the rest 
     $bin = seenGroup(journeyOf('bins.check', ['--limit' => 1])['result'], 'Bin');
 
     expect(array_column($bin['shown'], 'screen'))->toBe(['screen:bins.show', 'screen:bins.index', 'screen:dashboard', 'screen:reports.daily'])
-        ->and($bin['more'])->toBe(['screen:bins.check-form', 'screen:bins.redo', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves'])
+        ->and($bin['more'])->toBe(['screen:bins.check-form', 'screen:bins.redo', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves', 'screen:reports.stock'])
         ->and($bin)->not->toHaveKey('left_out');
 });
 
@@ -181,8 +182,11 @@ it('does not count a column the screen only asks for in a form field, nor a one-
 it('finds the screen of a model only a hook writes', function () {
     $shelf = seenGroup(journeyOf('bins.check')['result'], 'Shelf');
 
-    expect($shelf)->toMatchArray(['by' => 'hook', 'columns' => ['stock_level'], 'screens' => 1])
-        ->and($shelf['shown'])->toBe([['screen' => 'screen:shelves.index', 'route' => 'route:GET /shelves', 'why' => ['shows stock_level'], 'hops' => 0, 'path' => ['GET /shelves', 'ShelfController::index', 'Shelf (builder) get, orderBy']]])
+    expect($shelf)->toMatchArray(['by' => 'hook', 'columns' => ['stock_level'], 'screens' => 2])
+        ->and($shelf['shown'])->toBe([
+            ['screen' => 'screen:shelves.index', 'route' => 'route:GET /shelves', 'why' => ['shows stock_level'], 'hops' => 0, 'path' => ['GET /shelves', 'ShelfController::index', 'Shelf (builder) get, orderBy']],
+            ['screen' => 'screen:reports.stock', 'route' => 'route:GET /reports/stock', 'why' => ['shows stock_level'], 'hops' => 0, 'path' => ['GET /reports/stock', 'ReportController::stock', 'Bin (builder) sortBy, get, orderBy, with', 'relation Bin::shelf']],
+        ])
         ->and($shelf)->not->toHaveKey('not_screens');
 });
 
@@ -197,6 +201,17 @@ it('finds a screen that reads the model through a relation of one it reads, off 
         ['screen:reports.moves', 0, 'relation Bin::moves'],
     ])
         ->and($move['screens'])->toBe(3);
+});
+
+it('does not take a with() on a view or a redirect, nor the rest of the chain after a loading call, for a relation', function () {
+    $result = journeyOf('bins.check')['result'];
+    $screensOf = static fn (array $group): array => [...array_column($group['shown'], 'screen'), ...($group['more'] ?? [])];
+
+    // reports.stock loads with('shelf'), sorts by 'moves' after that call and gives the view and a
+    // flash something called "moves": it reads moves through no relation, and shelves through one.
+    expect($screensOf(seenGroup($result, 'Move')))->not->toContain('screen:reports.stock')
+        ->and(array_map(static fn (array $s): array => [$s['screen'], end($s['path'])], seenGroup($result, 'Shelf')['shown']))
+        ->toContain(['screen:reports.stock', 'relation Bin::shelf']);
 });
 
 it('starts at a button: the requests it sends, then the journey of the first that writes', function () {
@@ -296,7 +311,7 @@ it('takes the verb a form sends to a route that takes GET and POST', function ()
 
     $journey = journeyOf($action['action'])['result'];
     expect($journey['followed'])->toBe($action['route'])
-        ->and(array_column($journey['writes'], 'at'))->toContain('Bin::check:23');
+        ->and(array_column($journey['writes'], 'at'))->toContain('Bin::check:24');
 });
 
 it('keeps apart what a hook writes under each of its own conditions, and says each way has more', function () {

@@ -3,11 +3,12 @@
 namespace JourneyFixture\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Bin extends Model
 {
-    protected $fillable = ['name', 'status', 'gross_weight', 'check_date', 'check_note'];
+    protected $fillable = ['name', 'status', 'gross_weight', 'check_date', 'check_note', 'shelf_id'];
 
     public function moves(): HasMany
     {
@@ -21,5 +22,10 @@ class Bin extends Model
         $this->check_date = now();
         $this->status = 'checked';
         $this->save();
+    }
+
+    public function shelf(): BelongsTo
+    {
+        return $this->belongsTo(Shelf::class);
     }
 }

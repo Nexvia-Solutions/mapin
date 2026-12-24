@@ -1225,7 +1225,10 @@ final class Journey
 
     /**
      * The names a text reads off an object (`->moves`, not `->moves()`) and the first part of the
-     * names it gives a loading call (`with('moves.shelf')`, `load(['moves' => ...])`).
+     * names it gives a loading call (`with('moves.shelf')`, `load(['moves' => ...])`), read up to the
+     * parenthesis that closes the call, not what the chain does after it. A `->with()` on a view or
+     * a redirect (`view(...)->with('moves', ...)`, `redirect()->with('error', ...)`) gives a name to
+     * the data of a view or to a flash message, not to a relation: it is not read.
      *
      * @return array<string, true>
      */
@@ -1233,14 +1236,79 @@ final class Journey
     {
         preg_match_all('/->([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_(])/', $text, $properties);
         $names = array_fill_keys($properties[1], true);
-        if (preg_match_all('/\b(?:with|load|loadMissing|withCount|withSum|withAvg|withMin|withMax|withExists|loadCount|loadSum)\s*\(([^;]{0,400})/', $text, $calls) > 0) {
-            foreach ($calls[1] as $arguments) {
-                preg_match_all('/[\'"]([A-Za-z_][A-Za-z0-9_]*)(?:[.:][^\'"]*)?[\'"]/', $arguments, $loaded);
+        if (preg_match_all('/\b(with|load|loadMissing|withCount|withSum|withAvg|withMin|withMax|withExists|loadCount|loadSum)\s*\(/', $text, $calls, PREG_OFFSET_CAPTURE) > 0) {
+            foreach ($calls[0] as $i => [$call, $at]) {
+                if ($calls[1][$i][0] === 'with' && self::onResponse($text, $at)) {
+                    continue;
+                }
+                preg_match_all('/[\'"]([A-Za-z_][A-Za-z0-9_]*)(?:[.:][^\'"]*)?[\'"]/', self::arguments($text, $at + strlen($call)), $loaded);
                 $names += array_fill_keys($loaded[1], true);
             }
         }
 
         return $names;
+    }
+
+    /**
+     * What a call takes, at its own level: from just after its opening parenthesis to the one that
+     * closes it, without what goes inside a call or a closure among its arguments (`'moves' => fn ($q)
+     * => $q->where('kind', ...)` gives `'moves'`), nor the parentheses inside strings. At most 2,000
+     * bytes, for a call that never closes.
+     */
+    private static function arguments(string $text, int $from): string
+    {
+        $depth = 1;
+        $braces = 0;
+        $quote = null;
+        $own = '';
+        $end = min(strlen($text), $from + 2000);
+        for ($i = $from; $i < $end; $i++) {
+            $char = $text[$i];
+            $keep = $depth === 1 && $braces === 0;
+            if ($quote !== null) {
+                if ($char === '\\') {
+                    $char .= $text[++$i] ?? '';
+                } elseif ($char === $quote) {
+                    $quote = null;
+                }
+            } elseif ($char === '\'' || $char === '"') {
+                $quote = $char;
+            } elseif ($char === '(') {
+                $depth++;
+            } elseif ($char === ')' && --$depth === 0) {
+                return $own;
+            } elseif ($char === '{') {
+                $braces++;
+            } elseif ($char === '}') {
+                $braces = max(0, $braces - 1);
+            }
+            if ($keep) {
+                $own .= $char;
+            }
+        }
+
+        return $own;
+    }
+
+    /**
+     * Whether the call at an offset is chained on a view or a redirect (`view('x')->with(`,
+     * `redirect()->route('y')->with(`, `back()->with(`), read in the statement it is in, with what
+     * every call before it takes left out.
+     */
+    private static function onResponse(string $text, int $at): bool
+    {
+        $before = substr($text, max(0, $at - 2000), min($at, 2000));
+        $start = max((int) strrpos($before, ';'), (int) strrpos($before, '{'), (int) strrpos($before, '}'));
+        $chain = rtrim(substr($before, $start));
+        if (! str_ends_with($chain, '->')) {
+            return false;
+        }
+        $chain = (string) preg_replace('/\'(?:\\\\.|[^\'\\\\])*\'|"(?:\\\\.|[^"\\\\])*"/s', "''", $chain);
+        do {
+            $chain = (string) preg_replace('/\((?:[^()]|\(\))+\)/', '()', $chain, -1, $count);
+        } while ($count > 0);
+
+        return preg_match('/(?<![A-Za-z0-9_$>:\\\\])(?:view|redirect|back|to_route|response\(\)\s*->\s*view|View::[A-Za-z_]+|Redirect::[A-Za-z_]+)\(\)(?:\s*->\s*[A-Za-z_][A-Za-z0-9_]*\(\))*\s*->$/', $chain) === 1;
     }
 
     /**
