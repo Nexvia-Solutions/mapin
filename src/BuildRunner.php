@@ -33,6 +33,7 @@ use Mapin\Graph\NodeType;
 use Mapin\Query\GitStatus;
 use Mapin\Resolve\AuthUsers;
 use Mapin\Resolve\Resolver;
+use Mapin\Store\BuildFeatures;
 use Mapin\Store\BuildReport;
 use Mapin\Store\SqliteStore;
 
@@ -445,6 +446,12 @@ final class BuildRunner
             $duration,
             $warnings,
         );
+        // Only a build that read every file with this version says the graph has what this version
+        // keeps (BuildFeatures): a full one, or the first one on an empty graph. An incremental build
+        // leaves the list as it was.
+        if ($full || $storedHashes === []) {
+            $store->setMeta(BuildFeatures::META_KEY, BuildFeatures::stored());
+        }
         $store->recordBuild(
             gmdate('c', (int) $start),
             $report->mode,

@@ -179,6 +179,13 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             if ($name === 'table' && $prop->default instanceof Node\Scalar\String_) {
                 $class->tableOverride = $prop->default->value;
             }
+            if ($name === 'connection' && $prop->default instanceof Node\Scalar\String_) {
+                $class->connection = $prop->default->value;
+            } elseif ($name === 'connection' && $prop->default !== null
+                && ! ($prop->default instanceof Node\Expr\ConstFetch && strtolower($prop->default->name->toString()) === 'null')) {
+                // A constant or an expression: the model names a connection this cannot read.
+                $class->connectionUnknown = true;
+            }
             if ($name === 'signature' && $prop->default instanceof Node\Scalar\String_) {
                 $class->signature = $prop->default->value;
             }

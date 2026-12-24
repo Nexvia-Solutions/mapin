@@ -563,7 +563,21 @@ final class RouteEffects
         if ($edge['type'] === 'touches_table') {
             $op = (string) ($meta['op'] ?? 'query');
 
-            return in_array(strtolower($op), ['query', 'create', 'table', 'drop', 'rename'], true) ? [] : [['tables', substr($target, 6)."\0".strtolower($op), ['table' => substr($target, 6), 'op' => $op, ...$at]]];
+            if (in_array(strtolower($op), ['query', 'create', 'table', 'drop', 'rename'], true)) {
+                return [];
+            }
+            $table = substr($target, 6);
+            // A table on a named connection is another table than the default one of that name.
+            $connection = is_string($meta['connection'] ?? null) ? $meta['connection'] : null;
+
+            return [['tables', $table."\0".strtolower($op)."\0".($connection ?? (isset($meta['connection_unknown']) ? '?' : '')), array_filter([
+                'table' => $table,
+                'op' => $op,
+                'connection' => $connection,
+                'connection_unknown' => isset($meta['connection_unknown']) ? true : null,
+                'columns' => isset($meta['columns']) && $meta['columns'] !== [] ? array_values((array) $meta['columns']) : null,
+                'columns_unknown' => isset($meta['columns_unknown']) ? true : null,
+            ], static fn ($v): bool => $v !== null) + $at]];
         }
         if ($edge['type'] === 'dispatches') {
             return $this->dispatched($target, $at);
@@ -892,6 +906,20 @@ final class RouteEffects
     }
 
     /**
+     * The connection of a table write or group, for a line of text: nothing on the default one.
+     *
+     * @param  array<string,mixed>  $row
+     */
+    public static function describeConnection(array $row): string
+    {
+        return match (true) {
+            isset($row['connection_unknown']) => ' on a connection made at run time',
+            isset($row['connection']) => ' on '.$row['connection'],
+            default => '',
+        };
+    }
+
+    /**
      * Keeps one effect per group (for a write: model, write, relation, and whether it goes through a
      * query or is quiet): the one that ranks first (rank(): fewest branches, then closest,
      * then fewest guards; BFS order breaks a tie), with how many places reach it.
@@ -918,6 +946,10 @@ final class RouteEffects
         }
         if ($columns !== []) {
             $found[$kind][$group]['columns'] = $columns;
+        }
+        // A table write some place names with columns made at run time keeps saying so.
+        if (isset($existing['columns_unknown']) || isset($effect['columns_unknown'])) {
+            $found[$kind][$group]['columns_unknown'] = true;
         }
     }
 

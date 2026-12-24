@@ -51,6 +51,16 @@ final class ClassMeta
     public ?string $tableOverride = null;
 
     /**
+     * Literal value of a declared `protected $connection = '...'`, when there is one: the database
+     * connection a model queries. Null is Laravel's default connection, and a class that declares
+     * nothing may still get one from a parent or a trait.
+     */
+    public ?string $connection = null;
+
+    /** Whether the class declares `$connection` with a value that is no literal (a constant, an expression). */
+    public bool $connectionUnknown = false;
+
+    /**
      * Literal value of a declared `protected $signature = '...'` (an Artisan command), so find() can
      * resolve a command name like "emails:send" to the class that handles it.
      */
@@ -97,6 +107,9 @@ final class ClassMeta
             // Only when declared: nearly every class has no signature, and a null on each of
             // thousands of nodes is just dead weight in the graph.
             ...($this->signature !== null ? ['signature' => $this->signature] : []),
+            // Only when declared, like the signature: a few models name a connection.
+            ...($this->connection !== null ? ['connection' => $this->connection] : []),
+            ...($this->connectionUnknown ? ['connection_unknown' => true] : []),
             // Same reasoning: only the few classes that declare string constants carry them.
             ...($this->constants !== [] ? ['constants' => $this->constants] : []),
             // Vendor/external classes only (never project - PhpExtractor::buildClass() already
@@ -124,6 +137,8 @@ final class ClassMeta
         $class->facadeMethods = $meta['facade_methods'] ?? [];
         $class->tableOverride = $meta['table_override'] ?? null;
         $class->signature = $meta['signature'] ?? null;
+        $class->connection = $meta['connection'] ?? null;
+        $class->connectionUnknown = (bool) ($meta['connection_unknown'] ?? false);
         $class->constants = $meta['constants'] ?? [];
         $class->methods = $meta['methods'] ?? [];
 

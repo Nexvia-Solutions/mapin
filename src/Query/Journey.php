@@ -6,6 +6,7 @@ namespace Mapin\Query;
 
 use Mapin\Functional\Translation\Translations;
 use Mapin\Resolve\EloquentWrites;
+use Mapin\Store\BuildFeatures;
 use Mapin\Store\SqliteStore;
 
 /**
@@ -109,6 +110,12 @@ final class Journey
     /** @var array<string, array<string,mixed>|null> class => meta */
     private array $classMeta = [];
 
+    /** @var array<string, array{name: ?string, unknown?: string, class?: string}> model => the connection it queries */
+    private array $connections = [];
+
+    /** @var array<string, list<string>> table => the models that map it */
+    private array $tableModels = [];
+
     /** @var array<int, array<int, array{screen: string, route: string, name: string, handler: string, views: string[]}>> route id => screens asking for it */
     private array $asking = [];
 
@@ -117,6 +124,9 @@ final class Journey
 
     /** @var array{models: array<string, int>, count: int, at_most: int, without_fillable: int, from_graph: int}|null */
     private ?array $distinctive = null;
+
+    /** Whether the graph keeps connections (BuildFeatures `table_writes`): an older one is not crossed by them. */
+    private bool $byConnection;
 
     public function __construct(
         private readonly SqliteStore $store,
@@ -130,6 +140,7 @@ final class Journey
         private readonly int $moreNames = self::MORE_NAMES,
     ) {
         $this->pdo = $store->pdo();
+        $this->byConnection = ! isset(BuildFeatures::missing($store->getMeta(BuildFeatures::META_KEY))['table_writes']);
         $this->byKey = $this->pdo->prepare('SELECT id, key, type, name, file_id, line, meta FROM nodes WHERE key = ?');
         $this->byId = $this->pdo->prepare('SELECT id, key, type, name, file_id, line, meta FROM nodes WHERE id = ?');
         $this->callers = $this->pdo->prepare(
@@ -447,7 +458,7 @@ final class Journey
 
                 continue;
             }
-            $group = implode("\0", [$row['model'] ?? $row['table'], $row['op'], $row['in'], $row['line'], $row['trigger'] ?? '', json_encode($row['own'] ?? [])]);
+            $group = implode("\0", [$row['model'] ?? $row['table'], $row['connection'] ?? '', $row['op'], $row['in'], $row['line'], $row['trigger'] ?? '', json_encode($row['own'] ?? [])]);
             if (isset($kept[$group])) {
                 $kept[$group] = self::merged($kept[$group], $row);
                 unset($kept[$group]['via']);
@@ -476,6 +487,9 @@ final class Journey
             ...$what,
             'op' => $effect['op'],
             'columns' => $effect['columns'] ?? null,
+            'columns_unknown' => $effect['columns_unknown'] ?? null,
+            'connection' => $effect['connection'] ?? null,
+            'connection_unknown' => $effect['connection_unknown'] ?? null,
             'relation' => $effect['relation'] ?? null,
             'pivot' => $effect['pivot'] ?? null,
             'mass' => $effect['mass'] ?? null,
@@ -605,8 +619,16 @@ final class Journey
     {
         $groups = [];
         foreach ($writes as $write) {
-            $what = isset($write['model']) ? 'model:'.$write['model'] : 'table:'.$write['table'];
-            $groups[$what] ??= ['what' => $write['model'] ?? $write['table'], 'table' => isset($write['table']), 'ops' => [], 'by' => [], 'columns' => []];
+            // A table on a named connection is not its namesake on the default one.
+            $on = isset($write['connection_unknown']) ? '?' : ($write['connection'] ?? '');
+            $what = isset($write['model']) ? 'model:'.$write['model'] : 'table:'.$on.':'.$write['table'];
+            $groups[$what] ??= ['what' => $write['model'] ?? $write['table'], 'table' => isset($write['table']), 'ops' => [], 'by' => [], 'columns' => [], 'extra' => array_filter([
+                'connection' => $write['connection'] ?? null,
+                'connection_unknown' => isset($write['connection_unknown']) ? true : null,
+            ])];
+            if (isset($write['columns_unknown'])) {
+                $groups[$what]['extra']['columns_unknown'] = true;
+            }
             $groups[$what]['ops'][$write['op']] = true;
             $groups[$what]['by'][$write['by']] = true;
             foreach ($write['columns'] ?? [] as $column) {
@@ -618,7 +640,7 @@ final class Journey
             $own = isset($group['by']['handler']);
             // A column that names another row (`*_id`) shows that row, not this one.
             $columns = array_values(array_filter(array_keys($group['columns']), static fn (string $c): bool => ! str_ends_with($c, '_id')));
-            $out[] = $this->group($group['what'], $group['table'], array_keys($group['ops']), $own ? 'handler' : (string) array_key_first($group['by']), $columns, $landing, $startScreen, $startModule, $own ? $this->limit : $this->hookLimit);
+            $out[] = $this->group($group['what'], $group['table'], array_keys($group['ops']), $own ? 'handler' : (string) array_key_first($group['by']), $columns, $landing, $startScreen, $startModule, $own ? $this->limit : $this->hookLimit, $group['extra']);
         }
 
         return $out;
@@ -630,14 +652,27 @@ final class Journey
      * @param  string[]  $ops
      * @param  string[]  $written  what the journey writes of it, but the keys of other rows
      * @param  array<string, true>  $landing
+     * @param  array{connection?: string, connection_unknown?: true, columns_unknown?: true}  $table  of a table written with DB::table(): its connection, and what the writes do not name
      * @return array<string,mixed>
      */
-    private function group(string $what, bool $isTable, array $ops, string $by, array $written, array $landing, ?string $startScreen, string $startModule, int $limit): array
+    private function group(string $what, bool $isTable, array $ops, string $by, array $written, array $landing, ?string $startScreen, string $startModule, int $limit, array $table = []): array
     {
         $distinctive = $this->distinctive();
         $columns = array_values(array_filter($written, static fn (string $c): bool => ($distinctive['models'][$c] ?? 0) <= $distinctive['at_most']));
-        $readers = $isTable ? $this->tableReaders($what) : $this->modelReaders($what);
         $limits = [];
+        $models = [];
+        if (! $isTable) {
+            $readers = $this->modelReaders($what, $limits);
+        } elseif (isset($table['connection_unknown'])) {
+            // On a connection made at run time it could be any table of that name: none is counted.
+            $readers = [];
+            $limits['connection'] = ['kind' => 'write_connection_unknown', 'table' => $what];
+        } elseif (! $this->byConnection) {
+            // A graph built before connections were kept answers as it did: the queries on the table.
+            $readers = $this->tableReaders($what);
+        } else {
+            $readers = $this->tableGroupReaders($what, $table['connection'] ?? null, $limits, $models);
+        }
         if (! $isTable) {
             $declared = $this->modelColumns($what);
             if ($declared['from'] === 'casts') {
@@ -647,8 +682,8 @@ final class Journey
             }
         }
         $candidates = $this->screensReading($readers, $limits);
-        if (! $isTable) {
-            $candidates = $this->throughRelations($what, $candidates);
+        foreach ($isTable ? $models : [$what] as $model) {
+            $candidates = $this->throughRelations($model, $candidates);
         }
 
         foreach ($candidates as $key => $candidate) {
@@ -708,6 +743,10 @@ final class Journey
 
         return array_filter([
             $isTable ? 'table' : 'model' => $what,
+            'connection' => $table['connection'] ?? null,
+            // The models of the table, whose readers count too; two or more when they share it.
+            'models' => $models === [] ? null : $models,
+            'columns_unknown' => isset($table['columns_unknown']) ? true : null,
             'ops' => $ops,
             'by' => $by,
             'columns' => $columns,
@@ -722,11 +761,12 @@ final class Journey
 
     /**
      * The nodes that read a model: a query or a call on it (not only to write), a collection of it,
-     * a relation method that returns it, and a query on its table.
+     * a relation method that returns it, and a query on its table on the connection the model uses.
      *
+     * @param  array<string, array<string,mixed>>  $limits
      * @return array<int, array{id: int, key: string, type: string, line: ?int, how: string}>
      */
-    private function modelReaders(string $model): array
+    private function modelReaders(string $model, array &$limits = []): array
     {
         $class = $this->node('class:'.$model);
         if ($class === null) {
@@ -760,12 +800,153 @@ final class Journey
         $table = $this->pdo->prepare("SELECT t.name FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'maps_table' AND e.from_id = ? LIMIT 1");
         $table->execute([(int) $class['id']]);
         $name = $table->fetchColumn();
+        if (! is_string($name)) {
+            return $readers;
+        }
+        if (! $this->byConnection) {
+            return [...$readers, ...$this->tableReaders($name)];
+        }
+        $connection = $this->connectionOf($model);
+        if (isset($connection['unknown'])) {
+            $limits['connection:'.$model] = ['kind' => 'connection_unknown', 'model' => $model, 'table' => $name, 'why' => $connection['unknown'], 'class' => $connection['class']];
 
-        return is_string($name) ? [...$readers, ...$this->tableReaders($name)] : $readers;
+            return $readers;
+        }
+
+        return [...$readers, ...$this->tableReaders($name, $connection['name'])];
     }
 
-    /** @return array<int, array{id: int, key: string, type: string, line: ?int, how: string}> */
-    private function tableReaders(string $table): array
+    /**
+     * What reads a table written with DB::table(): the queries on it on the same connection, and
+     * what reads the models of the table that use that connection. A model whose connection is
+     * another, or cannot be read, is left out and said.
+     *
+     * @param  array<string, array<string,mixed>>  $limits
+     * @param  list<string>  $models  the models whose readers count
+     * @return array<int, array{id: int, key: string, type: string, line: ?int, how: string}>
+     */
+    private function tableGroupReaders(string $table, ?string $connection, array &$limits, array &$models): array
+    {
+        $readers = $this->tableReaders($table, $connection);
+        $elsewhere = [];
+        foreach ($this->modelsOf($table) as $model) {
+            $of = $this->connectionOf($model);
+            if (isset($of['unknown'])) {
+                $limits['connection:'.$model] = ['kind' => 'connection_unknown', 'model' => $model, 'table' => $table, 'why' => $of['unknown'], 'class' => $of['class']];
+
+                continue;
+            }
+            if ($of['name'] !== $connection) {
+                $elsewhere[$model] = $of['name'];
+
+                continue;
+            }
+            $models[] = $model;
+            $readers = [...$readers, ...$this->modelReaders($model, $limits)];
+        }
+        if ($elsewhere !== []) {
+            $limits['elsewhere'] = ['kind' => 'models_on_another_connection', 'table' => $table, 'connection' => $connection, 'models' => $elsewhere];
+        }
+
+        // modelReaders() adds the table's own queries again: once each.
+        $once = [];
+        foreach ($readers as $reader) {
+            $once[$reader['id'].':'.$reader['line'].':'.$reader['how']] ??= $reader;
+        }
+
+        return array_values($once);
+    }
+
+    /**
+     * The models that map a table (declared or by convention), once per table.
+     *
+     * @return list<string>
+     */
+    private function modelsOf(string $table): array
+    {
+        if (! isset($this->tableModels[$table])) {
+            $q = $this->pdo->prepare("SELECT c.key FROM edges e JOIN nodes c ON c.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.type = 'maps_table' AND t.key = ? ORDER BY c.key");
+            $q->execute(['table:'.$table]);
+            $this->tableModels[$table] = array_values(array_map(static fn ($k): string => substr((string) $k, 6), $q->fetchAll(\PDO::FETCH_COLUMN)));
+        }
+
+        return $this->tableModels[$table];
+    }
+
+    /**
+     * The database connection a model queries: the literal `$connection` the model, a trait of it
+     * or a parent declares, null for the default one. Unknown, and why, when a class or trait of the
+     * project decides it in getConnectionName() (`method`), when the declared value is no literal
+     * (`value`), or when a parent class is not in the graph (`parent`).
+     *
+     * @return array{name: ?string, unknown?: string, class?: string}
+     */
+    private function connectionOf(string $model): array
+    {
+        if (isset($this->connections[$model])) {
+            return $this->connections[$model];
+        }
+        $chain = $this->declarers($model);
+        $found = ['name' => null];
+        foreach ($chain as [$class, $meta]) {
+            if (($meta['project'] ?? false) && $this->node('method:'.$class.'::getConnectionName') !== null) {
+                $found = ['name' => null, 'unknown' => 'method', 'class' => $class];
+
+                return $this->connections[$model] = $found;
+            }
+        }
+        foreach ($chain as [$class, $meta]) {
+            if ($meta === null) {
+                $found = ['name' => null, 'unknown' => 'parent', 'class' => $class];
+                break;
+            }
+            if (is_string($meta['connection'] ?? null)) {
+                $found = ['name' => $meta['connection']];
+                break;
+            }
+            if (isset($meta['connection_unknown'])) {
+                $found = ['name' => null, 'unknown' => 'value', 'class' => $class];
+                break;
+            }
+        }
+
+        return $this->connections[$model] = $found;
+    }
+
+    /**
+     * A class, its traits and its parents, in the order PHP reads a property from them, down to the
+     * framework's own classes (which name no connection). A parent outside the graph ends the list
+     * with no meta; a trait outside it is left out.
+     *
+     * @return list<array{0: string, 1: array<string,mixed>|null}>
+     */
+    private function declarers(string $class, bool $trait = false, int $depth = 0): array
+    {
+        if ($depth > 16 || str_starts_with($class, 'Illuminate\\')) {
+            return [];
+        }
+        $meta = $this->metaOf($class);
+        if ($meta === null) {
+            return $trait ? [] : [[$class, null]];
+        }
+        $chain = [[$class, $meta]];
+        foreach ((array) ($meta['traits'] ?? []) as $used) {
+            $chain = [...$chain, ...$this->declarers((string) $used, true, $depth + 1)];
+        }
+        if (! $trait && is_string($meta['parent'] ?? null) && $meta['parent'] !== '') {
+            $chain = [...$chain, ...$this->declarers($meta['parent'], false, $depth + 1)];
+        }
+
+        return $chain;
+    }
+
+    /**
+     * The queries on a table through the query builder on one connection (null is the default one).
+     * A query on a connection made at run time is no reader of any.
+     *
+     * @return array<int, array{id: int, key: string, type: string, line: ?int, how: string}>
+     */
+    private function tableReaders(string $table, ?string $connection = null): array
     {
         $node = $this->node('table:'.$table);
         if ($node === null) {
@@ -776,10 +957,11 @@ final class Journey
         $readers = [];
         foreach ($q->fetchAll(\PDO::FETCH_ASSOC) as $row) {
             $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
-            if (($meta['op'] ?? 'query') !== 'query') {
+            if (($meta['op'] ?? 'query') !== 'query' || isset($meta['connection_unknown']) || ($meta['connection'] ?? null) !== $connection) {
                 continue;
             }
-            $readers[] = ['id' => (int) $row['from_id'], 'key' => (string) $row['key'], 'type' => (string) $row['type'], 'line' => $row['line'] !== null ? (int) $row['line'] : null, 'how' => "table {$table}"];
+            $readers[] = ['id' => (int) $row['from_id'], 'key' => (string) $row['key'], 'type' => (string) $row['type'], 'line' => $row['line'] !== null ? (int) $row['line'] : null,
+                'how' => "table {$table}".($connection !== null ? " on {$connection}" : '')];
         }
 
         return $readers;

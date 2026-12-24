@@ -53,13 +53,21 @@ final class EffectsCommand extends Command
         }
 
         $r = $envelope['result'];
+        if (isset($envelope['graph']['full_build'])) {
+            $this->warn('Note: '.$envelope['graph']['full_build']['advice']);
+        }
         $this->line("Route: {$r['route']}".($r['name'] !== null ? "  ({$r['name']})" : ''));
         $this->line('Handler: '.($r['handler'] ?? '(none: a closure or an unknown controller)')."   methods reached: {$r['reached']} at depth {$r['depth']}");
-        $columns = static fn (array $e): string => isset($e['columns']) ? ' ['.implode(', ', $e['columns']).']' : '';
+        $columns = static fn (array $e): string => match (true) {
+            isset($e['columns'], $e['columns_unknown']) => ' ['.implode(', ', $e['columns']).', and columns made at run time]',
+            isset($e['columns_unknown']) => ' [columns made at run time]',
+            isset($e['columns']) => ' ['.implode(', ', $e['columns']).']',
+            default => '',
+        };
         $lines = [
             'writes' => static fn (array $e): string => $e['model'].' '.$e['op'].(isset($e['relation']) ? ' via '.$e['relation'] : '')
                 .(($e['pivot'] ?? false) ? ' (pivot)' : '').(($e['mass'] ?? false) ? ' (query)' : '').(($e['quiet'] ?? false) ? ' (quiet)' : '').$columns($e),
-            'tables' => static fn (array $e): string => $e['table'].' '.$e['op'],
+            'tables' => static fn (array $e): string => $e['table'].RouteEffects::describeConnection($e).' '.$e['op'].$columns($e),
             'events' => static fn (array $e): string => $e['event'].($e['listeners'] === [] ? '' : ' -> '.implode(', ', array_map(static fn (array $l): string => $l['class'].(($l['queued'] ?? false) ? ' (queued)' : ''), $e['listeners']))),
             'jobs' => static fn (array $e): string => $e['job'].(($e['queued'] ?? false) ? ' (queued)' : ''),
             'observers' => static fn (array $e): string => $e['observer'].' on '.$e['model'].': '.implode(', ', $e['methods']),

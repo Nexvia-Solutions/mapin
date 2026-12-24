@@ -77,6 +77,10 @@ final class DoctorCommand extends Command
                 );
             }
             $checks['last_build'] = $this->check($lastBuild !== null, $lastBuild['mode'] ?? 'never built');
+            // Not a failure: the graph still answers, without what a full build of this version adds.
+            if (isset($graph['full_build'])) {
+                $checks['full_build_features'] = ['ok' => true, 'status' => 'warn', 'detail' => $graph['full_build']['advice']];
+            }
         }
 
         $allOk = ! in_array(false, array_column($checks, 'ok'), true);
@@ -91,6 +95,7 @@ final class DoctorCommand extends Command
             $icon = match ($check['status']) {
                 'pass' => '<info>✓</info>',
                 'unknown' => '<comment>?</comment>',
+                'warn' => '<comment>!</comment>',
                 default => '<error>✗</error>',
             };
             $this->line("{$icon} {$name}: {$check['detail']}");
