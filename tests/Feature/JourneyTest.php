@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
 use JourneyFixture\Http\BinController;
+use JourneyFixture\Http\ProbeController;
 use JourneyFixture\Http\ReportController;
 use JourneyFixture\Http\ShelfController;
 
@@ -29,6 +30,12 @@ beforeEach(function () {
     Route::get('/reports/daily', [ReportController::class, 'daily'])->name('reports.daily');
     Route::get('/reports/archive', [ReportController::class, 'archive'])->name('reports.archive');
     Route::get('/shelves', [ShelfController::class, 'index'])->name('shelves.index');
+    Route::post('/probe/three/{id}', [ProbeController::class, 'three'])->name('probe.three');
+    Route::post('/probe/chained/{id}', [ProbeController::class, 'chained'])->name('probe.chained');
+    Route::post('/probe/twice/{id}', [ProbeController::class, 'twice'])->name('probe.twice');
+    Route::match(['GET', 'POST'], '/bins/{id}/recount', [ProbeController::class, 'recount'])->name('bins.recount');
+    Route::post('/probe/relabel/{id}', [ProbeController::class, 'relabel'])->name('probe.relabel');
+    Route::post('/probe/split/{id}', [ProbeController::class, 'split'])->name('probe.split');
 
     Artisan::call('mapin:build', ['--full' => true]);
 });
@@ -90,8 +97,8 @@ it('keeps one row per way into a shared service, each with its own condition', f
 
     expect($writes[0])->toMatchArray(['model' => 'JourneyFixture\Models\Bin', 'op' => 'save', 'columns' => ['counted_total', 'closing_note', 'closed_at', 'status'], 'at' => 'Bin::close:23', 'by' => 'handler'])
         ->and(array_map(static fn (array $w): array => [$w['at'], $w['from'], $w['via'], end($w['when'])['cond']], $moves))->toBe([
-            ['Ledger::record:14', 'BinController::adjust:68', ['BinController::adjust'], "\$request->boolean('adjust')"],
-            ['Ledger::record:14', 'BinController::refill:74', ['BinController::refill'], '$amount > 0'],
+            ['Ledger::record:14', ['BinController::adjust:68'], ['BinController::adjust'], "\$request->boolean('adjust')"],
+            ['Ledger::record:14', ['BinController::refill:74'], ['BinController::refill'], '$amount > 0'],
         ]);
 });
 
@@ -122,7 +129,8 @@ it('names what each trigger writes and the trigger a job runs inside', function 
 it('finds the screens that show what was saved, the landing first and those naming a written column next', function () {
     $bin = seenGroup(journeyOf('bins.close')['result'], 'Bin');
 
-    expect($bin['screens'])->toBe(5)
+    expect($bin['screens'])->toBe(6)
+        ->and($bin['more'])->toBe(['screen:bins.recount'])
         ->and($bin['columns'])->toBe(['counted_total', 'closing_note', 'closed_at'])
         ->and(array_map(static fn (array $s): array => [$s['screen'], $s['why'], $s['hops']], $bin['shown']))->toBe([
             ['screen:bins.show', ['redirect', 'shows closed_at'], 0],
@@ -139,22 +147,22 @@ it('finds the screens that show what was saved, the landing first and those nami
 it('counts what reads the model without reaching a screen, and a read too many calls away', function () {
     $bin = seenGroup(journeyOf('bins.close')['result'], 'Bin');
 
-    // The command, the close itself (a route that is no screen), and the archive's read four calls
-    // below its screen.
-    expect($bin['not_screens'])->toBe(['reads' => 3, 'command' => 1, 'route' => 1, 'service' => 1])
+    // The command, four routes that are no screen (the close and the three probes), and the
+    // archive's read four calls below its screen.
+    expect($bin['not_screens'])->toBe(['reads' => 6, 'command' => 1, 'route' => 4, 'service' => 1])
         ->and(array_column($bin['shown'], 'screen'))->not->toContain('screen:reports.archive');
 
     $deeper = seenGroup(journeyOf('bins.close', ['--read-depth' => 4])['result'], 'Bin');
-    expect($deeper['screens'])->toBe(6)
-        ->and($deeper['more'])->toBe(['screen:reports.archive'])
-        ->and($deeper['not_screens'])->toBe(['reads' => 2, 'command' => 1, 'route' => 1]);
+    expect($deeper['screens'])->toBe(7)
+        ->and($deeper['more'])->toBe(['screen:bins.recount', 'screen:reports.archive'])
+        ->and($deeper['not_screens'])->toBe(['reads' => 5, 'command' => 1, 'route' => 4]);
 });
 
 it('shows every screen naming a written column past the cap, and lists the rest by name', function () {
     $bin = seenGroup(journeyOf('bins.close', ['--limit' => 1])['result'], 'Bin');
 
     expect(array_column($bin['shown'], 'screen'))->toBe(['screen:bins.show', 'screen:bins.index', 'screen:dashboard', 'screen:reports.daily'])
-        ->and($bin['more'])->toBe(['screen:bins.close-form'])
+        ->and($bin['more'])->toBe(['screen:bins.close-form', 'screen:bins.recount'])
         ->and($bin)->not->toHaveKey('left_out');
 });
 
@@ -225,4 +233,83 @@ it('leaves effects as it was: no trace fields without a journey', function () {
         }
     }
     expect(count(array_filter($effects['writes'], static fn (array $w): bool => $w['model'] === 'JourneyFixture\Models\Move')))->toBe(1);
+});
+
+/** @return string[] each condition as "kind cond" */
+function conditionsOf(array $row): array
+{
+    return array_map(static fn (array $c): string => $c['kind'].' '.$c['cond'], $row['when']);
+}
+
+it('keeps every way into a shared service, also those past the first method two ways reach', function () {
+    $writes = journeyOf('probe.three')['result']['writes'];
+    $moves = array_values(array_filter($writes, static fn (array $w): bool => $w['model'] === 'JourneyFixture\Models\Move'));
+    $byWhat = [];
+    foreach ($writes as $write) {
+        $byWhat[$write['model']] = $write;
+    }
+
+    // adjust() twice and refill() once: three moves, each with its own condition and nothing else.
+    expect(array_map(static fn (array $w): array => [$w['from'], conditionsOf($w)], $moves))->toBe([
+        [['ProbeController::three:19', 'ProbeController::adjust:106'], ["if \$request->boolean('first')"]],
+        [['ProbeController::three:22', 'ProbeController::adjust:106'], ["if \$request->boolean('second')"]],
+        [['ProbeController::refill:111'], ["if \$request->boolean('refill')"]],
+    ])
+        ->and($byWhat['JourneyFixture\Models\Trail']['ways'])->toBe(3)
+        ->and($byWhat['JourneyFixture\Models\Shelf']['ways'])->toBe(3)
+        ->and(conditionsOf($byWhat['JourneyFixture\Models\Shelf']))->toBe(['else $move->shelf_id === null']);
+});
+
+it('puts a flash with no condition on every way out after it', function () {
+    $outcomes = journeyOf('probe.chained')['result']['outcomes'];
+
+    expect(array_map(static fn (array $o): array => [$o['redirect']['name'], array_column($o['messages'], 'text')], $outcomes))->toBe([
+        ['bins.show', ['Holds for both.', 'Way A.']],
+        ['bins.index', ['Holds for both.', 'Way B.']],
+    ]);
+});
+
+it('keeps the same way out under two conditions as two rows, each with its own', function () {
+    $outcomes = journeyOf('probe.twice')['result']['outcomes'];
+    $same = array_values(array_filter($outcomes, static fn (array $o): bool => ($o['redirect']['name'] ?? null) === 'bins.index'));
+
+    expect(array_map(conditionsOf(...), $same))->toBe([
+        ["if \$request->boolean('x')"],
+        ["else \$request->boolean('x')", "if \$request->boolean('y')"],
+    ]);
+});
+
+it('takes the verb a form sends to a route that takes GET and POST', function () {
+    $screen = journeyOf('screen:bins.recount')['result'];
+    $action = $screen['actions'][0] ?? [];
+
+    expect($action)->toMatchArray(['label' => 'Recount', 'verb' => 'POST', 'via' => 'form']);
+
+    $journey = journeyOf($action['action'])['result'];
+    expect($journey['followed'])->toBe($action['route'])
+        ->and(array_column($journey['writes'], 'at'))->toContain('Bin::close:23');
+});
+
+it('keeps apart what a hook writes under each of its own conditions, and says each way has more', function () {
+    $result = journeyOf('probe.relabel')['result'];
+    $shelf = array_values(array_filter($result['writes'], static fn (array $w): bool => $w['model'] === 'JourneyFixture\Models\Shelf'));
+    $hook = array_values(array_filter($result['triggers'], static fn (array $t): bool => $t['kind'] === 'hook'));
+
+    // Two saves (front, back), each waking the hook, which restocks from two places: four ways, two rows.
+    expect(array_map(static fn (array $w): array => [$w['at'], $w['ways'] ?? 1, conditionsOf($w), $w['when_per_way'] ?? false], $shelf))->toBe([
+        ['Shelf::restock:13', 2, ["if \$crate->wasChanged('shelf_id')"], true],
+        ['Shelf::restock:13', 2, ["else \$crate->wasChanged('shelf_id')"], true],
+    ])
+        ->and(array_map(static fn (array $t): array => [$t['name'], $t['ways'] ?? 1, $t['when'], $t['when_per_way'] ?? false], $hook))->toBe([
+            ['JourneyFixture\Models\Crate updated', 2, [], true],
+        ]);
+});
+
+it('does not give what two places wake the condition of one of them', function () {
+    $result = journeyOf('probe.split')['result'];
+    $observer = array_values(array_filter($result['triggers'], static fn (array $t): bool => $t['kind'] === 'observer'));
+
+    expect(array_map(static fn (array $t): array => [$t['name'], $t['ways'] ?? 1, $t['when'], $t['when_per_way'] ?? false], $observer))->toBe([
+        ['JourneyFixture\Observers\MoveObserver', 2, [], true],
+    ]);
 });

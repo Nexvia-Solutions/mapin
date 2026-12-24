@@ -1705,32 +1705,38 @@ Laravel's routes: `--full` re-links every call.
 sends, what it writes and under which condition, what that wakes, where the user lands and what
 they read, and then which screens show what was saved. The start is a route (name, URL or
 `METHOD /uri`), an action of a screen (`action:<screen>#<id>`, the requests it sends and the rest
-from the first one that is no GET), or a screen (`screen:...`, which lists its actions that send
+from the first one that is no GET: the verb a form or a call says, when the route takes it, so a
+form that posts to a route taking GET and POST is followed), or a screen (`screen:...`, which lists its actions that send
 something, one journey each). It reads the graph, and the views and handlers of the screens it
 finds only to tell whether they name a column; it calls no model.
 
 **The first part is `effects` (4.8) in its trace mode.** Each write, hook, observer, event, job,
 mail and notification carries what ran it (`by`: the handler's own calls, a `hook`, an `observer`
-or a `listener`), the trigger it runs inside, and the methods on the way. Without the trace mode
+or a `listener`), the trigger it runs inside, and the methods on the way; what is woken from two
+places is two effects, each with its conditions. Without the trace mode
 (`mapin:effects`, the skeleton's `on_save`) the answer is the same as before, byte for byte.
 
 | Key | What |
 |---|---|
 | `start` | `kind`, `key`, `label`, `screen`; from a route also `from`, the actions that send it |
 | `requests` | `route`, `verb`, `via` (`form`, `script`, `link`, `data`), `certain`, `when`; `followed` is the one the rest is about |
-| `outcomes` | one row per way out of the handler's own code: `when`, `redirect` (`back`, a `path`, or `route`, `name` and the `screen` it serves), `response` (a status), `messages`. A message on the line of a redirect goes with it; one flashed before the redirect of its branch goes with that one; a JSON answer is a row of its own, so a handler that answers JSON or redirects depending on `expectsJson()` lists both |
-| `writes` | `model` or `table`, `op`, `columns`, `when`, `at` (`Class::method:line`), `by`, `trigger`, `from`, `via`, `ways`, `places` |
-| `triggers` | `kind` (`hook`, `observer`, `event`, `job`, `mail`, `notification`), `name`, `when`, `by`, `inside` (the trigger it runs in: a job an observer dispatches), `writes` (what it is the closest trigger of), `ways` |
+| `outcomes` | one row per way out of the handler's own code: `when`, `redirect` (`back`, a `path`, or `route`, `name` and the `screen` it serves), `response` (a status), `messages`. A message on the line of a redirect goes with it; one flashed before goes with every redirect after it in the same method that is under its conditions (a flash with no condition, with all of them); the same way out under other conditions is a row of its own; a JSON answer is a row of its own, so a handler that answers JSON or redirects depending on `expectsJson()` lists both |
+| `writes` | `model` or `table`, `op`, `columns`, `when`, `when_per_way`, `at` (`Class::method:line`), `by`, `trigger`, `from`, `via`, `ways`, `places` |
+| `triggers` | `kind` (`hook`, `observer`, `event`, `job`, `mail`, `notification`), `name`, `when`, `when_per_way`, `by`, `inside` (the trigger it runs in: a job an observer dispatches), `writes` (what it is the closest trigger of), `ways` |
 | `seen_in` | one group per model or table written, in the order of `writes` (below) |
 | `limits` | `effects`' limits |
 
-**A service reached by two ways.** The walk reads each method once. A write in a method the
-handler reaches from two calls (`adjust()` and `refill()` both call `Ledger::record()`) is one row
-per call: `from` is the call, `when` the conditions of that way down to the service and then those
-inside it, and `via` the methods on that way. Only the first such method on the way is split. What
-a hook, observer or listener writes is one row however many ways woke it: `ways` counts them and
-`when` keeps only the conditions every way has (those of the hook itself, mostly). A trigger woken
-by more than one way is one row the same way.
+**A service reached by two ways.** The walk reads each method once, and notes every call into it.
+A write in a method the handler reaches by more than one way (`adjust()` and `refill()` both call
+`Ledger::record()`, and `adjust()` is called twice) is one row per way from the handler, every
+method more than one way reaches counted, not only the first: `from` lists the calls on that way
+into such methods, `when` holds the conditions of that way down to the write and nothing from
+another way, and `via` the methods on it. Past 20 ways for one write the rest is a limit `ways`.
+What a hook, observer or listener writes is one row for each set of conditions inside it, however
+many ways woke it: `ways` counts them, `when` keeps the conditions every way has (those inside the
+hook, which are the same, and those before it the ways share), and `when_per_way` says some way has
+more of its own that the row does not list, so a row never reads as if it happened with no
+condition when each way has one. A trigger woken by more than one way is one row the same way.
 
 **Where it is seen.** A screen sees a model when the GET route that serves it reaches a read of the
 model in `read_depth` calls or fewer (default 3, `mapin.journey.read_depth`), or when one of the
@@ -1768,12 +1774,13 @@ the text summary says "found no screen within 3 calls".
 
 **Measured** on one write-heavy POST of a real application (a closing form whose handler and the
 services it calls run to about 1,100 lines), against a journey written by hand from the code before this stage existed:
-the 9 writes of the handler and the services, each place with its condition (the two calls of a
-shared ledger service apart), and two more the hand-written journey does not name that the code
-has; the hooks, observers and the job an observer dispatches; and, for each model, the screen the
-journey lands on, those that show what was written and the one that asks for a JSON route. About
-5 s for the whole answer on that graph, 6 MB more than `effects` for the same route, the same
-answer twice. The order, the cap and the column rule were set on that measurement.
+the 9 writes of the handler and the services, each place with its condition (the three calls of a
+shared ledger service apart), and one more the hand-written journey does not name that the code
+has; a hook that writes from three places under three conditions, three rows; the hooks, observers
+and the job an observer dispatches, and those a hook's own write wakes; and, for each model, the
+screen the journey lands on, those that show what was written and the one that asks for a JSON
+route. About 5 s for the whole answer on that graph, 6 MB more than `effects` for the same route,
+the same answer twice. The order, the cap and the column rule were set on that measurement.
 
 **Limits.** A relation a view reads off a variable the controller passes (`@foreach($bin->moves
 as $move)`), or one loaded by name (`with('moves')`), is not a read of the related model: a screen

@@ -487,7 +487,7 @@ final class Query
     }
 
     /**
-     * A journey (SPEC.md 4.9): what a click sends, writes and wakes, where the user lands and where
+     * A journey (SPEC.md section 4.11): what a click sends, writes and wakes, where the user lands and where
      * what was saved is seen. `$start` is a route (name, URL, "METHOD /uri" or key), an action key
      * (`action:...`) or a screen key (`screen:...`, which lists the actions that write).
      */

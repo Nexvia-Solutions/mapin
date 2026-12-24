@@ -83,15 +83,17 @@ final class JourneyCommand extends Command
         $this->line('Writes:');
         foreach ($r['writes'] as $write) {
             $columns = isset($write['columns']) ? ' ['.implode(', ', $write['columns']).']' : '';
-            $where = $write['at'].(isset($write['from']) ? ' from '.$write['from'] : '').(isset($write['ways']) ? ", {$write['ways']} ways" : '');
-            $this->line(sprintf('  %-60s %-9s %s   [%s]', ($write['model'] ?? $write['table']).' '.$write['op'].$columns, $write['by'], RouteEffects::describeWhen($write), $where));
+            $where = $write['at'].(isset($write['from']) ? ' from '.implode(' > ', $write['from']) : '').(isset($write['ways']) ? ", {$write['ways']} ways" : '');
+            $this->line(sprintf('  %-60s %-9s %s   [%s]', ($write['model'] ?? $write['table']).' '.$write['op'].$columns, $write['by'], self::when($write), $where));
         }
         if ($r['triggers'] !== []) {
             $this->line('Triggers:');
             foreach ($r['triggers'] as $trigger) {
-                $writes = implode(', ', array_map(static fn (array $w): string => ($w['model'] ?? $w['table']).' '.$w['op'], $trigger['writes']));
+                $names = array_count_values(array_map(static fn (array $w): string => ($w['model'] ?? $w['table']).' '.$w['op'], $trigger['writes']));
+                $writes = implode(', ', array_map(static fn (string $name, int $n): string => $n > 1 ? "{$name} ({$n} places)" : $name, array_keys($names), $names));
                 $inside = isset($trigger['inside']) ? '  (inside '.$trigger['inside'].')' : '';
-                $this->line(sprintf('  %-12s %-50s %s%s', $trigger['kind'], $trigger['name'], $writes === '' ? '' : '-> '.$writes, $inside));
+                $ways = isset($trigger['ways']) ? "  {$trigger['ways']} ways, when ".self::when($trigger) : '';
+                $this->line(sprintf('  %-12s %-50s %s%s%s', $trigger['kind'], $trigger['name'], $writes === '' ? '' : '-> '.$writes, $inside, $ways));
             }
         }
         $this->line('Seen in:');
@@ -123,5 +125,19 @@ final class JourneyCommand extends Command
         }
 
         return 0;
+    }
+
+    /**
+     * The conditions of a row; for one more than one way reaches, also that each way has more.
+     *
+     * @param  array<string,mixed>  $row
+     */
+    private static function when(array $row): string
+    {
+        if (! ($row['when_per_way'] ?? false)) {
+            return RouteEffects::describeWhen($row);
+        }
+
+        return ($row['when'] ?? []) === [] ? 'on each way, under its own conditions' : RouteEffects::describeWhen($row).', and more on each way';
     }
 }

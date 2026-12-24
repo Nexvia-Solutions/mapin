@@ -62,6 +62,9 @@ final class RouteEffects
      */
     private const MAX_CONDITIONS = 4;
 
+    /** For a trace: the most ways from the handler one effect is listed by, past that a limit `ways`. */
+    private const WAYS = 20;
+
     /**
      * Methods that start a query: in a graph built before `via` (EloquentWrites), a write after one
      * of them on the same line is read as a mass write.
@@ -228,15 +231,16 @@ final class RouteEffects
         // what led to it (to tell a cycle from a second way in), and how many conditions the edges on
         // the way left out, and how many of those were guards.
         // ... and, for a trace, what ran it: the handler's own calls, or a hook, observer or listener.
-        $frontier = [[$startId, $startKey, [], null, [(string) $startId => true], [0, 0], ['by' => 'handler', 'trigger' => null, 'trail' => [$startKey], 'since' => 0]]];
-        // For a trace: every way into a method the walk goes into (the first and those it skips because
-        // the method was read already), and what the first way had gathered when it got there.
+        $frontier = [[$startId, $startKey, [], null, [(string) $startId => true], [0, 0], ['by' => 'handler', 'trigger' => null, 'trail' => [$startKey]]]];
+        // For a trace: every way into a method or a hook the walk goes into (the first, and those it
+        // skips because it was read already), and what the first way had gathered when it got there.
         $ways = [];
         $entered = [];
         for ($hop = 0; $hop <= $this->depth && $frontier !== []; $hop++) {
             $this->hop = $hop;
             $next = [];
             foreach ($frontier as [$id, $key, $path, $lines, $chain, $hidden, $origin]) {
+                $ident = $key.($lines !== null ? '@'.$lines[0].'-'.$lines[1] : '');
                 $this->facts($id, $key, $path, $hidden, $found, $lines, $origin);
                 $edges = $this->edgesOf($id);
                 if ($lines !== null) {
@@ -249,7 +253,8 @@ final class RouteEffects
                     $when = [...$path, ...$edge['when']];
                     $more = [$hidden[0] + $edge['more'], $hidden[1] + $edge['more_guards']];
                     foreach ($this->effectsOf($id, $key, $edge, $when, $more, $origin) as [$kind, $group, $effect]) {
-                        $this->keep($found, $kind, $group, $effect);
+                        // For a trace, what is woken from two places is two effects, each with its conditions.
+                        $this->keep($found, $kind, $group.(in_array($kind, ['writes', 'redirects'], true) ? '' : $this->place($key, $edge['line'])), $effect);
                         // A sync listener runs now, and so do the observers and hooks of a model written one by
                         // one: follow them, one hop further like a call.
                         foreach ($effect['follow'] ?? [] as $target) {
@@ -259,6 +264,11 @@ final class RouteEffects
                             }
                             $at = (string) $node['id'].($target['lines'] !== null ? '@'.$target['lines'][0].'-'.$target['lines'][1] : '');
                             $fires[(string) $id.($lines !== null ? '@'.$lines[0].'-'.$lines[1] : '')][$at] = $target['what'];
+                            $to = $target['key'].($target['lines'] !== null ? '@'.$target['lines'][0].'-'.$target['lines'][1] : '');
+                            if ($this->trace && ! isset($chain[$at]) && ($hop < $this->depth || isset($seen[$at]))) {
+                                $ways[$to][] = ['from' => $ident, 'to' => $to, 'line' => $edge['line'], 'when' => $when, 'more' => $more, 'follow' => $target['what']];
+                                $entered[$to] ??= [count($when), $more];
+                            }
                             if (isset($chain[$at])) {
                                 $this->limit('cycle', $target['what'], ['in' => $key, 'line' => $edge['line']]);
                             } elseif (isset($seen[$at])) {
@@ -269,14 +279,13 @@ final class RouteEffects
                                 $seen[$at] = true;
                                 $by = strstr($target['what'], ' ', true);
                                 $next[] = [(int) $node['id'], $target['key'], $when, $target['lines'], [...$chain, $at => true], $more,
-                                    ['by' => $by === false ? 'handler' : $by, 'trigger' => $target['what'], 'trail' => [...$origin['trail'], $target['key']], 'since' => count($origin['trail'])]];
+                                    ['by' => $by === false ? 'handler' : $by, 'trigger' => $target['what'], 'trail' => [...$origin['trail'], $to]]];
                             }
                         }
                     }
                     if ($this->trace && $edge['type'] === 'calls' && $edge['to_type'] === 'method' && $this->followed($edge)
                         && ! isset($chain[(string) $edge['to_id']]) && ($hop < $this->depth || isset($seen[(string) $edge['to_id']]))) {
-                        $ways[$edge['to_key']][] = ['from' => $key, 'line' => $edge['line'], 'when' => $when, 'more' => $more, 'trail' => [...$origin['trail'], $edge['to_key']],
-                            'by' => $origin['by'], 'trigger' => $origin['trigger'], 'since' => $origin['since']];
+                        $ways[$edge['to_key']][] = ['from' => $ident, 'to' => $edge['to_key'], 'line' => $edge['line'], 'when' => $when, 'more' => $more, 'follow' => null];
                         $entered[$edge['to_key']] ??= [count($when), $more];
                     }
                     if ($edge['type'] === 'calls' && $edge['to_type'] === 'method' && $this->followed($edge)
@@ -310,7 +319,7 @@ final class RouteEffects
         foreach (['writes', 'tables', 'events', 'jobs', 'observers', 'hooks', 'mails', 'notifications', 'http', 'redirects', 'messages'] as $kind) {
             $list = array_values($found[$kind] ?? []);
             if ($this->trace && ! in_array($kind, ['http', 'redirects', 'messages'], true)) {
-                $list = array_merge(...array_map(fn (array $e): array => $this->forks($e, $ways, $entered), $list ?: [[]]));
+                $list = array_merge(...array_map(fn (array $e): array => $this->everyWay($e, $startKey, $ways, $entered), $list ?: [[]]));
                 $list = array_values(array_filter($list));
             }
             // What runs on fewer branches first, then what is closer to the handler, then what passed
@@ -320,7 +329,7 @@ final class RouteEffects
             $list = array_values(array_map(static function (array $e): array {
                 [$e['when'], $branches, $guards] = ControlFlow::fit($e['when'], self::MAX_CONDITIONS, 'outer');
                 $more = ['when_more' => $branches + $e['more'], 'when_more_guards' => $guards + $e['more_guards']];
-                unset($e['follow'], $e['more'], $e['more_guards'], $e['since']);
+                unset($e['follow'], $e['more'], $e['more_guards']);
 
                 return [...$e, ...array_filter($more)];
             }, $list));
@@ -355,51 +364,110 @@ final class RouteEffects
     }
 
     /**
-     * What the walk reached through a method it went into by more than one way (a service the
-     * handler calls from two places) is one row per way, each with the conditions and the methods of
-     * its own way down to that method, and `from`, the call that is that way. Only the first such
-     * method on the trail is split: ways into one further down keep the first way's conditions.
-     * Writes, and what they wake; not the ways out (redirects and messages), which are the handler's.
+     * What the walk reached through a method or a hook it went into by more than one way (a service
+     * the handler calls from two places, a helper called twice) is one row per way from the handler,
+     * up to WAYS: each with the conditions of its own way and those inside, the methods on it, what
+     * ran it (the last hook, observer or listener on the way), `own`, the conditions inside what ran
+     * it (all of them, before they are cut to MAX_CONDITIONS), and `from`, the calls on it that the
+     * other ways do not share (a call into a method more than one way reaches). Past WAYS it is a
+     * limit `ways`. Writes, and what they wake; not the ways out (redirects and messages), which are
+     * the handler's.
      *
      * @param  array<string,mixed>  $effect
-     * @param  array<string, array<int, array<string,mixed>>>  $ways
+     * @param  array<string, array<int, array{from: string, to: string, line: ?int, when: array<int, array<string,mixed>>, more: array{0: int, 1: int}, follow: ?string}>>  $ways
      * @param  array<string, array{0: int, 1: array{0: int, 1: int}}>  $entered
      * @return array<int, array<string,mixed>>
      */
-    private function forks(array $effect, array $ways, array $entered): array
+    private function everyWay(array $effect, string $startKey, array $ways, array $entered): array
     {
         if ($effect === []) {
             return [];
         }
         $trail = (array) ($effect['trail'] ?? []);
-        foreach ($trail as $index => $key) {
-            if ($index === 0 || count($ways[$key] ?? []) < 2) {
-                continue;
-            }
-            [$count, [$branches, $guards]] = $entered[$key];
-            $inner = array_slice($effect['when'], $count);
-            $rows = [];
-            foreach ($ways[$key] as $way) {
-                $own = (int) ($effect['since'] ?? 0) > $index;
-                $rows[] = [
-                    ...$effect,
-                    'when' => [...$way['when'], ...$inner],
-                    'more' => $effect['more'] - $branches + $way['more'][0],
-                    'more_guards' => $effect['more_guards'] - $guards + $way['more'][1],
-                    'trail' => [...$way['trail'], ...array_slice($trail, $index + 1)],
-                    'from' => $way['from'].':'.$way['line'],
-                    ...($own ? [] : array_filter(['by' => $way['by'], 'trigger' => $way['trigger']], static fn ($v): bool => $v !== null)),
-                    'depth' => count($way['trail']) - 1 + count($trail) - $index - 1,
-                ];
-                if (! $own && $way['trigger'] === null) {
-                    unset($rows[array_key_last($rows)]['trigger']);
+        $forked = false;
+        foreach (array_slice($trail, 1) as $node) {
+            $forked = $forked || count($ways[$node] ?? []) > 1;
+        }
+        if (! $forked) {
+            return [$effect];
+        }
+        $paths = $this->pathsTo((string) end($trail), $startKey, $ways, [], self::WAYS + 1);
+        if ($paths === []) {
+            return [$effect];
+        }
+        if (count($paths) > self::WAYS) {
+            $paths = array_slice($paths, 0, self::WAYS);
+            $this->limit('ways', (string) ($effect['in'] ?? ''), ['line' => $effect['line'] ?? null, 'shown' => self::WAYS]);
+        }
+        [$count, [$branches, $guards]] = $entered[(string) end($trail)] ?? [0, [0, 0]];
+        $inner = array_slice($effect['when'], $count);
+        $rows = [];
+        foreach ($paths as $path) {
+            $when = [];
+            $more = [0, 0];
+            $from = [];
+            $by = null;
+            $own = 0;
+            foreach ($path as $way) {
+                [$at, $before] = $entered[$way['from']] ?? [0, [0, 0]];
+                $when = [...$when, ...array_slice($way['when'], $at)];
+                $more = [$more[0] + $way['more'][0] - $before[0], $more[1] + $way['more'][1] - $before[1]];
+                if (count($ways[$way['to']] ?? []) > 1) {
+                    $from[] = $way['from'].':'.$way['line'];
+                }
+                if ($way['follow'] !== null) {
+                    $by = $way['follow'];
+                    $own = count($when);
                 }
             }
-
-            return $rows;
+            $row = [
+                ...$effect,
+                'when' => [...$when, ...$inner],
+                'more' => $more[0] + $effect['more'] - $branches,
+                'more_guards' => $more[1] + $effect['more_guards'] - $guards,
+                'trail' => [$startKey, ...array_column($path, 'to')],
+                'from' => $from,
+                'own' => $by !== null ? array_slice([...$when, ...$inner], $own) : [],
+                'by' => $by !== null ? (strstr($by, ' ', true) ?: 'handler') : 'handler',
+                'trigger' => $by,
+                'depth' => count($path),
+            ];
+            if ($by === null) {
+                unset($row['trigger']);
+            }
+            $rows[] = $row;
         }
 
-        return [$effect];
+        return $rows;
+    }
+
+    /**
+     * Every way from the handler to a method or hook, as the list of calls (and hooks woken) on it,
+     * the handler's first; `max` at most.
+     *
+     * @param  array<string, array<int, array<string,mixed>>>  $ways
+     * @param  array<string, true>  $visited
+     * @return array<int, array<int, array<string,mixed>>>
+     */
+    private function pathsTo(string $node, string $startKey, array $ways, array $visited, int $max): array
+    {
+        if ($node === $startKey) {
+            return [[]];
+        }
+        $paths = [];
+        foreach ($ways[$node] ?? [] as $way) {
+            if (isset($visited[$way['from']])) {
+                continue;
+            }
+            foreach ($this->pathsTo($way['from'], $startKey, $ways, [...$visited, $node => true], $max - count($paths)) as $path) {
+                $paths[] = [...$path, $way];
+                if (count($paths) >= $max) {
+                    return $paths;
+                }
+            }
+        }
+
+        return $paths;
     }
 
     /**

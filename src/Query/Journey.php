@@ -152,7 +152,7 @@ final class Journey
             $edge = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
             $requests[] = array_filter([
                 'route' => (string) $row['key'],
-                'verb' => $this->verbOf(['meta' => $row['route_meta']]),
+                'verb' => $this->verbSent((string) $row['route_meta'], $edge),
                 'via' => $edge['via'] ?? null,
                 'certain' => ! ($edge['possible'] ?? false),
                 'when' => $edge['when'] ?? null,
@@ -185,12 +185,12 @@ final class Journey
         $q->execute([(int) $screen['id']]);
         $actions = [];
         foreach ($q->fetchAll(\PDO::FETCH_ASSOC) as $row) {
-            $verb = $this->verbOf(['meta' => $row['route_meta']]);
+            $edge = json_decode((string) ($row['edge_meta'] ?? '{}'), true) ?? [];
+            $verb = $this->verbSent((string) $row['route_meta'], $edge);
             if ($verb === 'GET') {
                 continue;
             }
             $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
-            $edge = json_decode((string) ($row['edge_meta'] ?? '{}'), true) ?? [];
             $actions[] = array_filter([
                 'action' => (string) $row['key'],
                 'label' => $meta['label'] ?? $meta['id'] ?? null,
@@ -249,7 +249,8 @@ final class Journey
     /**
      * One row per way out of the handler's own code: where it sends the user and what they read
      * there. A message and a redirect written on the same line go together; a message flashed
-     * before a redirect of its branch goes with it; what is left is a row of its own.
+     * before goes with every redirect after it in the same method under its conditions (and maybe
+     * more); what is left is a row of its own.
      *
      * @param  array<string,mixed>  $effects
      * @return array<int, array<string,mixed>>
@@ -265,31 +266,32 @@ final class Journey
         }
         $loose = [];
         foreach ($messages as $message) {
-            $paired = null;
+            $paired = [];
             foreach ($redirects as $i => $redirect) {
                 if ($redirect['in'] === $message['in'] && $redirect['line'] === $message['line']) {
-                    $paired = $i;
+                    $paired = [$i];
                     break;
                 }
             }
-            if ($paired === null) {
-                // A flash before the redirect of its own branch: the first one after it, in the same
-                // method, under its conditions and maybe more.
-                $best = null;
+            if ($paired === []) {
+                // A flash stays in the session: every redirect after it in the same method, under its
+                // conditions and maybe more, carries it.
                 foreach ($redirects as $i => $redirect) {
                     if ($redirect['in'] === $message['in'] && $redirect['line'] > $message['line']
-                        && self::startsWith($redirect['when'], $message['when'])
-                        && ($best === null || $redirect['line'] < $redirects[$best]['line'])) {
-                        $best = $i;
+                        && self::startsWith($redirect['when'], $message['when'])) {
+                        $paired[] = $i;
                     }
                 }
-                $paired = $best;
             }
-            if ($paired === null) {
+            if ($paired === []) {
                 $loose[] = $message;
-            } else {
-                $rows[$paired]['messages'][] = $message;
             }
+            foreach ($paired as $i) {
+                $rows[$i]['messages'][] = $message;
+            }
+        }
+        foreach ($rows as $i => $row) {
+            usort($rows[$i]['messages'], static fn (array $a, array $b): int => ($a['line'] ?? 0) <=> ($b['line'] ?? 0));
         }
 
         $out = [];
@@ -301,10 +303,11 @@ final class Journey
         }
         // In the order they are written, the handler's first.
         usort($out, static fn (array $a, array $b): int => [$a['depth'] ?? 0, $a['line'] ?? 0] <=> [$b['depth'] ?? 0, $b['line'] ?? 0]);
-        // The same way out reached from two places is one row.
+        // The same way out reached from two places under the same conditions is one row; under other
+        // conditions it is a row of its own, so no row reads as if it only happened under one.
         $kept = [];
         foreach ($out as $row) {
-            $group = json_encode([$row['redirect'] ?? null, $row['response'] ?? null, array_map(static fn (array $m): array => [$m['kind'], $m['text'] ?? $m['source'] ?? ''], $row['messages'])]);
+            $group = json_encode([$row['redirect'] ?? null, $row['response'] ?? null, array_map(static fn (array $m): array => [$m['kind'], $m['text'] ?? $m['source'] ?? ''], $row['messages']), $row['when']]);
             if (isset($kept[$group])) {
                 $kept[$group]['places']++;
 
@@ -388,26 +391,25 @@ final class Journey
         foreach ($effects['tables'] as $write) {
             $rows[] = $this->write($write, ['table' => $write['table']]);
         }
-        // What a hook, observer or listener writes is one row whatever way woke it: the handler's own
-        // writes keep a row per way (`from`), because each way has its own condition.
+        // What a hook, observer or listener writes under the same conditions inside it is one row
+        // whatever way woke it: the handler's own writes keep a row per way (`from`), because each way
+        // has its own condition.
         $kept = [];
         foreach ($rows as $row) {
             if ($row['by'] === 'handler') {
+                unset($row['own']);
                 $kept[] = $row;
 
                 continue;
             }
-            $group = implode("\0", [$row['model'] ?? $row['table'], $row['op'], $row['in'], $row['line'], $row['trigger'] ?? '']);
+            $group = implode("\0", [$row['model'] ?? $row['table'], $row['op'], $row['in'], $row['line'], $row['trigger'] ?? '', json_encode($row['own'] ?? [])]);
             if (isset($kept[$group])) {
-                // Only the conditions every way has (those of the hook itself, mostly) hold whatever
-                // way woke it; the others are of one way.
-                $kept[$group]['ways'] = ($kept[$group]['ways'] ?? 1) + 1;
-                $kept[$group]['when'] = array_values(array_filter($kept[$group]['when'], static fn (array $c): bool => in_array($c, $row['when'], true)));
-                unset($kept[$group]['via'], $kept[$group]['when_more'], $kept[$group]['when_more_guards']);
+                $kept[$group] = self::merged($kept[$group], $row);
+                unset($kept[$group]['via']);
 
                 continue;
             }
-            unset($row['from']);
+            unset($row['from'], $row['own']);
             $kept[$group] = $row;
         }
         $rows = array_values($kept);
@@ -441,7 +443,8 @@ final class Journey
             'line' => $effect['line'],
             'by' => $effect['by'] ?? 'handler',
             'trigger' => $effect['trigger'] ?? null,
-            'from' => isset($effect['from']) ? self::short((string) $effect['from']) : null,
+            'own' => $effect['own'] ?? null,
+            'from' => array_values(array_map(static fn ($f): string => self::short((string) $f), (array) ($effect['from'] ?? []))),
             'via' => array_values(array_map(self::short(...), array_slice($trail, 1, -1))),
             'depth' => $effect['depth'],
             'places' => $effect['places'],
@@ -489,21 +492,41 @@ final class Journey
         foreach ($effects['notifications'] as $notification) {
             $rows[] = $this->trigger('notification', $notification['class'], $notification, [], []);
         }
-        // What two ways wake is one row, under the conditions both have.
+        // What two ways wake from the same place under the same conditions inside what it runs in is
+        // one row.
         $kept = [];
         foreach ($rows as $row) {
-            $group = implode("\0", [$row['kind'], $row['name'], $row['inside'] ?? '']);
+            $group = implode("\0", [$row['kind'], $row['name'], $row['inside'] ?? '', json_encode($row['own'] ?? [])]);
             if (isset($kept[$group])) {
-                $kept[$group]['ways'] = ($kept[$group]['ways'] ?? 1) + 1;
-                $kept[$group]['when'] = array_values(array_filter($kept[$group]['when'], static fn (array $c): bool => in_array($c, $row['when'], true)));
-                unset($kept[$group]['when_more'], $kept[$group]['when_more_guards']);
+                $kept[$group] = self::merged($kept[$group], $row);
 
                 continue;
             }
+            unset($row['own']);
             $kept[$group] = $row;
         }
 
         return array_values($kept);
+    }
+
+    /**
+     * Two ways to one row: `ways` counts them, `when` keeps the conditions every way has (those inside
+     * the hook, observer or listener, which are the same, and those before it that the ways share),
+     * and `when_per_way` says some way has more of its own, not listed, so the row never reads as if
+     * it happened with no condition when each way has one.
+     *
+     * @param  array<string,mixed>  $kept
+     * @param  array<string,mixed>  $row
+     * @return array<string,mixed>
+     */
+    private static function merged(array $kept, array $row): array
+    {
+        $both = array_values(array_filter($kept['when'], static fn (array $c): bool => in_array($c, $row['when'], true)));
+        $perWay = ($kept['when_per_way'] ?? false) || count($both) < count($kept['when']) || count($both) < count($row['when'])
+            || isset($kept['when_more']) || isset($row['when_more']);
+        unset($kept['when_more'], $kept['when_more_guards']);
+
+        return [...$kept, 'ways' => ($kept['ways'] ?? 1) + 1, 'when' => $both, ...($perWay ? ['when_per_way' => true] : [])];
     }
 
     /**
@@ -523,6 +546,7 @@ final class Journey
             'when_more_guards' => $effect['when_more_guards'] ?? null,
             'by' => $effect['by'] ?? 'handler',
             'inside' => $effect['trigger'] ?? null,
+            'own' => $effect['own'] ?? null,
             'writes' => $writes,
         ], static fn ($v): bool => $v !== null && $v !== []) + ['when' => [], 'writes' => []];
     }
@@ -1218,6 +1242,20 @@ final class Journey
         return in_array('GET', $methods, true) ? 'GET' : (string) ($methods[0] ?? 'GET');
     }
 
+    /**
+     * The verb a button, link or form sends to a route: the one it says (a form's `method`, a
+     * call's), when the route takes it; else the route's (GET when it takes GET).
+     *
+     * @param  array<string,mixed>  $edge  the submits_to edge's meta
+     */
+    private function verbSent(string $routeMeta, array $edge): string
+    {
+        $methods = (array) ((json_decode($routeMeta !== '' ? $routeMeta : '{}', true) ?? [])['methods'] ?? []);
+        $said = strtoupper((string) ($edge['method'] ?? ''));
+
+        return $said !== '' && in_array($said, $methods, true) ? $said : $this->verbOf(['meta' => $routeMeta]);
+    }
+
     /** @param array<string,mixed> $route */
     private function routeName(array $route): ?string
     {
@@ -1328,7 +1366,7 @@ final class Journey
     /** `Class::method` without the namespace, from a key or a class. */
     private static function short(string $key): string
     {
-        $key = preg_replace('/^(?:method|class|function|external):/', '', $key) ?? $key;
+        $key = preg_replace(['/^(?:method|class|function|external):/', '/@\d+-\d+/'], '', $key) ?? $key;
         [$class, $member] = array_pad(explode('::', $key, 2), 2, null);
         $at = strrpos($class, '\\');
         $base = $at === false ? $class : substr($class, $at + 1);
