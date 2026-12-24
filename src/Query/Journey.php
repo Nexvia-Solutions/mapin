@@ -43,6 +43,13 @@ final class Journey
     /** Screens past the cap listed by name, before the rest is only counted. */
     private const MORE_NAMES = 15;
 
+    /**
+     * How many calls between a screen and the read of a model it reads another one through. The
+     * relation is read off what the handler loaded: on a large app, one call more found the same
+     * screens and a few more that were not, and took longer.
+     */
+    private const RELATION_DEPTH = 0;
+
     /** Columns every table has: they say nothing about what a screen shows. */
     private const PLAIN_COLUMNS = ['created_at', 'updated_at', 'deleted_at'];
 
@@ -69,6 +76,21 @@ final class Journey
 
     /** @var array<string, string> path => contents ('' when it cannot be read) */
     private array $files = [];
+
+    /** @var array<string, string> views and handlers => the text a screen shows from */
+    private array $texts = [];
+
+    /** @var array<string, array<string, array<string,mixed>>> model => the screens that read it */
+    private array $owners = [];
+
+    /** @var array<string, array<string, true>> screen or method => the names it reads off objects or loads */
+    private array $named = [];
+
+    /** @var array<string, string> method key => its lines */
+    private array $methodTexts = [];
+
+    /** @var array<string, list<array{id: int, key: string}>>|null model => the relation methods that return it */
+    private ?array $relations = null;
 
     /** @var array<int, list<array{id: int, key: string, name: string}>> route id => screens it serves */
     private array $screensOf = [];
@@ -591,6 +613,9 @@ final class Journey
         $readers = $isTable ? $this->tableReaders($what) : $this->modelReaders($what);
         $limits = [];
         $candidates = $this->screensReading($readers, $limits);
+        if (! $isTable) {
+            $candidates = $this->throughRelations($what, $candidates);
+        }
 
         foreach ($candidates as $key => $candidate) {
             $why = [];
@@ -612,6 +637,7 @@ final class Journey
                 isset($landing[$candidate['route']]) ? 0 : 1,
                 $shown !== [] ? 0 : 1,
                 $candidate['hops'],
+                isset($candidate['relation']) ? 1 : 0,
                 $this->moduleOf($candidate['handler'], $candidate['name']) === $startModule && $startModule !== '' ? 0 : 1,
                 $candidate['name'],
                 $candidate['screen'],
@@ -686,10 +712,8 @@ final class Journey
                 'how' => self::short('class:'.$model).($meta['on'] ?? null ? ' ('.$meta['on'].')' : '').' '.implode(', ', $reads)];
         }
         // A relation method that returns the model, called anywhere.
-        $relations = $this->pdo->prepare("SELECT id, key FROM nodes WHERE type = 'method' AND json_extract(meta, '$.return') LIKE ? ORDER BY key");
-        $relations->execute(['relation<%,'.$model.'>']);
-        $calls = $this->pdo->prepare("SELECT e.from_id, e.line, f.key, f.type FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'calls' AND e.to_id = ? ORDER BY f.key, e.line");
-        foreach ($relations->fetchAll(\PDO::FETCH_ASSOC) as $relation) {
+        $calls = $this->pdo->prepare("SELECT e.from_id, e.line, f.key, f.type FROM edges e JOIN nodes f ON f.id = e.from_id WHERE +e.type = 'calls' AND e.to_id = ? ORDER BY f.key, e.line");
+        foreach ($this->relationsTo($model) as $relation) {
             $calls->execute([(int) $relation['id']]);
             foreach ($calls->fetchAll(\PDO::FETCH_ASSOC) as $row) {
                 $readers[] = ['id' => (int) $row['from_id'], 'key' => (string) $row['key'], 'type' => (string) $row['type'], 'line' => $row['line'] !== null ? (int) $row['line'] : null,
@@ -732,8 +756,9 @@ final class Journey
      * @param  array<string, array<string,mixed>>  $limits
      * @return array<string, array<string,mixed>> screen key => candidate
      */
-    private function screensReading(array $readers, array &$limits): array
+    private function screensReading(array $readers, array &$limits, ?int $depth = null): array
     {
+        $depth ??= $this->readDepth;
         // node id => [hops, the node one call closer to the read (or null at a read), the read's how]
         $seen = [];
         $level = [];
@@ -744,19 +769,19 @@ final class Journey
             }
         }
         $candidates = [];
-        for ($hops = 0; $level !== [] && $hops <= $this->readDepth; $hops++) {
+        for ($hops = 0; $level !== [] && $hops <= $depth; $hops++) {
             $next = [];
             foreach ($level as $id) {
                 [, , , $key, $type] = $seen[$id];
                 foreach ($this->screensAt($id, $key, $type, $limits) as $found) {
                     $path = [...$found['lead'], ...$this->pathFrom($id, $seen)];
-                    $candidate = ['screen' => $found['screen'], 'route' => $found['route'], 'name' => $found['name'], 'handler' => $found['handler'], 'hops' => $hops, 'path' => $path, 'views' => $found['views'], 'asks' => $found['asks'] ?? null, 'answers' => $found['answers'] ?? null];
+                    $candidate = ['screen' => $found['screen'], 'route' => $found['route'], 'name' => $found['name'], 'handler' => $found['handler'], 'hops' => $hops, 'path' => $path, 'views' => $found['views'], 'asks' => $found['asks'] ?? null, 'answers' => $found['answers'] ?? null, 'reader' => $this->readAt($id, $seen)];
                     $current = $candidates[$found['screen']] ?? null;
                     if ($current === null || [$candidate['hops'], isset($candidate['asks']) ? 1 : 0] < [$current['hops'], isset($current['asks']) ? 1 : 0]) {
                         $candidates[$found['screen']] = array_filter($candidate, static fn ($v): bool => $v !== null);
                     }
                 }
-                if ($hops === $this->readDepth || $type === 'file') {
+                if ($hops === $depth || $type === 'file') {
                     continue;
                 }
                 $this->callers->execute([$id, RouteEffects::MIN_CONFIDENCE]);
@@ -845,7 +870,7 @@ final class Journey
     private function screensServing(int $routeId): array
     {
         if (! isset($this->screensOf[$routeId])) {
-            $q = $this->pdo->prepare("SELECT s.id, s.key, s.name FROM edges e JOIN nodes s ON s.id = e.from_id WHERE e.type = 'served_by' AND e.to_id = ? AND s.type = 'screen' ORDER BY s.key");
+            $q = $this->pdo->prepare("SELECT s.id, s.key, s.name FROM edges e JOIN nodes s ON s.id = e.from_id WHERE +e.type = 'served_by' AND e.to_id = ? AND s.type = 'screen' ORDER BY s.key");
             $q->execute([$routeId]);
             $this->screensOf[$routeId] = array_map(static fn (array $r): array => ['id' => (int) $r['id'], 'key' => (string) $r['key'], 'name' => (string) $r['name']], $q->fetchAll(\PDO::FETCH_ASSOC));
         }
@@ -873,7 +898,7 @@ final class Journey
         foreach ($q->fetchAll(\PDO::FETCH_ASSOC) as $row) {
             $screens[(string) $row['key']] = ['id' => (int) $row['id'], 'key' => (string) $row['key'], 'name' => (string) $row['name']];
         }
-        $files = $this->pdo->prepare("SELECT DISTINCT e.from_id FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'links_route' AND e.to_id = ? AND f.type = 'file' ORDER BY f.key");
+        $files = $this->pdo->prepare("SELECT DISTINCT e.from_id FROM edges e JOIN nodes f ON f.id = e.from_id WHERE +e.type = 'links_route' AND e.to_id = ? AND f.type = 'file' ORDER BY f.key");
         $files->execute([$routeId]);
         foreach ($files->fetchAll(\PDO::FETCH_COLUMN) as $fileId) {
             foreach ($this->screensDrawingFile((int) $fileId) as $screen) {
@@ -939,7 +964,7 @@ final class Journey
     /** @return string[] the script files that request a route */
     private function scriptsRequesting(int $routeId): array
     {
-        $q = $this->pdo->prepare("SELECT DISTINCT substr(f.key, 6) FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'requests' AND e.to_id = ? ORDER BY 1");
+        $q = $this->pdo->prepare("SELECT DISTINCT substr(f.key, 6) FROM edges e JOIN nodes f ON f.id = e.from_id WHERE +e.type = 'requests' AND e.to_id = ? ORDER BY 1");
         $q->execute([$routeId]);
 
         return array_map('strval', $q->fetchAll(\PDO::FETCH_COLUMN));
@@ -1062,14 +1087,7 @@ final class Journey
      */
     private function columnsShown(array $candidate, array $columns): array
     {
-        $text = '';
-        foreach ($this->viewClosure($candidate['views']) as $path) {
-            $text .= $this->read($path)."\n";
-        }
-        $text .= $this->methodText($candidate['handler']);
-        if (isset($candidate['answers'])) {
-            $text .= "\n".$this->methodText((string) $candidate['answers']);
-        }
+        $text = $this->screenText($candidate);
         $taken = [];
         if (preg_match_all('/->(?:sum|avg|average|max|min|pluck|value|select|addSelect|get|only|implode)\(([^()]*)\)/', $text, $calls) > 0) {
             foreach ($calls[1] as $arguments) {
@@ -1090,6 +1108,160 @@ final class Journey
     }
 
     /**
+     * The text a screen shows from: the views it is drawn from and what they include, the handler of
+     * its route and the handler of the JSON it asks for.
+     *
+     * @param  array<string,mixed>  $candidate
+     */
+    private function screenText(array $candidate): string
+    {
+        $key = json_encode([$candidate['views'], $candidate['handler'], $candidate['answers'] ?? null]);
+        if (! isset($this->texts[$key])) {
+            $text = '';
+            foreach ($this->viewClosure($candidate['views']) as $path) {
+                $text .= $this->read($path)."\n";
+            }
+            $text .= $this->methodText($candidate['handler']);
+            if (isset($candidate['answers'])) {
+                $text .= "\n".$this->methodText((string) $candidate['answers']);
+            }
+            $this->texts[$key] = $text;
+        }
+
+        return $this->texts[$key];
+    }
+
+    /**
+     * The screens that read a model through a relation of another one: a screen that reads the other
+     * model (`Bin`) and names the relation (`moves`, which returns the model) off an object
+     * (`$bin->moves`) or to a call that loads it (`with('moves')`, `load('moves')`, `withCount(...)`),
+     * in its views, its handler or the method that reads the other model. One relation, not a chain
+     * of them (`$move->shelf` off a move read through `$bin->moves`).
+     *
+     * @param  array<string, array<string,mixed>>  $candidates
+     * @return array<string, array<string,mixed>>
+     */
+    private function throughRelations(string $model, array $candidates): array
+    {
+        foreach (array_column($this->relationsTo($model), 'key') as $relationKey) {
+            [$owner, $name] = array_pad(explode('::', substr((string) $relationKey, 7), 2), 2, '');
+            if ($owner === $model || $name === '') {
+                continue;
+            }
+            foreach ($this->ownerScreens($owner) as $screen => $candidate) {
+                $current = $candidates[$screen] ?? null;
+                if (($current !== null && $current['hops'] <= $candidate['hops']) || ! $this->namesRelation($candidate, $name)) {
+                    continue;
+                }
+                $candidates[$screen] = [...$candidate, 'path' => [...$candidate['path'], 'relation '.self::short((string) $relationKey)], 'relation' => (string) $relationKey];
+            }
+        }
+
+        return $candidates;
+    }
+
+    /**
+     * The relation methods that return a model (`relation<many,hasMany,Model>`), read from the graph
+     * once for every model.
+     *
+     * @return list<array{id: int, key: string}>
+     */
+    private function relationsTo(string $model): array
+    {
+        if ($this->relations === null) {
+            $this->relations = [];
+            $q = $this->pdo->query("SELECT id, key, json_extract(meta, '$.return') AS r FROM nodes WHERE type = 'method' AND json_extract(meta, '$.return') LIKE 'relation<%' ORDER BY key");
+            foreach ($q !== false ? $q->fetchAll(\PDO::FETCH_ASSOC) : [] as $row) {
+                if (preg_match('/,([^,<>]+)>$/', (string) $row['r'], $m) === 1) {
+                    $this->relations[$m[1]][] = ['id' => (int) $row['id'], 'key' => (string) $row['key']];
+                }
+            }
+        }
+
+        return $this->relations[$model] ?? [];
+    }
+
+    /**
+     * The screens that read a model themselves, once per model.
+     *
+     * @return array<string, array<string,mixed>>
+     */
+    private function ownerScreens(string $owner): array
+    {
+        if (! isset($this->owners[$owner])) {
+            $limits = [];
+            $this->owners[$owner] = $this->screensReading($this->modelReaders($owner), $limits, min($this->readDepth, self::RELATION_DEPTH));
+        }
+
+        return $this->owners[$owner];
+    }
+
+    /**
+     * Whether a screen names a relation: off an object (`$bin->moves`, not the call `$bin->moves()`)
+     * or as the first part of a name a loading call takes (`with('moves')`, `with('moves.shelf')`,
+     * `load(['moves' => ...])`, `withCount('moves')`).
+     *
+     * @param  array<string,mixed>  $candidate
+     */
+    private function namesRelation(array $candidate, string $relation): bool
+    {
+        $reader = (string) ($candidate['reader'] ?? '');
+        foreach ([[json_encode([$candidate['views'], $candidate['handler'], $candidate['answers'] ?? null]), fn (): string => $this->screenText($candidate)], [$reader, fn (): string => $this->methodText($reader)]] as [$key, $text]) {
+            if (! isset($this->named[$key])) {
+                $body = $text();
+                // Most texts do not have the name at all: look for it before reading the names.
+                if (! str_contains($body, $relation)) {
+                    continue;
+                }
+                $this->named[$key] = self::namesIn($body);
+            }
+            if (isset($this->named[$key][$relation])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The names a text reads off an object (`->moves`, not `->moves()`) and the first part of the
+     * names it gives a loading call (`with('moves.shelf')`, `load(['moves' => ...])`).
+     *
+     * @return array<string, true>
+     */
+    private static function namesIn(string $text): array
+    {
+        preg_match_all('/->([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_(])/', $text, $properties);
+        $names = array_fill_keys($properties[1], true);
+        if (preg_match_all('/\b(?:with|load|loadMissing|withCount|withSum|withAvg|withMin|withMax|withExists|loadCount|loadSum)\s*\(([^;]{0,400})/', $text, $calls) > 0) {
+            foreach ($calls[1] as $arguments) {
+                preg_match_all('/[\'"]([A-Za-z_][A-Za-z0-9_]*)(?:[.:][^\'"]*)?[\'"]/', $arguments, $loaded);
+                $names += array_fill_keys($loaded[1], true);
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * The read a walk up the callers started at, for a node it reached.
+     *
+     * @param  array<int, array{0: int, 1: ?int, 2: ?string, 3: string, 4: string}>  $seen
+     */
+    private function readAt(int $id, array $seen): string
+    {
+        for ($i = 0, $at = $id; $i <= $this->readDepth + 1; $i++) {
+            [, $closer, , $key] = $seen[$at];
+            if ($closer === null) {
+                return $key;
+            }
+            $at = $closer;
+        }
+
+        return '';
+    }
+
+    /**
      * The files of these views and of every view they include, not their layouts.
      *
      * @param  string[]  $views
@@ -1107,7 +1279,7 @@ final class Journey
         }
         $seen = array_fill_keys($frontier, true);
         $includes = $this->pdo->prepare("SELECT to_id FROM edges WHERE type = 'includes' AND from_id = ? AND COALESCE(json_extract(meta, '$.directive'), '') != 'extends'");
-        $file = $this->pdo->prepare("SELECT f.path FROM edges e JOIN nodes n ON n.id = e.from_id JOIN files f ON f.id = n.file_id WHERE e.type = 'declares' AND e.to_id = ? LIMIT 1");
+        $file = $this->pdo->prepare("SELECT f.path FROM edges e JOIN nodes n ON n.id = e.from_id JOIN files f ON f.id = n.file_id WHERE +e.type = 'declares' AND e.to_id = ? ORDER BY e.from_id LIMIT 1");
         for ($i = 0; $frontier !== [] && $i < 12; $i++) {
             $next = [];
             foreach ($frontier as $view) {
@@ -1132,6 +1304,11 @@ final class Journey
 
     /** The lines of a method: from its own line to the line before the next one of its file. */
     private function methodText(string $key): string
+    {
+        return $this->methodTexts[$key] ??= $this->readMethod($key);
+    }
+
+    private function readMethod(string $key): string
     {
         $node = $key !== '' ? $this->node($key) : null;
         if ($node === null || $node['file_id'] === null || $node['line'] === null) {
@@ -1227,7 +1404,7 @@ final class Journey
 
     private function screenOfAction(int $actionId): ?string
     {
-        $q = $this->pdo->prepare("SELECT s.key FROM edges e JOIN nodes s ON s.id = e.from_id WHERE e.type = 'has_action' AND e.to_id = ? ORDER BY s.key LIMIT 1");
+        $q = $this->pdo->prepare("SELECT s.key FROM edges e JOIN nodes s ON s.id = e.from_id WHERE +e.type = 'has_action' AND e.to_id = ? ORDER BY s.key LIMIT 1");
         $q->execute([$actionId]);
         $key = $q->fetchColumn();
 

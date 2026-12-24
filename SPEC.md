@@ -1743,7 +1743,12 @@ model in `read_depth` calls or fewer (default 3, `mapin.journey.read_depth`), or
 views it is drawn from does (and what they include, not their layouts). A read is a query or a call
 on the model that reads (not one that only writes, nor `observe()`, a hook registration or a
 relation's declaration; a chain that ends in a write, `whereKey(...)->increment(...)`, picks the
-rows it writes), a collection of it, a relation method that returns it, or a query on its table. A
+rows it writes), a collection of it, a relation method that returns it, or a query on its table.
+A screen also sees a model through a relation of another one its handler or views read themselves
+(`Bin`, whose `moves` returns `Move`), when it names the relation off an object (`$bin->moves`) or to a call that
+loads it (`with('moves')`, `with('moves.shelf')`, `load([...])`, `withCount('moves')`), in its views,
+its handler or the method that reads the other model; its `path` ends in `relation Bin::moves`, and
+at the same number of calls it goes after the screens that read the model themselves. A
 GET that is no screen (JSON, mostly) goes up to the screens that ask for it, a button that sends it
 or a view that names its route, and that step stays in `path` (`asks GET /x`). A GET only a
 JavaScript file requests, with no screen found for that file, is a limit `script_screen_unknown`
@@ -1782,9 +1787,11 @@ screen the journey lands on, those that show what was written and the one that a
 route. About 5 s for the whole answer on that graph, 6 MB more than `effects` for the same route,
 the same answer twice. The order, the cap and the column rule were set on that measurement.
 
-**Limits.** A relation a view reads off a variable the controller passes (`@foreach($bin->moves
-as $move)`), or one loaded by name (`with('moves')`), is not a read of the related model: a screen
-that only reads it that way is not found. A message held in a variable is listed by its source,
+**Limits.** A relation is matched by its name, not by the type of what it is read off: a column or
+another model's relation with the same name (`$line->details` when `details` is also a relation
+of the model read) counts as reading it. One relation, not a chain (`$move->shelf` off a move read
+through `$bin->moves`), and the other model read by the handler or the views, not further down. A relation called as
+a method in a view (`$bin->moves()->count()`) is not matched. A message held in a variable is listed by its source,
 as in `effects`. A JSON answer says no status unless the code gives one. A call past `depth` is
 not walked, so what it writes is not in the journey (`limits`).
 

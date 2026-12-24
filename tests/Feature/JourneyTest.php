@@ -36,6 +36,9 @@ beforeEach(function () {
     Route::match(['GET', 'POST'], '/bins/{id}/recount', [ProbeController::class, 'recount'])->name('bins.recount');
     Route::post('/probe/relabel/{id}', [ProbeController::class, 'relabel'])->name('probe.relabel');
     Route::post('/probe/split/{id}', [ProbeController::class, 'split'])->name('probe.split');
+    Route::get('/reports/moves', [ReportController::class, 'moves'])->name('reports.moves');
+    Route::get('/reports/counts', [ReportController::class, 'counts'])->name('reports.counts');
+    Route::get('/reports/labels', [ReportController::class, 'labels'])->name('reports.labels');
 
     Artisan::call('mapin:build', ['--full' => true]);
 });
@@ -129,8 +132,8 @@ it('names what each trigger writes and the trigger a job runs inside', function 
 it('finds the screens that show what was saved, the landing first and those naming a written column next', function () {
     $bin = seenGroup(journeyOf('bins.close')['result'], 'Bin');
 
-    expect($bin['screens'])->toBe(6)
-        ->and($bin['more'])->toBe(['screen:bins.recount'])
+    expect($bin['screens'])->toBe(9)
+        ->and($bin['more'])->toBe(['screen:bins.recount', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves'])
         ->and($bin['columns'])->toBe(['counted_total', 'closing_note', 'closed_at'])
         ->and(array_map(static fn (array $s): array => [$s['screen'], $s['why'], $s['hops']], $bin['shown']))->toBe([
             ['screen:bins.show', ['redirect', 'shows closed_at'], 0],
@@ -153,8 +156,8 @@ it('counts what reads the model without reaching a screen, and a read too many c
         ->and(array_column($bin['shown'], 'screen'))->not->toContain('screen:reports.archive');
 
     $deeper = seenGroup(journeyOf('bins.close', ['--read-depth' => 4])['result'], 'Bin');
-    expect($deeper['screens'])->toBe(7)
-        ->and($deeper['more'])->toBe(['screen:bins.recount', 'screen:reports.archive'])
+    expect($deeper['screens'])->toBe(10)
+        ->and($deeper['more'])->toBe(['screen:bins.recount', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves', 'screen:reports.archive'])
         ->and($deeper['not_screens'])->toBe(['reads' => 5, 'command' => 1, 'route' => 4]);
 });
 
@@ -162,7 +165,7 @@ it('shows every screen naming a written column past the cap, and lists the rest 
     $bin = seenGroup(journeyOf('bins.close', ['--limit' => 1])['result'], 'Bin');
 
     expect(array_column($bin['shown'], 'screen'))->toBe(['screen:bins.show', 'screen:bins.index', 'screen:dashboard', 'screen:reports.daily'])
-        ->and($bin['more'])->toBe(['screen:bins.close-form', 'screen:bins.recount'])
+        ->and($bin['more'])->toBe(['screen:bins.close-form', 'screen:bins.recount', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves'])
         ->and($bin)->not->toHaveKey('left_out');
 });
 
@@ -183,11 +186,17 @@ it('finds the screen of a model only a hook writes', function () {
         ->and($shelf)->not->toHaveKey('not_screens');
 });
 
-it('does not see a relation a view reads off a variable the controller passes', function () {
-    // show.blade.php loops over $bin->moves: a limit of this stage, written down in SPEC.md 4.11.
+it('finds a screen that reads the model through a relation of one it reads, off an object or by name', function () {
     $move = seenGroup(journeyOf('bins.close')['result'], 'Move');
 
-    expect($move['screens'])->toBe(0)->and($move['shown'])->toBe([]);
+    // show: with('moves') and $bin->moves; moves: $bin->moves only; counts: withCount('moves') only.
+    // labels reads bins and says "moves" only as a word, so it is not one.
+    expect(array_map(static fn (array $s): array => [$s['screen'], $s['hops'], end($s['path'])], $move['shown']))->toBe([
+        ['screen:bins.show', 0, 'relation Bin::moves'],
+        ['screen:reports.counts', 0, 'relation Bin::moves'],
+        ['screen:reports.moves', 0, 'relation Bin::moves'],
+    ])
+        ->and($move['screens'])->toBe(3);
 });
 
 it('starts at a button: the requests it sends, then the journey of the first that writes', function () {
