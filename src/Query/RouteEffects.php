@@ -39,7 +39,7 @@ final class RouteEffects
     /**
      * A callee is only followed at or above this confidence (SPEC.md 3.3; mapin.effects.min_confidence).
      * 0.7 takes in a call on a model that a relation or a query returns, or on a variable assigned
-     * from one (`$register = CashRegister::where(...)->first(); $register->close()`), and one a
+     * from one (`$account = Account::where(...)->first(); $account->close()`), and one a
      * docblock types: a model's hooks and most of the writes a handler starts go this way. It leaves
      * out a call only an interface (0.6) or a unique member name (0.4) types. The access analysis
      * keeps 0.8.

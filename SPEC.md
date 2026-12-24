@@ -1357,8 +1357,8 @@ actions goes to. It reads the graph, never the code, and calls no model.
 5, `mapin.effects.depth`; 5 reaches what the hooks of a write and the services they call write, at
 about the same time per route as 3), at confidence 0.7 or more (`mapin.effects.min_confidence`), one step
 below the access analysis's bar (4.6): it takes in a call on a model that a relation or a query
-returns (`$movement->account->updateBalance()`, `eloquent`), or on a variable assigned from one
-(`$register = CashRegister::where(...)->first(); $register->close()`, `local_assign` at 0.7), and
+returns (`$entry->account->stampLastEntry()`, `eloquent`), or on a variable assigned from one
+(`$account = Account::where(...)->first(); $account->close()`, `local_assign` at 0.7), and
 one a docblock types. A model's hooks and most of the writes a handler starts go this way. A call
 only an interface or a unique member name types is not followed. A sync
 listener of an event it dispatches is followed too, one hop further, like a call, and so is what a

@@ -311,7 +311,7 @@ return [
     | methods it calls and collects what they write, dispatch, send and answer (SPEC.md section 4.8).
     |
     | 'depth': how many calls away from the handler it looks. 5 reaches what a service's hooks and
-    |   the services they call write (a cash movement's commission, a receipt's cash entry), at about
+    |   the services they call write (the fee entry a saved entry's hook adds), at about
     |   the same time per route as 3; lower it for a shorter answer.
     |
     | 'listed': how many effects of each kind a skeleton's `on_save` lists for a route; the rest is
