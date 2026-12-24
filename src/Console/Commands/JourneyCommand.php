@@ -57,6 +57,9 @@ final class JourneyCommand extends Command
         }
 
         $r = $envelope['result'];
+        if (isset($envelope['graph']['full_build'])) {
+            $this->warn('Note: '.$envelope['graph']['full_build']['advice']);
+        }
         $this->line("Start: {$r['start']['key']}".(isset($r['start']['screen']) ? "  on {$r['start']['screen']}" : ''));
         if (isset($r['actions'])) {
             $this->line('Actions that write (ask again with one of their keys):');
@@ -82,9 +85,15 @@ final class JourneyCommand extends Command
         }
         $this->line('Writes:');
         foreach ($r['writes'] as $write) {
-            $columns = isset($write['columns']) ? ' ['.implode(', ', $write['columns']).']' : '';
+            $columns = match (true) {
+                isset($write['columns'], $write['columns_unknown']) => ' ['.implode(', ', $write['columns']).', and columns made at run time]',
+                isset($write['columns_unknown']) => ' [columns made at run time]',
+                isset($write['columns']) => ' ['.implode(', ', $write['columns']).']',
+                default => '',
+            };
             $where = $write['at'].(isset($write['from']) ? ' from '.implode(' > ', $write['from']) : '').(isset($write['ways']) ? ", {$write['ways']} ways" : '');
-            $this->line(sprintf('  %-60s %-9s %s   [%s]', ($write['model'] ?? $write['table']).' '.$write['op'].$columns, $write['by'], self::when($write), $where));
+            $pivot = isset($write['pivot']) ? ' (pivot'.(isset($write['pivot_table']) ? ' '.$write['pivot_table'] : '').(isset($write['pivot_columns']) ? ' ['.implode(', ', $write['pivot_columns']).']' : '').')' : '';
+            $this->line(sprintf('  %-60s %-9s %s   [%s]', ($write['model'] ?? $write['table'].RouteEffects::describeConnection($write)).' '.$write['op'].$columns.$pivot, $write['by'], self::when($write), $where));
         }
         if ($r['triggers'] !== []) {
             $this->line('Triggers:');
@@ -106,13 +115,39 @@ final class JourneyCommand extends Command
             $this->line("  a written column tells a screen apart when at most {$d['at_most']} of the {$d['models']} models have it".($apart === [] ? '' : ' ('.implode('; ', $apart).')'));
         }
         foreach ($r['seen_in'] as $group) {
-            $what = $group['model'] ?? $group['table'];
+            $what = isset($group['pivot'])
+                ? 'pivot '.($group['table'] ?? '(its table is made at run time)').' of '.$group['pivot']['relation'].RouteEffects::describeConnection($group)
+                : $group['model'] ?? $group['table'].RouteEffects::describeConnection($group);
             $this->line("  {$what} (".implode(', ', $group['ops']).")   {$group['screens']} screens");
+            if (isset($group['models'])) {
+                $this->line(count($group['models']) > 1
+                    ? '    '.count($group['models']).' models map this table and the screens of each count: '.implode(', ', $group['models'])
+                    : '    the screens of its model count too: '.$group['models'][0]);
+            }
+            if (isset($group['columns_unknown'])) {
+                $this->line('    some of the columns written are made at run time');
+            }
             foreach ($group['limits'] ?? [] as $limit) {
                 if ($limit['kind'] === 'columns_without_fillable') {
                     $this->line('    it has no $fillable: its columns are its casts and docblock');
                 } elseif ($limit['kind'] === 'columns_from_graph') {
                     $this->line('    its file '.($limit['file'] === 'missing' ? 'is gone' : 'changed since the build').': its columns are what the graph keeps');
+                } elseif ($limit['kind'] === 'connection_unknown') {
+                    $this->line('    '.$limit['model'].' is not crossed with the queries on '.$limit['table'].': '.match ($limit['why']) {
+                        'method' => $limit['class'].' decides its connection in getConnectionName()',
+                        'value' => $limit['class'].' declares a $connection that is no literal',
+                        default => 'its parent '.$limit['class'].' is not in the graph',
+                    });
+                } elseif ($limit['kind'] === 'models_on_another_connection') {
+                    $this->line('    on another connection, not counted: '.implode(', ', array_map(static fn (string $m, ?string $c): string => $m.' ('.($c ?? 'the default one').')', array_keys($limit['models']), $limit['models'])));
+                } elseif ($limit['kind'] === 'pivot_table_in_another_database') {
+                    $this->line('    its table is named with a database before it: only the screens that go through the relation count');
+                } elseif ($limit['kind'] === 'pivot_table_unknown') {
+                    $this->line('    its table is made at run time: only the screens that go through the relation count');
+                } elseif ($limit['kind'] === 'pivot_models_on_other_connections') {
+                    $this->line('    its two models are on different connections ('.implode(', ', array_map(static fn (string $m, ?string $c): string => $m.' '.($c ?? 'the default one'), array_keys($limit['models']), $limit['models'])).'): only the screens that go through the relation count');
+                } elseif ($limit['kind'] === 'write_connection_unknown') {
+                    $this->line('    its connection is made at run time: it could be any table of that name, no screen counted');
                 }
             }
             if ($group['shown'] === []) {

@@ -8,6 +8,7 @@ use Mapin\Analysis\GraphProjection;
 use Mapin\Analysis\Hubs;
 use Mapin\Functional\Translation\Translations;
 use Mapin\Graph\NodeType;
+use Mapin\Store\BuildFeatures;
 use Mapin\Store\SqliteStore;
 
 /**
@@ -739,12 +740,16 @@ final class Query
     {
         $lastBuild = $this->store->lastBuild();
         $builtCommit = $lastBuild['commit_hash'] ?? null;
+        // A graph built before this version still answers, without what this version keeps.
+        $features = $lastBuild === null ? null : $this->store->getMeta(BuildFeatures::META_KEY);
+        $missing = $lastBuild === null ? [] : BuildFeatures::missing($features);
 
         return [
             'built_commit' => $builtCommit,
             'head_commit' => $this->git->headCommit($this->projectRoot),
             'files_changed_since_build' => $this->git->filesChangedSince($this->projectRoot, $builtCommit),
             'built_at' => $lastBuild['finished_at'] ?? null,
+            ...($missing === [] ? [] : ['full_build' => ['missing' => array_keys($missing), 'advice' => BuildFeatures::advice($features)]]),
         ];
     }
 

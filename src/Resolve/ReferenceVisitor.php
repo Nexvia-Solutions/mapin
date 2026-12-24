@@ -225,6 +225,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         if ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall) {
             $this->visitMemberCall($node);
             $this->detectRedirectRoute($node);
+            $this->detectConnectionTable($node);
         } elseif ($node instanceof Node\Expr\StaticCall) {
             $this->detectRedirectRoute($node);
             $this->visitStaticCall($node);
@@ -1094,8 +1095,67 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             default => EloquentWrites::VIA_INSTANCE,
         };
         $columns = $this->columnsOf($member, $call);
+        [$pivotColumns, $pivotWhole] = $via === EloquentWrites::VIA_RELATION && EloquentWrites::isPivot($member) ? $this->pivotColumns($member, $call) : [[], true];
 
-        return ['via' => [$member => $via], ...($columns !== [] ? ['columns' => [$member => $columns]] : [])];
+        return [
+            'via' => [$member => $via],
+            ...($columns !== [] ? ['columns' => [$member => $columns]] : []),
+            ...($pivotColumns !== [] ? ['pivot_columns' => [$member => $pivotColumns]] : []),
+            ...(! $pivotWhole ? ['pivot_columns_unknown' => [$member => true]] : []),
+        ];
+    }
+
+    /**
+     * The columns of the pivot a write through a many-to-many names besides the two keys: the keys
+     * of the attributes of `attach($id, [...])` and `updateExistingPivot($id, [...])`, of the values
+     * of `syncWithPivotValues($ids, [...])`, and those given per id (`sync([$id => [...]])`,
+     * `attach([$id => [...]])`). Whether those are all of them: not when the ids or the attributes
+     * come in a variable (which may carry attributes per id) or with a key made at run time.
+     *
+     * @return array{0: string[], 1: bool}
+     */
+    private function pivotColumns(string $member, Node\Expr $call): array
+    {
+        if (! $call instanceof Node\Expr\CallLike) {
+            return [[], true];
+        }
+        $args = Calls::args($call);
+        $write = strtolower($member);
+        if ($write === 'detach') {
+            return [[], true];
+        }
+        $columns = [];
+        $whole = true;
+        // The attributes for every id, as their own argument.
+        $attributes = match ($write) {
+            'attach', 'updateexistingpivot', 'syncwithpivotvalues' => $args[1] ?? null,
+            default => null,
+        };
+        if ($attributes !== null) {
+            [$keys, $all] = self::keysOf($attributes->value);
+            $columns = $keys;
+            $whole = $all;
+        }
+        // The ids, each maybe with its own attributes.
+        $ids = $write === 'updateexistingpivot' ? null : ($args[0] ?? null);
+        if ($ids !== null) {
+            if ($ids->value instanceof Node\Expr\Array_) {
+                foreach ($ids->value->items as $item) {
+                    if ($item->unpack) {
+                        $whole = false;
+                    } elseif ($item->value instanceof Node\Expr\Array_) {
+                        [$keys, $all] = self::keysOf($item->value);
+                        $columns = [...$columns, ...$keys];
+                        $whole = $whole && $all;
+                    }
+                }
+            } elseif (! $ids->value instanceof Node\Scalar && $attributes === null) {
+                // A variable or a call: a list of ids, or ids with attributes.
+                $whole = false;
+            }
+        }
+
+        return [array_values(array_unique($columns)), $whole];
     }
 
     /**
@@ -1406,8 +1466,136 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             $op = $member === 'dropifexists' ? 'drop' : $member;
             $this->edges[] = new Edge(EdgeType::TouchesTable, $this->currentTargetKey(), $this->ensureTableNode($table), $this->file, $node->getStartLine(), meta: ['op' => $op]);
         } elseif ($facade === 'Illuminate\Support\Facades\DB' && $member === 'table') {
-            $this->edges[] = new Edge(EdgeType::TouchesTable, $this->currentTargetKey(), $this->ensureTableNode($table), $this->file, $node->getStartLine(), meta: ['op' => $this->tableWrite() ?? 'query', ...$this->when()]);
+            $this->emitTableTouch($table, $node, []);
         }
+    }
+
+    /**
+     * DB::connection('name')->table('t'): the same table touch as DB::table('t'), on the named
+     * connection. A connection built at run time is kept as unknown rather than guessed at, and
+     * DB::connection() with no argument is the default one, like DB::table().
+     */
+    private function detectConnectionTable(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall $node): void
+    {
+        $on = $node->var;
+        if (! $node->name instanceof Node\Identifier || strtolower($node->name->toString()) !== 'table'
+            || ! $on instanceof Node\Expr\StaticCall || ! $on->name instanceof Node\Identifier || ! $on->class instanceof Node\Name
+            || strtolower($on->name->toString()) !== 'connection'
+            || $this->resolveClassName($on->class->toString()) !== 'Illuminate\Support\Facades\DB') {
+            return;
+        }
+        $table = $this->firstStringArg($node->args);
+        if ($table === null) {
+            return;
+        }
+        $name = $this->firstStringArg($on->args);
+        $connection = match (true) {
+            $name !== null => ['connection' => $name],
+            $on->args === [] => [],
+            default => ['connection_unknown' => true],
+        };
+        $this->emitTableTouch($table, $node, $connection);
+    }
+
+    /**
+     * One query on a table, with the write it ends in (`op`, `query` when it only reads), the
+     * columns that write names and the connection it runs on.
+     *
+     * @param  array<string, string|true>  $connection
+     */
+    private function emitTableTouch(string $table, Node\Expr $node, array $connection): void
+    {
+        $write = $this->tableWriteCall();
+        $this->edges[] = new Edge(EdgeType::TouchesTable, $this->currentTargetKey(), $this->ensureTableNode($table), $this->file, $node->getStartLine(), meta: [
+            'op' => $write !== null && $write->name instanceof Node\Identifier ? $write->name->toString() : 'query',
+            ...($write !== null ? $this->tableColumns($write) : []),
+            ...$connection,
+            ...$this->when(),
+        ]);
+    }
+
+    /**
+     * The columns a query-builder write names, from its literal arrays: the keys of the row or rows
+     * of insert() and upsert(), of update(), of both arrays of updateOrInsert(), the column of
+     * increment(). An array that is not literal, or a key made at run time, adds `columns_unknown`:
+     * the write keeps the columns it does name and nothing is guessed.
+     *
+     * @return array<string, mixed>
+     */
+    private function tableColumns(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall $write): array
+    {
+        if (! $write->name instanceof Node\Identifier) {
+            return [];
+        }
+        $args = Calls::args($write);
+        $name = strtolower($write->name->toString());
+        // Which arguments name columns: an index holds an array of them, 'column' one column name.
+        $sources = match (true) {
+            in_array($name, ['insert', 'insertgetid', 'insertorignore', 'update', 'upsert'], true) => [0],
+            in_array($name, ['updateorinsert', 'incrementeach', 'decrementeach'], true) => [0, 1],
+            in_array($name, ['increment', 'decrement'], true) => ['column', 2],
+            default => [],
+        };
+        if ($sources === []) {
+            return [];
+        }
+        $columns = [];
+        $complete = $args !== [] || $write->getRawArgs() === [];
+        foreach ($sources as $source) {
+            if ($source === 'column') {
+                $first = $args[0]->value ?? null;
+                if ($first instanceof Node\Scalar\String_) {
+                    $columns[] = $first->value;
+                } else {
+                    $complete = false;
+                }
+
+                continue;
+            }
+            // A later array is optional (updateOrInsert's values, increment's extra columns).
+            if (! isset($args[$source])) {
+                continue;
+            }
+            [$keys, $whole] = self::keysOf($args[$source]->value);
+            $columns = [...$columns, ...$keys];
+            $complete = $complete && $whole;
+        }
+
+        return [
+            ...($columns !== [] ? ['columns' => array_values(array_unique($columns))] : []),
+            ...($complete ? [] : ['columns_unknown' => true]),
+        ];
+    }
+
+    /**
+     * The string keys of a literal array, or of each literal row in a list of them, and whether
+     * those are all of them: false for a value that is no literal array, a spread, or a key that is
+     * not a literal string.
+     *
+     * @return array{0: string[], 1: bool}
+     */
+    private static function keysOf(Node\Expr $expr): array
+    {
+        if (! $expr instanceof Node\Expr\Array_) {
+            return [[], false];
+        }
+        $keys = [];
+        $whole = true;
+        foreach ($expr->items as $item) {
+            if ($item->unpack) {
+                $whole = false;
+            } elseif ($item->key instanceof Node\Scalar\String_) {
+                $keys[] = $item->key->value;
+            } elseif ($item->key === null && $item->value instanceof Node\Expr\Array_) {
+                [$row, $rowWhole] = self::keysOf($item->value);
+                $keys = [...$keys, ...$row];
+                $whole = $whole && $rowWhole;
+            } else {
+                $whole = false;
+            }
+        }
+
+        return [$keys, $whole];
     }
 
     private const DISPATCH_METHODS = ['dispatch', 'dispatchif', 'dispatchunless', 'dispatchsync', 'dispatchnow', 'dispatchafterresponse'];
@@ -1772,10 +1960,11 @@ final class ReferenceVisitor extends NodeVisitorAbstract
     private const TABLE_WRITES = ['insert', 'insertgetid', 'insertorignore', 'insertusing', 'update', 'updateorinsert', 'upsert', 'delete', 'truncate', 'increment', 'decrement', 'incrementeach', 'decrementeach', 'forcedelete'];
 
     /**
-     * The write a `DB::table('x')` chain ends in (`DB::table('x')->where(...)->update(...)`), read
-     * from the calls above it; null when the chain only reads.
+     * The write a `DB::table('x')` or `DB::connection(...)->table('x')` chain ends in
+     * (`DB::table('x')->where(...)->update(...)`), read from the calls above it; null when the chain
+     * only reads.
      */
-    private function tableWrite(): ?string
+    private function tableWriteCall(): Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|null
     {
         $write = null;
         for ($i = count($this->stack) - 2; $i >= 0; $i--) {
@@ -1785,7 +1974,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
             }
             $name = $ancestor->name instanceof Node\Identifier ? strtolower($ancestor->name->toString()) : null;
             if ($name !== null && in_array($name, self::TABLE_WRITES, true)) {
-                $write = $ancestor->name->toString();
+                $write = $ancestor;
             }
         }
 

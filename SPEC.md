@@ -42,7 +42,7 @@ Mapin is static analysis with a read-only peek at the booted container. It does 
 - Conditional container bindings (per environment, per tenant). The binding present in the booted environment is recorded.
 - Eloquent magic by property access (`$order->customer`) unless the receiver type is known; accessors, casts and dynamic scopes.
 - Anything stored in the database: enabled modules per tenant, permissions, feature flags, menu tables.
-- Raw SQL at column level. `DB::table('x')` and `Schema::create('x')` yield table names only.
+- Raw SQL at column level. `DB::table('x')` and `Schema::create('x')` yield table names; a `DB::table()` write adds the keys of its literal arrays (section 4.8), never what a raw SQL string or a `whereRaw()` names.
 - JavaScript in depth. Phase 7 maps HTTP calls in JS files to routes by URL, also a URL the file builds itself (section 4.7), and the functions, classes, methods, imports and calls of JS and TS modules are read the way a PHP file is (section 4.9), with the routes of an Express app (section 4.10). Since section 4.4.1, the React components a screen's view mounts are drawn into the screen (elements, the props passed to child components, the condition each piece shows under as source text) and each button's handler is followed to the requests it sends. What stays out: React state is not simulated (a condition is kept as written, never evaluated), TypeScript types, TSX and Vue single-file components, markup built from HTML strings at runtime (a SweetAlert body), and listeners added outside JSX (keyboard shortcuts, `addEventListener`).
 - Runtime behaviour: real dead code, executed paths, performance. "No callers found" is never proof that something can be deleted.
 - Third-party code in `vendor/`. References to it become `external` nodes without content.
@@ -1390,11 +1390,11 @@ model. In a graph built before `via`, a write after a query start on the same li
 
 | Kind | What it is |
 |---|---|
-| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`EloquentWrites::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), `quiet: true` when it is quiet or inside `withoutEvents()`: neither fires a model event (the table above). `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true`. `columns`, the columns it names: the keys of its literal array (`create([...])`, `update([...])`, the rows of `insert()`, both arrays of `updateOrCreate()`), the literal column of `increment('stock')` and the keys of its extra array, and for `save()` and `update()` the columns set on the same receiver before it in the method (`$order->status = ...`, `fill([...])`, `forceFill([...])`, `setAttribute('status', ...)`); a `fill([...])` chained right before a `save()` is that save's
+| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`EloquentWrites::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), `quiet: true` when it is quiet or inside `withoutEvents()`: neither fires a model event (the table above). `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true`, `related` (the other model), `pivot_table` and `pivot_columns`. The pivot table is the relation's: the literal second argument of `belongsToMany()` (what follows a database name and a dot, when it has one, also when the database is made at run time and the table after it is literal: then `pivot_qualified`; a local variable assigned once in the relation method is read as what it holds), Laravel's convention when there is none (the two class names in snake case, sorted and joined by `_`), the table of a pivot model given as that argument (`pivot_model`), the third argument of `morphToMany()` or the plural of its second; one made at run time is `pivot_table_unknown`. `pivot_columns` are the keys of the attributes of `attach($id, [...])`, `updateExistingPivot($id, [...])` and `syncWithPivotValues($ids, [...])`, and those given per id (`sync([$id => [...]])`); ids or attributes in a variable, which may carry attributes per id, add `pivot_columns_unknown`. The owner's `columns` never has them. A relation method that builds the relation into a local variable and returns it is read as the relation. A graph built before the pivot was kept (section 5) gives none of these keys. `columns`, the columns it names: the keys of its literal array (`create([...])`, `update([...])`, the rows of `insert()`, both arrays of `updateOrCreate()`), the literal column of `increment('stock')` and the keys of its extra array, and for `save()` and `update()` the columns set on the same receiver before it in the method (`$order->status = ...`, `fill([...])`, `forceFill([...])`, `setAttribute('status', ...)`); a `fill([...])` chained right before a `save()` is that save's
 only, and what a closure sets on its parameter stays inside the closure (a parameter starts clean
 there); the columns of every place that reaches the write. A write named on a collection is no
 write: `push()` adds an item to it, and an Eloquent collection has no write method |
-| `tables` | `DB::table('x')` ending in a write (`op`: `insert`, `update`, `delete`, `upsert`, `increment` ...). One that only reads is no effect |
+| `tables` | `DB::table('x')` or `DB::connection('name')->table('x')` ending in a write (`op`: `insert`, `update`, `delete`, `upsert`, `increment` ...). One that only reads is no effect. `columns`: the keys of its literal arrays (the row or rows of `insert()`, `insertOrIgnore()` and `upsert()`, `update()`, both arrays of `updateOrInsert()`) and the literal column of `increment()`. An array that is not literal (`insert($rows)`), a spread or a key made at run time adds `columns_unknown: true` and keeps the columns it does name; none is guessed. `connection`: the name `DB::connection()` gives, absent on the default one (`DB::table()`, `DB::connection()` with no argument); a name made at run time is `connection_unknown: true`. A table on a named connection is another group than its namesake on the default one |
 | `events` | A dispatched event with its listeners (`queued: true` for a `ShouldQueue` one) |
 | `jobs` | A dispatched class with no listener that implements `ShouldQueue` (`queued: true`) or uses the bus `Dispatchable` |
 | `observers` | The observer of a model whose write fires its events, with the methods the write wakes (`created`, `updated`, `saved`, `deleted` ...). One registered by name (`Order::observe(...)` in a provider) is that class's only: a parent's is not woken by a child's write. A limit: one a parent registers with `static::observe()` in its `boot()`, or with `#[ObservedBy]`, does reach its children in Laravel, and is not followed for a child here |
@@ -1721,7 +1721,7 @@ places is two effects, each with its conditions. Without the trace mode
 | `start` | `kind`, `key`, `label`, `screen`; from a route also `from`, the actions that send it |
 | `requests` | `route`, `verb`, `via` (`form`, `script`, `link`, `data`), `certain`, `when`; `followed` is the one the rest is about |
 | `outcomes` | one row per way out of the handler's own code: `when`, `redirect` (`back`, a `path`, or `route`, `name` and the `screen` it serves), `response` (a status), `messages`. A message on the line of a redirect goes with it; one flashed before goes with every redirect after it in the same method that is under its conditions (a flash with no condition, with all of them); the same way out under other conditions is a row of its own; a JSON answer is a row of its own, so a handler that answers JSON or redirects depending on `expectsJson()` lists both |
-| `writes` | `model` or `table`, `op`, `columns`, `when`, `when_per_way`, `at` (`Class::method:line`), `by`, `trigger`, `from`, `via`, `ways`, `places` |
+| `writes` | `model` or `table`, `op`, `columns`, `columns_unknown`, `connection`, `connection_unknown`, for a pivot write `pivot`, `related`, `pivot_table`, `pivot_model`, `pivot_qualified`, `pivot_table_unknown`, `pivot_columns`, `pivot_columns_unknown`, `when`, `when_per_way`, `at` (`Class::method:line`), `by`, `trigger`, `from`, `via`, `ways`, `places` |
 | `triggers` | `kind` (`hook`, `observer`, `event`, `job`, `mail`, `notification`), `name`, `when`, `when_per_way`, `by`, `inside` (the trigger it runs in: a job an observer dispatches), `writes` (what it is the closest trigger of), `ways` |
 | `seen_in` | one group per model or table written, in the order of `writes` (below) |
 | `limits` | `effects`' limits |
@@ -1798,6 +1798,44 @@ and does not count: that is the one rule by name.
 No screen in a group means none found in `read_depth` calls, never that the model is not seen:
 the text summary says "found no screen within 3 calls".
 
+**A table and its models, on one connection.** A table written with `DB::table()` is seen where
+its models are: the reads of every model that maps the table and uses the same connection count
+for the table's group, with the queries on the table itself, and the group lists them in `models`
+(two or more when they share the table, and the text summary says so). The other way, a model's
+reads include the queries on its table on the connection the model uses. A model's connection is
+the literal `$connection` it, a trait it uses or a parent declares, read in that order; none is the
+default connection, the one `DB::table()` uses. A model that names the default connection by its
+name is crossed only with `DB::connection('that name')`: the name of the default connection is in
+the application's config, which is not read. What is not crossed is said in the group's `limits`:
+`connection_unknown` for a model whose connection cannot be read (`why`: `method` when a class or
+trait of the project decides it in `getConnectionName()`, `value` when the declared value is no
+literal, `parent` when a parent class is not in the graph; `class` says which), and
+`models_on_another_connection` for the models of the table on another connection, each with its
+own. A write on a connection made at run time could be any table of that name: its group counts no
+screen and says so (`write_connection_unknown`). A query on a connection made at run time reads no
+table for this.
+
+**The rows that join two models.** A pivot write has a group of its own next to the owner's (which
+stays): `table` is the pivot table and `pivot` says the `relation`, its `owner` and the `related`
+model. Its screens are those that load the relation from either model, the one written and every
+relation declared on the same pivot table (its inverse among them): a screen that reads the model a
+relation is declared on and names the relation, the way a screen sees a model through a relation
+(the path ends in `relation Store::tags`); a screen that reaches a call to one of those relation
+methods, also through a method of the model that wraps it (the path ends in `Store::tags()`),
+whatever the connection, because it reads the rows through the relation; and the queries on the
+pivot table and the models that map it (a pivot model), on the connection of its rows. Laravel reads and writes those rows on the
+connection of the related model, which is the owner's when the related one names none: with two
+models on different connections the group says so (`pivot_models_on_other_connections`, each model
+with its connection) and only the screens that go through the relation count, and the same when a
+model's connection cannot be read. A pivot table made at run time keeps the relation's screens and
+says so (`pivot_table_unknown`); the group then has no `table`. A pivot table named with a database
+before it is in a database a query on a connection does not reach: only the screens that go
+through the relation count (`pivot_table_in_another_database`). Its `columns` are the pivot columns the journey writes.
+
+Both crosses need a graph that keeps connections and pivots (section 5): on an older one the table
+group counts the queries on the table, as before, a model's reads take every query on its table,
+and there is no pivot group.
+
 **Measured** on one write-heavy POST of a real application (a form whose handler and the
 services it calls run to about 1,100 lines), against a journey written by hand from the code before this stage existed:
 the 9 writes of the handler and the services, each place with its condition (the three calls of a
@@ -1853,6 +1891,17 @@ CREATE INDEX edges_to   ON edges(to_id, type);
 CREATE INDEX nodes_type ON nodes(type, name);
 CREATE INDEX symbol_deps_symbol ON symbol_deps(symbol);
 ```
+
+A change to what the build writes that needs no new table keeps the schema version: an older
+graph keeps answering the way it did, and every answer says what it goes without. Only a build that
+read every file with the version (a `--full`, or the first build of an empty graph) writes the
+list of what it keeps to `meta` (`full_build_features`, `BuildFeatures`); when the graph lacks an
+entry, the `graph` block of every answer has `full_build` (`missing`, and `advice`: that a
+`mapin:build --full` is missing and what the answer goes without until then), the text of
+`mapin:effects` and `mapin:journey` prints it first, and `mapin:doctor` shows it as
+`full_build_features` without failing. `table_writes` is the first entry: the columns of a
+`DB::table()` write and the connection of a query and of a model (section 4.11); `pivots` the
+second: the pivot table of a many-to-many and the columns of a pivot write.
 
 The schema version is 5 since the functional layer (section 4.3): node and edge types are plain text, so no table changed, but a graph from an older version is rebuilt from scratch on first use (the history tables are kept), and `mapin:build --full` after upgrading does it in one controlled step. A schema version bump drops and recreates every table (`Schema::reset()`) before `install()` runs, rather than attempting to migrate an old table's columns in place - a stale schema is a full rebuild by construction, exactly as this section always said, not merely as a fallback if a column happens to be missing.
 

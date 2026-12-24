@@ -15,7 +15,7 @@ final class ClassMeta
     /** @var array<string, array{type: ?string, source: string}> */
     public array $props = [];
 
-    /** @var array<string, array{name: string, return: ?string, static: bool, params: array<string, ?string>, return_via?: list<string>, by_ref?: list<string>}> */
+    /** @var array<string, array{name: string, return: ?string, static: bool, params: array<string, ?string>, return_via?: list<string>, by_ref?: list<string>, pivot?: array<string,mixed>}> */
     public array $methods = [];
 
     /**
@@ -49,6 +49,16 @@ final class ClassMeta
 
     /** Literal value of a declared `protected $table = '...'`, when there is one. */
     public ?string $tableOverride = null;
+
+    /**
+     * Literal value of a declared `protected $connection = '...'`, when there is one: the database
+     * connection a model queries. Null is Laravel's default connection, and a class that declares
+     * nothing may still get one from a parent or a trait.
+     */
+    public ?string $connection = null;
+
+    /** Whether the class declares `$connection` with a value that is no literal (a constant, an expression). */
+    public bool $connectionUnknown = false;
 
     /**
      * Literal value of a declared `protected $signature = '...'` (an Artisan command), so find() can
@@ -97,6 +107,9 @@ final class ClassMeta
             // Only when declared: nearly every class has no signature, and a null on each of
             // thousands of nodes is just dead weight in the graph.
             ...($this->signature !== null ? ['signature' => $this->signature] : []),
+            // Only when declared, like the signature: a few models name a connection.
+            ...($this->connection !== null ? ['connection' => $this->connection] : []),
+            ...($this->connectionUnknown ? ['connection_unknown' => true] : []),
             // Same reasoning: only the few classes that declare string constants carry them.
             ...($this->constants !== [] ? ['constants' => $this->constants] : []),
             // Vendor/external classes only (never project - PhpExtractor::buildClass() already
@@ -124,6 +137,8 @@ final class ClassMeta
         $class->facadeMethods = $meta['facade_methods'] ?? [];
         $class->tableOverride = $meta['table_override'] ?? null;
         $class->signature = $meta['signature'] ?? null;
+        $class->connection = $meta['connection'] ?? null;
+        $class->connectionUnknown = (bool) ($meta['connection_unknown'] ?? false);
         $class->constants = $meta['constants'] ?? [];
         $class->methods = $meta['methods'] ?? [];
 
@@ -136,9 +151,10 @@ final class ClassMeta
      * display names stay correct.
      *
      * `return_via` is the chain of calls on the object an untyped method returns, `by_ref` the
-     * parameters it takes by reference; each is there only when the method has one.
+     * parameters it takes by reference, `pivot` the table that joins the two models of the
+     * many-to-many it returns; each is there only when the method has one.
      *
-     * @param  array{name?: string, return: ?string, static: bool, params?: array<string,?string>, return_via?: list<string>, by_ref?: list<string>}  $meta
+     * @param  array{name?: string, return: ?string, static: bool, params?: array<string,?string>, return_via?: list<string>, by_ref?: list<string>, pivot?: array<string,mixed>}  $meta
      */
     public function addMethod(string $name, array $meta, ?int $line = null): void
     {
@@ -152,6 +168,7 @@ final class ClassMeta
             'params' => $meta['params'] ?? [],
             ...(isset($meta['return_via']) ? ['return_via' => $meta['return_via']] : []),
             ...(isset($meta['by_ref']) ? ['by_ref' => $meta['by_ref']] : []),
+            ...(isset($meta['pivot']) ? ['pivot' => $meta['pivot']] : []),
         ];
     }
 }

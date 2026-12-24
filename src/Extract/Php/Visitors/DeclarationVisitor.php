@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Mapin\Extract\Php\Visitors;
 
+use Illuminate\Support\Str;
 use Mapin\Extract\ClassMeta;
 use Mapin\Extract\Php\TypeExpr;
 use PhpParser\Node;
@@ -37,6 +38,9 @@ final class DeclarationVisitor extends NodeVisitorAbstract
 
     /** @var ClassMeta[] */
     private array $stack = [];
+
+    /** @var Node\Stmt[] the statements of the method being read */
+    private array $methodStmts = [];
 
     private static ?Standard $printer = null;
 
@@ -179,6 +183,13 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             if ($name === 'table' && $prop->default instanceof Node\Scalar\String_) {
                 $class->tableOverride = $prop->default->value;
             }
+            if ($name === 'connection' && $prop->default instanceof Node\Scalar\String_) {
+                $class->connection = $prop->default->value;
+            } elseif ($name === 'connection' && $prop->default !== null
+                && ! ($prop->default instanceof Node\Expr\ConstFetch && strtolower($prop->default->name->toString()) === 'null')) {
+                // A constant or an expression: the model names a connection this cannot read.
+                $class->connectionUnknown = true;
+            }
             if ($name === 'signature' && $prop->default instanceof Node\Scalar\String_) {
                 $class->signature = $prop->default->value;
             }
@@ -309,15 +320,18 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             }
         }
 
+        $pivot = null;
+        $this->methodStmts = $node->stmts ?? [];
         if ($node->stmts !== null) {
             $finder = new NodeFinder;
             foreach ($finder->findInstanceOf($node->stmts, Node\Stmt\Return_::class) as $return_) {
                 if ($return_->expr === null) {
                     continue;
                 }
-                $relation = $this->findRelationCall($return_->expr);
+                $relation = $this->findRelationCall($return_->expr) ?? $this->relationInVariable($return_->expr, $node->stmts);
                 if ($relation !== null) {
                     $return = 'relation<'.$relation[0].','.$relation[1].','.$relation[2].'>';
+                    $pivot = $relation[3];
                     break;
                 }
             }
@@ -329,6 +343,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             'return' => $return,
             'static' => $node->isStatic(),
             'params' => $params,
+            ...($pivot !== null ? ['pivot' => $pivot] : []),
             ...($via !== null ? ['return_via' => $via] : []),
             ...($byRef !== [] ? ['by_ref' => $byRef] : []),
         ], $node->getStartLine());
@@ -434,7 +449,9 @@ final class DeclarationVisitor extends NodeVisitorAbstract
      *
      * @return array{0:string,1:string}|null
      */
-    /** @return array{0:string,1:string,2:string}|null [one|many, declared relation method name, target FQCN] */
+    /**
+     * @return array{0:string,1:string,2:string,3:array<string,mixed>|null}|null [one|many, declared relation method name, target FQCN, the pivot of a many-to-many]
+     */
     private function findRelationCall(Node\Expr $expr): ?array
     {
         while ($expr instanceof Node\Expr\MethodCall) {
@@ -444,16 +461,115 @@ final class DeclarationVisitor extends NodeVisitorAbstract
                 && isset($expr->args[0]) && $expr->args[0] instanceof Node\Arg
                 && $expr->args[0]->value instanceof Node\Expr\ClassConstFetch
                 && $expr->args[0]->value->class instanceof Node\Name) {
+                $target = $this->resolveName($expr->args[0]->value->class);
+
                 return [
                     self::RELATION_KINDS[strtolower($expr->name->toString())],
                     $expr->name->toString(),
-                    $this->resolveName($expr->args[0]->value->class),
+                    $target,
+                    $this->pivotOf(strtolower($expr->name->toString()), $expr->args, $target),
                 ];
             }
             $expr = $expr->var;
         }
 
         return null;
+    }
+
+    /**
+     * A relation a method builds into a local variable and returns (`$relation = $this->belongsToMany(...);
+     * return $relation;`): the last assignment of that variable in the method that is one.
+     *
+     * @param  Node\Stmt[]  $stmts
+     * @return array{0:string,1:string,2:string,3:array<string,mixed>|null}|null
+     */
+    private function relationInVariable(Node\Expr $expr, array $stmts): ?array
+    {
+        if (! $expr instanceof Node\Expr\Variable || ! is_string($expr->name)) {
+            return null;
+        }
+        $found = null;
+        foreach ((new NodeFinder)->findInstanceOf($stmts, Node\Expr\Assign::class) as $assign) {
+            if ($assign->var instanceof Node\Expr\Variable && $assign->var->name === $expr->name) {
+                $found = $this->findRelationCall($assign->expr) ?? $found;
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * The table that joins the two models of a many-to-many: `table` from the literal second
+     * argument of belongsToMany() (the part after a database name and a dot, with `qualified`, also
+     * when the database is made at run time and the table after it is literal), or
+     * from Laravel's convention when there is none (the two class names in snake case, sorted, with
+     * `convention`); `model` when the argument is a class, whose table it is; `unknown` when it is
+     * made at run time. For morphToMany() the third argument, or the plural of the second.
+     *
+     * @param  array<Node\Arg|Node\VariadicPlaceholder>  $args
+     * @return array<string,mixed>|null null for a relation with no pivot
+     */
+    private function pivotOf(string $kind, array $args, string $target): ?array
+    {
+        $at = function (int $i) use ($args): ?Node\Expr {
+            $value = isset($args[$i]) && $args[$i] instanceof Node\Arg && $args[$i]->name === null ? $args[$i]->value : null;
+
+            return $value instanceof Node\Expr\Variable ? $this->assignedOnce($value) ?? $value : $value;
+        };
+        if ($kind === 'morphtomany') {
+            $table = $at(2) ?? $at(1);
+            if ($at(2) === null && $table instanceof Node\Scalar\String_) {
+                return ['table' => Str::plural($table->value), 'convention' => true];
+            }
+        } elseif ($kind === 'belongstomany') {
+            $table = $at(1);
+            if ($table === null || ($table instanceof Node\Expr\ConstFetch && strtolower($table->name->toString()) === 'null')) {
+                $class = end($this->stack);
+                $segments = [Str::snake(class_basename($target)), Str::snake(class_basename($class->fqcn))];
+                sort($segments);
+
+                return ['table' => strtolower(implode('_', $segments)), 'convention' => true];
+            }
+        } else {
+            return null;
+        }
+        if ($table instanceof Node\Scalar\String_) {
+            $dot = strrpos($table->value, '.');
+
+            return $dot === false ? ['table' => $table->value] : ['table' => substr($table->value, $dot + 1), 'qualified' => true];
+        }
+        // A database made at run time before a literal table (`$database.'.users_roles'`).
+        $tail = '';
+        while ($table instanceof Node\Expr\BinaryOp\Concat && $table->right instanceof Node\Scalar\String_) {
+            $tail = $table->right->value.$tail;
+            $table = $table->left;
+        }
+        $dot = strrpos($tail, '.');
+        if ($dot !== false && $dot < strlen($tail) - 1) {
+            return ['table' => substr($tail, $dot + 1), 'qualified' => true];
+        }
+        if ($table instanceof Node\Expr\ClassConstFetch && $table->class instanceof Node\Name
+            && $table->name instanceof Node\Identifier && strtolower($table->name->toString()) === 'class') {
+            return ['model' => $this->resolveName($table->class)];
+        }
+
+        return ['unknown' => true];
+    }
+
+    /** What a local variable of the method being read holds, when it is assigned once. */
+    private function assignedOnce(Node\Expr\Variable $variable): ?Node\Expr
+    {
+        if (! is_string($variable->name)) {
+            return null;
+        }
+        $values = [];
+        foreach ((new NodeFinder)->findInstanceOf($this->methodStmts, Node\Expr\Assign::class) as $assign) {
+            if ($assign->var instanceof Node\Expr\Variable && $assign->var->name === $variable->name) {
+                $values[] = $assign->expr;
+            }
+        }
+
+        return count($values) === 1 ? $values[0] : null;
     }
 
     private function visitConstant(Node\Stmt\ClassConst|Node\Stmt\EnumCase $node): void

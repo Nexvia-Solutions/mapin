@@ -113,6 +113,8 @@ final class RouteEffects
 
     private \PDOStatement $relationMethod;
 
+    private \PDOStatement $mappedTable;
+
     /** @var array<string, array<string,mixed>|null> class key => its meta */
     private array $classMeta = [];
 
@@ -151,6 +153,9 @@ final class RouteEffects
              WHERE e.type = 'hooks' AND e.to_id = ? ORDER BY e.line, f.key",
         );
         $this->modelEvents = $this->pdo->prepare("SELECT t.key, e.meta FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'dispatches' AND e.from_id = ? ORDER BY t.key");
+        $this->mappedTable = $this->pdo->prepare(
+            "SELECT t.name FROM edges e JOIN nodes c ON c.id = e.from_id JOIN nodes t ON t.id = e.to_id WHERE e.type = 'maps_table' AND c.key = ? LIMIT 1",
+        );
         $this->relationMethod = $this->pdo->prepare(
             "SELECT t.key, t.meta FROM edges e JOIN nodes t ON t.id = e.to_id
              WHERE e.from_id = ? AND e.line = ? AND e.type = 'calls' AND t.type = 'method' AND json_extract(t.meta, '$.return') LIKE 'relation<%'",
@@ -563,7 +568,21 @@ final class RouteEffects
         if ($edge['type'] === 'touches_table') {
             $op = (string) ($meta['op'] ?? 'query');
 
-            return in_array(strtolower($op), ['query', 'create', 'table', 'drop', 'rename'], true) ? [] : [['tables', substr($target, 6)."\0".strtolower($op), ['table' => substr($target, 6), 'op' => $op, ...$at]]];
+            if (in_array(strtolower($op), ['query', 'create', 'table', 'drop', 'rename'], true)) {
+                return [];
+            }
+            $table = substr($target, 6);
+            // A table on a named connection is another table than the default one of that name.
+            $connection = is_string($meta['connection'] ?? null) ? $meta['connection'] : null;
+
+            return [['tables', $table."\0".strtolower($op)."\0".($connection ?? (isset($meta['connection_unknown']) ? '?' : '')), array_filter([
+                'table' => $table,
+                'op' => $op,
+                'connection' => $connection,
+                'connection_unknown' => isset($meta['connection_unknown']) ? true : null,
+                'columns' => isset($meta['columns']) && $meta['columns'] !== [] ? array_values((array) $meta['columns']) : null,
+                'columns_unknown' => isset($meta['columns_unknown']) ? true : null,
+            ], static fn ($v): bool => $v !== null) + $at]];
         }
         if ($edge['type'] === 'dispatches') {
             return $this->dispatched($target, $at);
@@ -598,6 +617,8 @@ final class RouteEffects
         $on = is_string($meta['on'] ?? null) ? $meta['on'] : null;
         $via = (array) ($meta['via'] ?? []);
         $columns = (array) ($meta['columns'] ?? []);
+        $pivotColumns = (array) ($meta['pivot_columns'] ?? []);
+        $pivotUnknown = (array) ($meta['pivot_columns_unknown'] ?? []);
         // A graph built before `via` only knows the line: a query start on it, or a builder receiver.
         $lineIsQuery = $on === 'builder' || array_intersect(array_map('strtolower', $members), self::QUERY_STARTS) !== [];
         $quiet = in_array('quiet', array_column($when, 'kind'), true);
@@ -634,6 +655,13 @@ final class RouteEffects
                 'mass' => $mass ? true : null,
                 'quiet' => ! $mass && ! $pivot && $events === [] && ($quiet || str_ends_with(strtolower($write), 'quietly')) ? true : null,
                 'columns' => isset($columns[$write]) && $columns[$write] !== [] ? array_values((array) $columns[$write]) : null,
+                // The rows that join the two models: their table, the other model and the columns named.
+                ...($pivot && $relation !== null && $relation['pivot'] !== null ? [
+                    'related' => $class,
+                    ...$this->pivotTable($relation['pivot']),
+                    'pivot_columns' => isset($pivotColumns[$write]) && $pivotColumns[$write] !== [] ? array_values((array) $pivotColumns[$write]) : null,
+                    'pivot_columns_unknown' => isset($pivotUnknown[$write]) ? true : null,
+                ] : []),
                 ...$at,
             ], static fn ($v): bool => $v !== null);
             $effect['when'] = $at['when'];
@@ -878,7 +906,7 @@ final class RouteEffects
      * The relation a write on line `$line` goes through: the call on that line to a relation
      * method of a model (`$order->items()->create()`).
      *
-     * @return array{owner: string, method: string}|null
+     * @return array{owner: string, method: string, pivot: array<string,mixed>|null}|null
      */
     private function relationAt(int $fromId, int $line): ?array
     {
@@ -887,8 +915,50 @@ final class RouteEffects
         if ($row === false || ! preg_match('/^method:(.+)::([^:]+)$/', (string) $row['key'], $m)) {
             return null;
         }
+        $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
 
-        return ['owner' => $m[1], 'method' => $m[2]];
+        return ['owner' => $m[1], 'method' => $m[2], 'pivot' => is_array($meta['pivot'] ?? null) ? $meta['pivot'] : null];
+    }
+
+    /**
+     * What a pivot write says of its pivot: `pivot_table`, from the relation (a class given as the
+     * table is read through the table it maps; `pivot_qualified` when a database name goes before
+     * it), or `pivot_table_unknown`. Nothing from a graph built before the pivot was kept.
+     *
+     * @param  array<string,mixed>|null  $pivot
+     * @return array<string, string|true>
+     */
+    private function pivotTable(?array $pivot): array
+    {
+        if ($pivot === null) {
+            return [];
+        }
+        if (is_string($pivot['table'] ?? null)) {
+            return ['pivot_table' => $pivot['table'], ...(isset($pivot['qualified']) ? ['pivot_qualified' => true] : [])];
+        }
+        if (is_string($pivot['model'] ?? null)) {
+            $this->mappedTable->execute(['class:'.$pivot['model']]);
+            $table = $this->mappedTable->fetchColumn();
+            if (is_string($table)) {
+                return ['pivot_table' => $table, 'pivot_model' => $pivot['model']];
+            }
+        }
+
+        return ['pivot_table_unknown' => true];
+    }
+
+    /**
+     * The connection of a table write or group, for a line of text: nothing on the default one.
+     *
+     * @param  array<string,mixed>  $row
+     */
+    public static function describeConnection(array $row): string
+    {
+        return match (true) {
+            isset($row['connection_unknown']) => ' on a connection made at run time',
+            isset($row['connection']) => ' on '.$row['connection'],
+            default => '',
+        };
     }
 
     /**
@@ -918,6 +988,10 @@ final class RouteEffects
         }
         if ($columns !== []) {
             $found[$kind][$group]['columns'] = $columns;
+        }
+        // A table write some place names with columns made at run time keeps saying so.
+        if (isset($existing['columns_unknown']) || isset($effect['columns_unknown'])) {
+            $found[$kind][$group]['columns_unknown'] = true;
         }
     }
 
