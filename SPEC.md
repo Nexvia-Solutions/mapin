@@ -1759,25 +1759,41 @@ or a view that names its route, and that step stays in `path` (`asks GET /x`). A
 JavaScript file requests, with no screen found for that file, is a limit `script_screen_unknown`
 with the files.
 
-Each group: `model` or `table`, `ops`, `by`, `columns` (what the journey writes of it that a
-screen can show), `screens` (how many), `shown` (`screen`, `route`, `why`, `hops`, `path`), `more`
-(up to 15 screens past the cap, by name), `left_out` (the rest, counted by module: the module the
-screen belongs to, else its controller's folder), `not_screens` (what reads the model without
-reaching a screen in `read_depth` calls, by what it reaches: a `command`, a `job`, a `listener`,
-another `route`, or nothing, `service`), and `limits`.
+Each group: `model` or `table`, `ops`, `by`, `columns` (the distinctive columns the journey
+writes of it, those that tell a screen apart), `screens` (how many), `shown` (`screen`, `route`,
+`why`, `hops`, `path`), `more` (up to 30 screens past the cap, by name), `left_out` (the rest,
+counted by module: the module the screen belongs to, else its controller's folder), `not_screens`
+(what reads the model without reaching a screen in `read_depth` calls, by what it reaches: a
+`command`, a `job`, a `listener`, another `route`, or nothing, `service`), and `limits`
+(`columns_without_fillable` for a model with no `$fillable`, `columns_from_graph` with `file`
+`changed` or `missing` for one whose file changed since the build or is gone). The journey says
+how the columns were counted in `distinctive`: the cut (`at_most`), how many `models`, and how many
+of them had no `$fillable` (`without_fillable`) or were read from the graph alone (`from_graph`).
 
-The order: the screen the journey leads to (`redirect`), then those that show a column the journey
-writes, then fewer calls between the handler and the read, then the start's module (the
-controller's folder, or the route name without its last part), then the route name. Every screen
-that shows a written column is shown, past the cap too; the rest fill up to 5 per model the journey
-writes (`mapin.journey.limit`) and 3 per model only a hook, observer or listener writes
-(`mapin.journey.hook_limit`). A screen shows a column when a view it is drawn from, the handler of
-its route or the handler of the JSON it asks for reads it off an object or an array
-(`$bin->check_date`, `$row['check_date']`, `data.check_date`) or names it to a call that takes values
-out (`->sum('stock_level')`, `->get(['name', 'gross_weight'])`). The name of a form field
-(`name="check_note"`, `old('check_note')`) is not showing it. Only columns of two words or more
-count: one of a single word (`status`, `title`) is in too many views that show something else, one
-that names another row (`*_id`) shows that row, and the timestamps every table has say nothing.
+The order: the screen the journey leads to (`redirect`), then those that show more distinctive
+columns the journey writes, then fewer calls between the handler and the read, a direct read before
+one through a relation, then the start's module (the controller's folder, or the route name without
+its last part), then the route name. The screen the journey leads to is always shown; the rest fill
+up to 5 per model the journey writes (`mapin.journey.limit`) and 3 per model only a hook, observer
+or listener writes (`mapin.journey.hook_limit`); past that, only those that show a distinctive
+column, up to 20 screens per model in all (`mapin.journey.column_limit`). The next 30 are listed by
+name (`mapin.journey.more_names`) and the rest counted. A screen shows a column when a view it is
+drawn from, the handler of its route or the handler of the JSON it asks for reads it off an object
+or an array (`$bin->check_date`, `$row['check_date']`, `data.check_date`) or names it to a call that
+takes values out (`->sum('stock_level')`, `->get(['name', 'gross_weight'])`). The name of a form
+field (`name="check_note"`, `old('check_note')`) is not showing it.
+
+A column is distinctive when few models have one with that name, and how few comes from the
+application: for each column name, how many of its models have it, ordered, and the cut is the name
+at the 90th percentile. A name every model has (the timestamps, in a small application) is left out
+of that count and is never distinctive. A model's columns are its `$fillable`, read from its file
+when the journey runs, the casts and docblock properties the graph keeps, the keys of a `casts()`
+method, `created_at` and `updated_at` unless `$timestamps = false`, and `deleted_at` with
+SoftDeletes. A model with no `$fillable` (one with `$guarded`) has only its casts and docblock: a
+column it writes that is in no list counts as one no other model has, so its screens do not fall
+behind for it, and its group says so. A model whose file changed since the build or is gone is read
+from what the graph keeps, and says so too. A column that names another row (`*_id`) shows that row
+and does not count: that is the one rule by name.
 
 No screen in a group means none found in `read_depth` calls, never that the model is not seen:
 the text summary says "found no screen within 3 calls".
@@ -1790,7 +1806,20 @@ has; a hook that writes from three places under three conditions, three rows; th
 and the job an observer dispatches, and those a hook's own write wakes; and, for each model, the
 screen the journey lands on, those that show what was written and the one that asks for a JSON
 route. About 5 s for the whole answer on that graph, 6 MB more than `effects` for the same route,
-the same answer twice. The order, the cap and the column rule were set on that measurement.
+the same answer twice. The first order and cap were set on that measurement.
+
+The column rule, the order and the caps as they are now were set on three journeys of the same
+application written by hand (78 screen and model pairs), choosing between rules on half of the
+pairs and checking on the other half. Of the 70 pairs the rule before found, 69 are still found (57
+shown, 12 by name) and one more is only counted by module; 3 the rule before missed are found. It
+was checked afterwards on two more journeys, written by hand and sealed before it ran on them (63
+pairs): 38 shown, 11 by name and 14 not found, against 42, 5 and 16 with the rule before; two pairs
+it found are only counted by module now. On both sets, 121 pairs found against 117, 3 of them
+lost, but 96 shown in full against 102: the rule trades detail for coverage. A list of the model
+written (the index of what the journey creates) can fall to the names behind detail screens that
+show more of its columns.
+Reading the `$fillable` of the 383 models takes about 30 ms per journey once the files are in the
+disk cache, about 400 ms when they are not; the graph alone, about 10 ms.
 
 **Limits.** A relation is matched by its name, not by the type of what it is read off: a column or
 another model's relation with the same name (`$line->details` when `details` is also a relation

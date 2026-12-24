@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class Shelf extends Model
 {
-    protected $fillable = ['name', 'stock_level'];
+    protected $fillable = ['name', 'stock_level', 'status'];
 
     public function restock(float $amount): void
     {

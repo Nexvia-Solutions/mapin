@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Crate extends Model
 {
-    protected $fillable = ['label', 'shelf_id', 'quantity'];
+    protected $fillable = ['label', 'shelf_id', 'quantity', 'status'];
 
     public function shelf(): BelongsTo
     {

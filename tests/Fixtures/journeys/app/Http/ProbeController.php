@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use JourneyFixture\Models\Bin;
 use JourneyFixture\Models\Crate;
 use JourneyFixture\Models\Move;
+use JourneyFixture\Models\Stamp;
 use JourneyFixture\Services\Logbook;
 
 /** Handlers that each make one journey answer hard to get right. */
@@ -109,5 +110,14 @@ class ProbeController
     private function refill(Bin $bin, float $amount): void
     {
         app(Logbook::class)->record($bin, $amount, 'refill');
+    }
+
+    // Stamp has no $fillable: its columns are only its casts, and a column only it writes still tells
+    // a screen apart.
+    public function stamp(Request $request, $id)
+    {
+        Stamp::create(['bin_id' => $id, 'stamp_code' => $request->input('code'), 'stamped_at' => now()]);
+
+        return back();
     }
 }

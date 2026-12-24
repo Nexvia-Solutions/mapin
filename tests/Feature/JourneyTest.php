@@ -9,6 +9,7 @@ use JourneyFixture\Http\BinController;
 use JourneyFixture\Http\ProbeController;
 use JourneyFixture\Http\ReportController;
 use JourneyFixture\Http\ShelfController;
+use JourneyFixture\Http\StampController;
 
 /*
  * Journeys (SPEC.md section 4.11): what a click writes, what that wakes, where the user lands, and
@@ -40,6 +41,10 @@ beforeEach(function () {
     Route::get('/reports/counts', [ReportController::class, 'counts'])->name('reports.counts');
     Route::get('/reports/labels', [ReportController::class, 'labels'])->name('reports.labels');
     Route::get('/reports/stock', [ReportController::class, 'stock'])->name('reports.stock');
+    Route::post('/probe/stamp/{id}', [ProbeController::class, 'stamp'])->name('probe.stamp');
+    Route::get('/stamps', [StampController::class, 'index'])->name('stamps.index');
+    Route::get('/stamps/dates', [StampController::class, 'dates'])->name('stamps.dates');
+    Route::get('/stamps/count', [StampController::class, 'count'])->name('stamps.count');
 
     Artisan::call('mapin:build', ['--full' => true]);
 });
@@ -130,7 +135,7 @@ it('names what each trigger writes and the trigger a job runs inside', function 
     ]);
 });
 
-it('finds the screens that show what was saved, the landing first and those naming a written column next', function () {
+it('finds the screens that show what was saved: the landing, then those naming more distinctive written columns, then fewer calls', function () {
     $bin = seenGroup(journeyOf('bins.check')['result'], 'Bin');
 
     expect($bin['screens'])->toBe(10)
@@ -138,14 +143,15 @@ it('finds the screens that show what was saved, the landing first and those nami
         ->and($bin['columns'])->toBe(['gross_weight', 'check_note', 'check_date'])
         ->and(array_map(static fn (array $s): array => [$s['screen'], $s['why'], $s['hops']], $bin['shown']))->toBe([
             ['screen:bins.show', ['redirect', 'shows check_date'], 0],
+            // Two distinctive columns go before one, a call further down or not.
+            ['screen:reports.daily', ['shows gross_weight, check_note'], 1],
             ['screen:bins.index', ['shows gross_weight'], 0],
             // The JSON it asks for takes the column out: get(['name', 'gross_weight']).
             ['screen:dashboard', ['shows gross_weight', 'asks GET /bins/summary'], 0],
-            ['screen:reports.daily', ['shows gross_weight'], 1],
             ['screen:bins.check-form', ['start'], 0],
         ])
-        ->and($bin['shown'][3]['path'])->toBe(['GET /reports/daily', 'ReportController::daily', 'BinReport::rows', 'Bin (builder) get, whereDate'])
-        ->and($bin['shown'][2]['path'])->toBe(['GET /dashboard', 'asks GET /bins/summary', 'BinController::summary', 'Bin (builder) get, where']);
+        ->and($bin['shown'][1]['path'])->toBe(['GET /reports/daily', 'ReportController::daily', 'BinReport::rows', 'Bin (builder) get, whereDate'])
+        ->and($bin['shown'][3]['path'])->toBe(['GET /dashboard', 'asks GET /bins/summary', 'BinController::summary', 'Bin (builder) get, where']);
 });
 
 it('counts what reads the model without reaching a screen, and a read too many calls away', function () {
@@ -162,21 +168,61 @@ it('counts what reads the model without reaching a screen, and a read too many c
         ->and($deeper['not_screens'])->toBe(['reads' => 5, 'command' => 1, 'route' => 4]);
 });
 
-it('shows every screen naming a written column past the cap, and lists the rest by name', function () {
+it('shows the screens naming a distinctive written column past the cap, and lists the rest by name', function () {
     $bin = seenGroup(journeyOf('bins.check', ['--limit' => 1])['result'], 'Bin');
 
-    expect(array_column($bin['shown'], 'screen'))->toBe(['screen:bins.show', 'screen:bins.index', 'screen:dashboard', 'screen:reports.daily'])
+    expect(array_column($bin['shown'], 'screen'))->toBe(['screen:bins.show', 'screen:reports.daily', 'screen:bins.index', 'screen:dashboard'])
         ->and($bin['more'])->toBe(['screen:bins.check-form', 'screen:bins.redo', 'screen:reports.counts', 'screen:reports.labels', 'screen:reports.moves', 'screen:reports.stock'])
         ->and($bin)->not->toHaveKey('left_out');
 });
 
-it('does not count a column the screen only asks for in a form field, nor a one-word column', function () {
-    $bin = seenGroup(journeyOf('bins.check')['result'], 'Bin');
+it('does not count a column the screen only asks for in a form field, nor one most models have', function () {
+    $journey = journeyOf('bins.check')['result'];
+    $bin = seenGroup($journey, 'Bin');
     $checkForm = array_values(array_filter($bin['shown'], static fn (array $s): bool => $s['screen'] === 'screen:bins.check-form'))[0];
 
-    // check.blade.php has name="check_note" and old('check_note'); status is in many views.
+    // check.blade.php has name="check_note" and old('check_note'). Four of the six models have
+    // status; the cut, from how many models have each column of the fixture, is three.
     expect($checkForm['why'])->toBe(['start'])
-        ->and($bin['columns'])->not->toContain('status');
+        ->and($bin['columns'])->toBe(['gross_weight', 'check_note', 'check_date'])
+        ->and($journey['distinctive'])->toBe(['at_most' => 3, 'models' => 6, 'without_fillable' => 1, 'from_graph' => 0]);
+});
+
+it('stops at the total per model and lists by name as many as configured, both from mapin.journey', function () {
+    config(['mapin.journey.column_limit' => 2, 'mapin.journey.more_names' => 1]);
+    $bin = seenGroup(journeyOf('bins.check', ['--limit' => 1])['result'], 'Bin');
+
+    // The landing always; then one more that names a distinctive column, up to two; then one by name.
+    expect(array_column($bin['shown'], 'screen'))->toBe(['screen:bins.show', 'screen:reports.daily'])
+        ->and($bin['more'])->toBe(['screen:bins.index'])
+        ->and($bin['left_out']['total'])->toBe($bin['screens'] - 3);
+});
+
+it('takes the casts of a model with no $fillable as its columns, says so, and still shows what only it has', function () {
+    $stamp = seenGroup(journeyOf('probe.stamp', ['--limit' => 0])['result'], 'Stamp');
+
+    // stamped_at is a cast; stamp_code is in no model's list, so no other model has it either.
+    expect($stamp['columns'])->toBe(['stamp_code', 'stamped_at'])
+        ->and(array_map(static fn (array $s): array => [$s['screen'], $s['why']], $stamp['shown']))->toBe([
+            ['screen:stamps.dates', ['shows stamped_at']],
+            ['screen:stamps.index', ['shows stamp_code']],
+        ])
+        ->and($stamp['more'])->toBe(['screen:stamps.count'])
+        ->and($stamp['limits'])->toBe([['kind' => 'columns_without_fillable', 'model' => 'JourneyFixture\Models\Stamp']]);
+});
+
+it('goes on with what the graph keeps for a model whose file changed since the build or is gone, and says so', function () {
+    File::append($this->app->basePath('app/JourneyFixture/Models/Bin.php'), "\n// edited after the build\n");
+    File::delete($this->app->basePath('app/JourneyFixture/Models/Shelf.php'));
+    $journey = journeyOf('bins.check')['result'];
+
+    expect(seenGroup($journey, 'Bin')['limits'])->toBe([['kind' => 'columns_from_graph', 'model' => 'JourneyFixture\Models\Bin', 'file' => 'changed']])
+        ->and(seenGroup($journey, 'Shelf')['limits'])->toBe([['kind' => 'columns_from_graph', 'model' => 'JourneyFixture\Models\Shelf', 'file' => 'missing']])
+        ->and($journey['distinctive']['from_graph'])->toBe(2)
+        // Bin's columns are in no list now, so no other model has them: they still count. So does
+        // status, which only two of the models still list.
+        ->and(seenGroup($journey, 'Bin')['columns'])->toBe(['gross_weight', 'check_note', 'check_date', 'status'])
+        ->and(array_column(seenGroup($journey, 'Bin')['shown'], 'screen'))->toContain('screen:reports.daily', 'screen:bins.index');
 });
 
 it('finds the screen of a model only a hook writes', function () {
@@ -275,9 +321,9 @@ it('keeps every way into a shared service, also those past the first method two 
 
     // adjust() twice and refill() once: three moves, each with its own condition and nothing else.
     expect(array_map(static fn (array $w): array => [$w['from'], conditionsOf($w)], $moves))->toBe([
-        [['ProbeController::three:19', 'ProbeController::adjust:106'], ["if \$request->boolean('first')"]],
-        [['ProbeController::three:22', 'ProbeController::adjust:106'], ["if \$request->boolean('second')"]],
-        [['ProbeController::refill:111'], ["if \$request->boolean('refill')"]],
+        [['ProbeController::three:20', 'ProbeController::adjust:107'], ["if \$request->boolean('first')"]],
+        [['ProbeController::three:23', 'ProbeController::adjust:107'], ["if \$request->boolean('second')"]],
+        [['ProbeController::refill:112'], ["if \$request->boolean('refill')"]],
     ])
         ->and($byWhat['JourneyFixture\Models\Trail']['ways'])->toBe(3)
         ->and($byWhat['JourneyFixture\Models\Shelf']['ways'])->toBe(3)

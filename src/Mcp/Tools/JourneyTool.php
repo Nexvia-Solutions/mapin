@@ -49,6 +49,8 @@ final class JourneyTool implements ToolSpec
             $limit,
             $config('mapin.journey.hook_limit', Journey::HOOK_LIMIT),
             $readDepth,
+            $config('mapin.journey.column_limit', Journey::COLUMN_LIMIT),
+            $config('mapin.journey.more_names', Journey::MORE_NAMES),
         ));
     }
 }

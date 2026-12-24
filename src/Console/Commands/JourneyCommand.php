@@ -97,9 +97,24 @@ final class JourneyCommand extends Command
             }
         }
         $this->line('Seen in:');
+        if (isset($r['distinctive'])) {
+            $d = $r['distinctive'];
+            $apart = array_filter([
+                $d['without_fillable'] > 0 ? "{$d['without_fillable']} with no \$fillable, only casts and docblock" : null,
+                $d['from_graph'] > 0 ? "{$d['from_graph']} whose file changed since the build or is gone, only what the graph keeps" : null,
+            ]);
+            $this->line("  a written column tells a screen apart when at most {$d['at_most']} of the {$d['models']} models have it".($apart === [] ? '' : ' ('.implode('; ', $apart).')'));
+        }
         foreach ($r['seen_in'] as $group) {
             $what = $group['model'] ?? $group['table'];
             $this->line("  {$what} (".implode(', ', $group['ops']).")   {$group['screens']} screens");
+            foreach ($group['limits'] ?? [] as $limit) {
+                if ($limit['kind'] === 'columns_without_fillable') {
+                    $this->line('    it has no $fillable: its columns are its casts and docblock');
+                } elseif ($limit['kind'] === 'columns_from_graph') {
+                    $this->line('    its file '.($limit['file'] === 'missing' ? 'is gone' : 'changed since the build').': its columns are what the graph keeps');
+                }
+            }
             if ($group['shown'] === []) {
                 $this->line("    found no screen within {$r['read_depth']} calls");
             }

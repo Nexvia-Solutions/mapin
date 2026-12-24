@@ -18,16 +18,18 @@ use Mapin\Store\SqliteStore;
  * it, a collection of it, or a query on its table) in `readDepth` calls or fewer, or when one of the
  * views it is drawn from does. A GET that is no screen (JSON, mostly) goes up to the screens that
  * ask for it: a button that sends it, or a view that names its route. The screens are ordered by:
- * the one the journey leads to, those that show a column the journey writes (the view or the
- * handler names it), fewer calls between the handler and the read, the start's module, and the
- * route name. Every one past the cap is counted; what reads the model without reaching a screen is
+ * the one the journey leads to, those that show more distinctive columns the journey writes (the
+ * view or the handler names them; a column is distinctive when few models have one with that name),
+ * fewer calls between the handler and the read, the start's module, and the route name. Past the
+ * cap only those that show a distinctive column are shown, up to a total per model; the next ones
+ * are listed by name and the rest counted. What reads the model without reaching a screen is
  * counted apart by what it is (a command, a job, a listener, a route that is no screen, or a
  * service that nothing reaches in `readDepth` calls). Nothing is left out without being counted.
  *
- * It reads the graph, and the views and handlers of the screens it found only to tell whether they
- * name a column. A relation read as a property (`$bin->moves`) is seen only when the code
- * goes on with the collection it gives (`->sum()`, `->where()`); one a view reads off a variable
- * the controller passes is not.
+ * It reads the graph, the views and handlers of the screens it found only to tell whether they
+ * name a column, and the files of the models for their `$fillable`. A relation read as a property
+ * (`$bin->moves`) is seen only when the code goes on with the collection it gives (`->sum()`,
+ * `->where()`); one a view reads off a variable the controller passes is not.
  */
 final class Journey
 {
@@ -40,8 +42,17 @@ final class Journey
     /** How many calls away from a GET handler a read still counts (mapin.journey.read_depth). */
     public const READ_DEPTH = 3;
 
-    /** Screens past the cap listed by name, before the rest is only counted. */
-    private const MORE_NAMES = 15;
+    /** Screens shown per model at most, counting those past the cap that show a distinctive column (mapin.journey.column_limit). */
+    public const COLUMN_LIMIT = 20;
+
+    /** Screens past the cap listed by name, before the rest is only counted (mapin.journey.more_names). */
+    public const MORE_NAMES = 30;
+
+    /**
+     * A column is distinctive when no more models have one with its name than the name at this
+     * percentile, with the names of the application ordered by how many models have each.
+     */
+    private const DISTINCTIVE_PERCENTILE = 90;
 
     /**
      * How many calls between a screen and the read of a model it reads another one through. The
@@ -49,9 +60,6 @@ final class Journey
      * screens and a few more that were not, and took longer.
      */
     private const RELATION_DEPTH = 0;
-
-    /** Columns every table has: they say nothing about what a screen shows. */
-    private const PLAIN_COLUMNS = ['created_at', 'updated_at', 'deleted_at'];
 
     /**
      * Calls on a model that read none of its rows: registering an observer or a hook, declaring a
@@ -104,6 +112,12 @@ final class Journey
     /** @var array<int, array<int, array{screen: string, route: string, name: string, handler: string, views: string[]}>> route id => screens asking for it */
     private array $asking = [];
 
+    /** @var array<string, array{columns: array<string, true>, from: string}> model => the columns it declares and where they were read */
+    private array $modelColumns = [];
+
+    /** @var array{models: array<string, int>, count: int, at_most: int, without_fillable: int, from_graph: int}|null */
+    private ?array $distinctive = null;
+
     public function __construct(
         private readonly SqliteStore $store,
         private readonly string $projectRoot,
@@ -112,6 +126,8 @@ final class Journey
         private readonly int $limit = self::LIMIT,
         private readonly int $hookLimit = self::HOOK_LIMIT,
         private readonly int $readDepth = self::READ_DEPTH,
+        private readonly int $columnLimit = self::COLUMN_LIMIT,
+        private readonly int $moreNames = self::MORE_NAMES,
     ) {
         $this->pdo = $store->pdo();
         $this->byKey = $this->pdo->prepare('SELECT id, key, type, name, file_id, line, meta FROM nodes WHERE key = ?');
@@ -255,17 +271,24 @@ final class Journey
             }
         }
         $startModule = $this->moduleOf((string) ($effects['handler'] ?? ''), (string) ($effects['name'] ?? ''));
+        $seenIn = $this->seenIn($writes, $landing, $start['screen'] ?? null, $startModule);
 
-        return [
+        return array_filter([
             ...$base,
             'handler' => $effects['handler'],
             'reached' => $effects['reached'],
             'outcomes' => $outcomes,
             'writes' => $writes,
             'triggers' => $triggers,
-            'seen_in' => $this->seenIn($writes, $landing, $start['screen'] ?? null, $startModule),
+            'seen_in' => $seenIn,
+            'distinctive' => $this->distinctive === null ? null : [
+                'at_most' => $this->distinctive['at_most'],
+                'models' => $this->distinctive['count'],
+                'without_fillable' => $this->distinctive['without_fillable'],
+                'from_graph' => $this->distinctive['from_graph'],
+            ],
             'limits' => $effects['limits'],
-        ];
+        ], static fn ($v): bool => $v !== null);
     }
 
     /**
@@ -593,7 +616,8 @@ final class Journey
         $out = [];
         foreach ($groups as $group) {
             $own = isset($group['by']['handler']);
-            $columns = array_values(array_filter(array_keys($group['columns']), static fn (string $c): bool => self::telling($c)));
+            // A column that names another row (`*_id`) shows that row, not this one.
+            $columns = array_values(array_filter(array_keys($group['columns']), static fn (string $c): bool => ! str_ends_with($c, '_id')));
             $out[] = $this->group($group['what'], $group['table'], array_keys($group['ops']), $own ? 'handler' : (string) array_key_first($group['by']), $columns, $landing, $startScreen, $startModule, $own ? $this->limit : $this->hookLimit);
         }
 
@@ -604,14 +628,24 @@ final class Journey
      * Where one model (or table) is seen.
      *
      * @param  string[]  $ops
-     * @param  string[]  $columns  what the journey writes of it that a screen can show
+     * @param  string[]  $written  what the journey writes of it, but the keys of other rows
      * @param  array<string, true>  $landing
      * @return array<string,mixed>
      */
-    private function group(string $what, bool $isTable, array $ops, string $by, array $columns, array $landing, ?string $startScreen, string $startModule, int $limit): array
+    private function group(string $what, bool $isTable, array $ops, string $by, array $written, array $landing, ?string $startScreen, string $startModule, int $limit): array
     {
+        $distinctive = $this->distinctive();
+        $columns = array_values(array_filter($written, static fn (string $c): bool => ($distinctive['models'][$c] ?? 0) <= $distinctive['at_most']));
         $readers = $isTable ? $this->tableReaders($what) : $this->modelReaders($what);
         $limits = [];
+        if (! $isTable) {
+            $declared = $this->modelColumns($what);
+            if ($declared['from'] === 'casts') {
+                $limits['columns'] = ['kind' => 'columns_without_fillable', 'model' => $what];
+            } elseif ($declared['from'] !== 'fillable') {
+                $limits['columns'] = ['kind' => 'columns_from_graph', 'model' => $what, 'file' => $declared['from']];
+            }
+        }
         $candidates = $this->screensReading($readers, $limits);
         if (! $isTable) {
             $candidates = $this->throughRelations($what, $candidates);
@@ -635,21 +669,24 @@ final class Journey
             $candidates[$key]['why'] = $why;
             $candidates[$key]['rank'] = [
                 isset($landing[$candidate['route']]) ? 0 : 1,
-                $shown !== [] ? 0 : 1,
+                -count($shown),
                 $candidate['hops'],
                 isset($candidate['relation']) ? 1 : 0,
                 $this->moduleOf($candidate['handler'], $candidate['name']) === $startModule && $startModule !== '' ? 0 : 1,
                 $candidate['name'],
                 $candidate['screen'],
             ];
-            $candidates[$key]['flagged'] = isset($landing[$candidate['route']]) || $shown !== [];
+            $candidates[$key]['landing'] = isset($landing[$candidate['route']]);
+            $candidates[$key]['distinct'] = $shown !== [];
         }
         usort($candidates, static fn (array $a, array $b): int => $a['rank'] <=> $b['rank']);
 
+        // The landing always; then up to the cap; past it, those that show a distinctive column, up
+        // to the total per model.
         $shown = [];
         $rest = [];
         foreach ($candidates as $candidate) {
-            if ($candidate['flagged'] || count($shown) < $limit) {
+            if ($candidate['landing'] || count($shown) < $limit || ($candidate['distinct'] && count($shown) < $this->columnLimit)) {
                 $shown[] = array_filter([
                     'screen' => $candidate['screen'],
                     'route' => $candidate['route'],
@@ -661,9 +698,9 @@ final class Journey
                 $rest[] = $candidate;
             }
         }
-        $more = array_map(static fn (array $c): string => $c['screen'], array_slice($rest, 0, self::MORE_NAMES));
+        $more = array_map(static fn (array $c): string => $c['screen'], array_slice($rest, 0, $this->moreNames));
         $byModule = [];
-        foreach (array_slice($rest, self::MORE_NAMES) as $candidate) {
+        foreach (array_slice($rest, $this->moreNames) as $candidate) {
             $module = $this->screenModule($candidate);
             $byModule[$module] = ($byModule[$module] ?? 0) + 1;
         }
@@ -1517,6 +1554,104 @@ final class Journey
         return $q->fetchColumn() !== false;
     }
 
+    /**
+     * How many models have each column, and up to how many a distinctive one has: the
+     * DISTINCTIVE_PERCENTILE of the column names, by how many models have each. A name every model
+     * has (the timestamps, in a small application) is left out of that count and is never
+     * distinctive. Only the application's own models count, each with the columns modelColumns()
+     * finds.
+     *
+     * @return array{models: array<string, int>, count: int, at_most: int, without_fillable: int, from_graph: int}
+     */
+    private function distinctive(): array
+    {
+        if ($this->distinctive === null) {
+            $models = [];
+            $count = 0;
+            $withoutFillable = 0;
+            $fromGraph = 0;
+            $q = $this->pdo->query("SELECT DISTINCT n.key FROM edges e JOIN nodes n ON n.id = e.from_id WHERE e.type = 'maps_table' AND n.type = 'class' ORDER BY n.key");
+            foreach ($q !== false ? $q->fetchAll(\PDO::FETCH_COLUMN) : [] as $key) {
+                $class = substr((string) $key, 6);
+                if (($this->metaOf($class)['project'] ?? false) !== true) {
+                    continue;
+                }
+                $declared = $this->modelColumns($class);
+                $count++;
+                $withoutFillable += $declared['from'] === 'casts' ? 1 : 0;
+                $fromGraph += in_array($declared['from'], ['changed', 'missing'], true) ? 1 : 0;
+                foreach ($declared['columns'] as $column => $_) {
+                    $models[$column] = ($models[$column] ?? 0) + 1;
+                }
+            }
+            $shares = array_values(array_filter($models, static fn (int $n): bool => $n < $count));
+            sort($shares);
+            $at = $shares === [] ? 0 : $shares[intdiv(count($shares) * self::DISTINCTIVE_PERCENTILE + 99, 100) - 1];
+            $this->distinctive = ['models' => $models, 'count' => $count, 'at_most' => $at, 'without_fillable' => $withoutFillable, 'from_graph' => $fromGraph];
+        }
+
+        return $this->distinctive;
+    }
+
+    /**
+     * The columns a model declares: its `$fillable`, read from its file now, the casts and docblock
+     * properties the graph keeps, the keys of a `casts()` method, `created_at` and `updated_at`
+     * unless `$timestamps = false`, and `deleted_at` with SoftDeletes. `from` says where the list
+     * came from: `fillable`; `casts` for a model with no `$fillable` (one with `$guarded`, say),
+     * whose columns are only its casts and docblock; and `changed` or `missing` when its file
+     * changed since the build or is gone, so only what the graph keeps counts, with the timestamps.
+     *
+     * @return array{columns: array<string, true>, from: string}
+     */
+    private function modelColumns(string $class): array
+    {
+        if (! isset($this->modelColumns[$class])) {
+            $meta = $this->metaOf($class) ?? [];
+            $columns = [];
+            foreach (is_array($meta['props'] ?? null) ? $meta['props'] : [] as $name => $prop) {
+                if (in_array(is_array($prop) ? ($prop['source'] ?? null) : null, ['cast', 'docblock'], true)) {
+                    $columns[(string) $name] = true;
+                }
+            }
+            $node = $this->node('class:'.$class);
+            $file = false;
+            if ($node !== null && $node['file_id'] !== null) {
+                $q = $this->pdo->prepare('SELECT path, hash FROM files WHERE id = ?');
+                $q->execute([(int) $node['file_id']]);
+                $file = $q->fetch(\PDO::FETCH_ASSOC);
+            }
+            $full = is_array($file) ? rtrim($this->projectRoot, '/').'/'.$file['path'] : '';
+            $text = '';
+            if (! is_array($file) || ! is_file($full)) {
+                $from = 'missing';
+            } else {
+                $text = $this->read((string) $file['path']);
+                $from = in_array((string) $file['hash'], [hash('xxh128', $text), hash('sha1', $text)], true) ? 'casts' : 'changed';
+            }
+            if ($from === 'changed') {
+                $text = '';
+            }
+            if (preg_match('/\$fillable\s*=\s*\[(.*?)\]\s*;/s', $text, $m) === 1) {
+                preg_match_all('/[\'"]([A-Za-z0-9_]+)[\'"]/', $m[1], $names);
+                $columns += array_fill_keys($names[1], true);
+                $from = 'fillable';
+            }
+            if (preg_match('/function\s+casts\s*\(\s*\)[^{]*\{(.*?)\n\s*\}/s', $text, $m) === 1) {
+                preg_match_all('/[\'"]([A-Za-z0-9_]+)[\'"]\s*=>/', $m[1], $names);
+                $columns += array_fill_keys($names[1], true);
+            }
+            if (preg_match('/\$timestamps\s*=\s*false/', $text) !== 1) {
+                $columns += ['created_at' => true, 'updated_at' => true];
+            }
+            if ($this->usesTrait($class, 'Illuminate\Database\Eloquent\SoftDeletes')) {
+                $columns['deleted_at'] = true;
+            }
+            $this->modelColumns[$class] = ['columns' => $columns, 'from' => $from];
+        }
+
+        return $this->modelColumns[$class];
+    }
+
     /** @return array<string,mixed>|null */
     private function metaOf(string $class): ?array
     {
@@ -1595,17 +1730,6 @@ final class Journey
     private static function startsWith(array $list, array $prefix): bool
     {
         return array_slice($list, 0, count($prefix)) == $prefix;
-    }
-
-    /**
-     * Whether a screen naming a column says it shows this model: a name of two words or more
-     * (`check_date`, `stock_level`). One of a single word (`status`, `title`) is in too many views
-     * that show something else, one that names another row (`*_id`) shows that row, and the
-     * timestamps every table has say nothing.
-     */
-    private static function telling(string $column): bool
-    {
-        return str_contains($column, '_') && ! str_ends_with($column, '_id') && ! in_array($column, self::PLAIN_COLUMNS, true);
     }
 
     /** `Class::method` without the namespace, from a key or a class. */

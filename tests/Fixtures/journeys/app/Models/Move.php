@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class Move extends Model
 {
-    protected $fillable = ['bin_id', 'shelf_id', 'amount', 'kind'];
+    protected $fillable = ['bin_id', 'shelf_id', 'amount', 'kind', 'status'];
 
     public function bin(): BelongsTo
     {

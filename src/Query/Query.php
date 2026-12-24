@@ -491,10 +491,10 @@ final class Query
      * what was saved is seen. `$start` is a route (name, URL, "METHOD /uri" or key), an action key
      * (`action:...`) or a screen key (`screen:...`, which lists the actions that write).
      */
-    public function journey(string $start, int $depth = RouteEffects::DEPTH, ?Translations $translations = null, int $limit = Journey::LIMIT, int $hookLimit = Journey::HOOK_LIMIT, int $readDepth = Journey::READ_DEPTH): QueryResult
+    public function journey(string $start, int $depth = RouteEffects::DEPTH, ?Translations $translations = null, int $limit = Journey::LIMIT, int $hookLimit = Journey::HOOK_LIMIT, int $readDepth = Journey::READ_DEPTH, int $columnLimit = Journey::COLUMN_LIMIT, int $moreNames = Journey::MORE_NAMES): QueryResult
     {
         $start = trim($start);
-        $journey = new Journey($this->store, $this->projectRoot, max(0, $depth), $translations, max(0, $limit), max(0, $hookLimit), max(0, $readDepth));
+        $journey = new Journey($this->store, $this->projectRoot, max(0, $depth), $translations, max(0, $limit), max(0, $hookLimit), max(0, $readDepth), max(0, $columnLimit), max(0, $moreNames));
         if (str_starts_with($start, 'action:')) {
             $result = $journey->fromAction($start);
 
