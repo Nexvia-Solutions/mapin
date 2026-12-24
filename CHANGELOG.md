@@ -48,9 +48,13 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
 
 ### Changed
 
-- An HTTP call in a JS test file (`*.test.*`, `*.spec.*`, a `__tests__` folder) is no longer a
-  `requests` edge of the application. The list is `mapin.js.test_files`; an empty list reads the
-  calls of every JS file, as before. Needs one `--full` (SPEC.md section 4.7).
+- An HTTP call in a JS test file is no longer a `requests` edge of the application. Which files are
+  tests is one list, `mapin.js.test_files`, the same one that marks their nodes `test` (so callers
+  and impact leave them out): there is no second, fixed list for the mark. An entry ending in `/`
+  is a folder of exactly that name at any depth (`test/` takes `app/test/`, not `latest/` or
+  `contest/`); any other is an `fnmatch` pattern. By default `*.test.*`, `*.spec.*`, `__tests__/`,
+  `__mocks__/`, `test/`, `tests/`, `spec/` and `e2e/`; an empty list makes no file a test. Needs one
+  `--full` (SPEC.md sections 4.7 and 4.9).
 - `effects` and the skeleton's `on_save` look 5 calls away from the handler by default, not 3
   (`mapin.effects.depth`): at 3, what the hooks of a write and the services they call write was
   cut off (a cash movement's commission, a receipt's cash entry). It costs about the same time per
