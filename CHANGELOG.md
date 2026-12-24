@@ -32,8 +32,8 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   `increment()`, and for `save()` and `update()` the columns set on the same model before it in
   the method.
 - `effects` follows calls at confidence 0.7 or more, not only at 0.8: a call on a model that a
-  relation or a query returns (`$movement->account->updateBalance()`), or on a variable assigned
-  from one (`$register = Model::where(...)->first(); $register->close()`). A model's hooks and most
+  relation or a query returns (`$entry->account->stampLastEntry()`), or on a variable assigned
+  from one (`$account = Account::where(...)->first(); $account->close()`). A model's hooks and most
   of the writes a handler starts go this way. `mapin.effects.min_confidence` sets the bar.
 - `effects` says what it did not follow in `limits`: a hook, observer or listener reached again
   from inside itself (a cycle, read once), also when the cycle closes through a method read
@@ -59,7 +59,7 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   `--full` (SPEC.md sections 4.7 and 4.9).
 - `effects` and the skeleton's `on_save` look 5 calls away from the handler by default, not 3
   (`mapin.effects.depth`): at 3, what the hooks of a write and the services they call write was
-  cut off (a cash movement's commission, a receipt's cash entry). It costs about the same time per
+  cut off (the fee entry a saved entry's hook adds, for one). It costs about the same time per
   route; the answer is longer.
 - The skeleton's `on_save` keeps in `when` only the branches an effect is on, for every kind of
   effect, and counts the guards before it in `when_more_guards`: the checks every save passes
