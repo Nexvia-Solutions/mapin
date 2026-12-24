@@ -5,7 +5,7 @@ namespace JourneyFixture\Jobs;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 
-class NotifyCounter implements ShouldQueue
+class NotifyKeeper implements ShouldQueue
 {
     use Dispatchable;
 

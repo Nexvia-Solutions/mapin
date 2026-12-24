@@ -24,6 +24,6 @@ class Archive
 
     public function four()
     {
-        return Bin::where('status', 'closed')->get();
+        return Bin::where('status', 'checked')->get();
     }
 }

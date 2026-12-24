@@ -8,6 +8,6 @@ class BinReport
 {
     public function rows()
     {
-        return Bin::whereDate('closed_at', today())->get();
+        return Bin::whereDate('check_date', today())->get();
     }
 }

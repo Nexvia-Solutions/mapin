@@ -7,19 +7,19 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Bin extends Model
 {
-    protected $fillable = ['name', 'status', 'counted_total', 'closed_at', 'closing_note'];
+    protected $fillable = ['name', 'status', 'gross_weight', 'check_date', 'check_note'];
 
     public function moves(): HasMany
     {
         return $this->hasMany(Move::class);
     }
 
-    public function close(float $counted, string $note): void
+    public function check(float $gross, string $note): void
     {
-        $this->counted_total = $counted;
-        $this->closing_note = $note;
-        $this->closed_at = now();
-        $this->status = 'closed';
+        $this->gross_weight = $gross;
+        $this->check_note = $note;
+        $this->check_date = now();
+        $this->status = 'checked';
         $this->save();
     }
 }

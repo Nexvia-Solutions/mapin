@@ -1,4 +1,4 @@
-<h1>Closed today</h1>
+<h1>Checked today</h1>
 @foreach($rows as $row)
-    <p>{{ $row->name }}: {{ $row->counted_total }}</p>
+    <p>{{ $row->name }}: {{ $row->gross_weight }}</p>
 @endforeach

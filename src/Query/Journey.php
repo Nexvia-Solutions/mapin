@@ -1079,7 +1079,7 @@ final class Journey
      * The written columns a screen names: in a view it is drawn from (and what they include), in the
      * handler of its route, or in the handler of the JSON it asks for, read as a property or an array
      * key, or named to a call that takes values out (`->sum('stock_level')`, `->get(['name',
-     * 'counted_total'])`).
+     * 'gross_weight'])`).
      *
      * @param  array<string,mixed>  $candidate
      * @param  string[]  $columns
@@ -1097,8 +1097,8 @@ final class Journey
         }
         $shown = [];
         foreach ($columns as $column) {
-            // Read off an object or an array (`$bin->closed_at`, `$row['closed_at']`, `data.closed_at`),
-            // not the name of a form field the user fills in (`name="closing_note"`, `old('closing_note')`).
+            // Read off an object or an array (`$bin->check_date`, `$row['check_date']`, `data.check_date`),
+            // not the name of a form field the user fills in (`name="check_note"`, `old('check_note')`).
             if (isset($taken[$column]) || preg_match('/(?:->|\.|\[\s*[\'"])'.preg_quote($column, '/').'(?![A-Za-z0-9_])/', $text) === 1) {
                 $shown[] = $column;
             }
@@ -1341,7 +1341,7 @@ final class Journey
 
     /**
      * The module the start is in, for the order: the folder of its controller under `Controllers`
-     * (`Backend\Cash`), or the route name without its last part when the controllers are not in
+     * (`Admin\Orders`), or the route name without its last part when the controllers are not in
      * folders.
      */
     private function moduleOf(string $handler, string $routeName): string
@@ -1531,7 +1531,7 @@ final class Journey
 
     /**
      * Whether a screen naming a column says it shows this model: a name of two words or more
-     * (`closed_at`, `stock_level`). One of a single word (`status`, `title`) is in too many views
+     * (`check_date`, `stock_level`). One of a single word (`status`, `title`) is in too many views
      * that show something else, one that names another row (`*_id`) shows that row, and the
      * timestamps every table has say nothing.
      */

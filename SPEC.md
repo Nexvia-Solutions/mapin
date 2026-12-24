@@ -669,7 +669,7 @@ What the reading turned up, and where the fix belongs:
   only contains `_method` (`payment_method_id`) is not a spoofed verb.
 - **Not fixed in Mapin on purpose, because the page is wrong.** Four calls go to a URL no route
   has: a toggle that adds a segment its route does not have, a list that asks for the user's
-  receipt books under the wrong prefix and hides the 404 with a `catch`, a create call to a path
+  own records under the wrong prefix and hides the 404 with a `catch`, a create call to a path
   that was never registered, and a call in a component no screen mounts. A URL that matches nothing is not an edge, and nothing guesses the route it meant.
 - **Known limits.** 14 calls reach no route: those four, five in test files, two to a static file,
   a probe with a made-up id where the route has a parameter, and two that glue a parameter of
@@ -1728,7 +1728,7 @@ places is two effects, each with its conditions. Without the trace mode
 
 **A service reached by two ways.** The walk reads each method once, and notes every call into it.
 A write in a method the handler reaches by more than one way (`adjust()` and `refill()` both call
-`Ledger::record()`, and `adjust()` is called twice) is one row per way from the handler, every
+`Logbook::record()`, and `adjust()` is called twice) is one row per way from the handler, every
 method more than one way reaches counted, not only the first: `from` lists the calls on that way
 into such methods, `when` holds the conditions of that way down to the write and nothing from
 another way, and `via` the methods on it. Past 20 ways for one write the rest is a limit `ways`.
@@ -1768,19 +1768,19 @@ that shows a written column is shown, past the cap too; the rest fill up to 5 pe
 writes (`mapin.journey.limit`) and 3 per model only a hook, observer or listener writes
 (`mapin.journey.hook_limit`). A screen shows a column when a view it is drawn from, the handler of
 its route or the handler of the JSON it asks for reads it off an object or an array
-(`$bin->closed_at`, `$row['closed_at']`, `data.closed_at`) or names it to a call that takes values
-out (`->sum('stock_level')`, `->get(['name', 'counted_total'])`). The name of a form field
-(`name="closing_note"`, `old('closing_note')`) is not showing it. Only columns of two words or more
+(`$bin->check_date`, `$row['check_date']`, `data.check_date`) or names it to a call that takes values
+out (`->sum('stock_level')`, `->get(['name', 'gross_weight'])`). The name of a form field
+(`name="check_note"`, `old('check_note')`) is not showing it. Only columns of two words or more
 count: one of a single word (`status`, `title`) is in too many views that show something else, one
 that names another row (`*_id`) shows that row, and the timestamps every table has say nothing.
 
 No screen in a group means none found in `read_depth` calls, never that the model is not seen:
 the text summary says "found no screen within 3 calls".
 
-**Measured** on one write-heavy POST of a real application (a closing form whose handler and the
+**Measured** on one write-heavy POST of a real application (a form whose handler and the
 services it calls run to about 1,100 lines), against a journey written by hand from the code before this stage existed:
 the 9 writes of the handler and the services, each place with its condition (the three calls of a
-shared ledger service apart), and one more the hand-written journey does not name that the code
+shared service apart), and one more the hand-written journey does not name that the code
 has; a hook that writes from three places under three conditions, three rows; the hooks, observers
 and the job an observer dispatches, and those a hook's own write wakes; and, for each model, the
 screen the journey lands on, those that show what was written and the one that asks for a JSON

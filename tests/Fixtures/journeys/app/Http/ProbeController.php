@@ -6,12 +6,12 @@ use Illuminate\Http\Request;
 use JourneyFixture\Models\Bin;
 use JourneyFixture\Models\Crate;
 use JourneyFixture\Models\Move;
-use JourneyFixture\Services\Ledger;
+use JourneyFixture\Services\Logbook;
 
 /** Handlers that each make one journey answer hard to get right. */
 class ProbeController
 {
-    // adjust() entered twice and refill() once: three ways into Ledger::record.
+    // adjust() entered twice and refill() once: three ways into Logbook::record.
     public function three(Request $request, $id)
     {
         $bin = Bin::findOrFail($id);
@@ -50,7 +50,7 @@ class ProbeController
         if ($request->boolean('x')) {
             return redirect()->route('bins.index')->with('error', 'Same text.');
         }
-        Bin::findOrFail($id)->close(1, 'n');
+        Bin::findOrFail($id)->check(1, 'n');
         if ($request->boolean('y')) {
             return redirect()->route('bins.index')->with('error', 'Same text.');
         }
@@ -59,13 +59,13 @@ class ProbeController
     }
 
     // One route for the form (GET) and for what it sends (POST).
-    public function recount(Request $request, $id)
+    public function redo(Request $request, $id)
     {
         $bin = Bin::findOrFail($id);
         if ($request->isMethod('get')) {
-            return view('jr.bins.recount', compact('bin'));
+            return view('jr.bins.redo', compact('bin'));
         }
-        $bin->close((float) $request->input('counted'), 'recount');
+        $bin->check((float) $request->input('gross'), 'redo');
 
         return redirect()->route('bins.show', $bin->id);
     }
@@ -101,13 +101,13 @@ class ProbeController
         $crate->save();
     }
 
-    private function adjust(Bin $bin, float $difference): void
+    private function adjust(Bin $bin, float $loss): void
     {
-        app(Ledger::class)->record($bin, $difference, 'adjust');
+        app(Logbook::class)->record($bin, $loss, 'adjust');
     }
 
     private function refill(Bin $bin, float $amount): void
     {
-        app(Ledger::class)->record($bin, $amount, 'refill');
+        app(Logbook::class)->record($bin, $amount, 'refill');
     }
 }

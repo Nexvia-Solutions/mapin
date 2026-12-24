@@ -4,7 +4,7 @@ namespace JourneyFixture\Http;
 
 use Illuminate\Http\Request;
 use JourneyFixture\Models\Bin;
-use JourneyFixture\Services\Ledger;
+use JourneyFixture\Services\Logbook;
 
 class BinController
 {
@@ -22,40 +22,40 @@ class BinController
         return view('jr.bins.show', compact('bin'));
     }
 
-    public function closeForm($id)
+    public function checkForm($id)
     {
         $bin = Bin::findOrFail($id);
 
-        return view('jr.bins.close', compact('bin'));
+        return view('jr.bins.check', compact('bin'));
     }
 
-    public function close(Request $request, $id)
+    public function check(Request $request, $id)
     {
         $bin = Bin::findOrFail($id);
-        if ($bin->status === 'closed') {
-            return redirect()->route('bins.show', $bin->id)->with('warning', 'This bin is closed already: open the bin again to count it.');
+        if ($bin->status === 'checked') {
+            return redirect()->route('bins.show', $bin->id)->with('warning', 'This bin is checked already: open the bin again to weigh it.');
         }
         try {
-            $bin->close((float) $request->input('counted'), (string) $request->input('closing_note'));
+            $bin->check((float) $request->input('gross'), (string) $request->input('check_note'));
             if ($request->boolean('adjust')) {
-                $this->adjust($bin, (float) $request->input('difference'));
+                $this->adjust($bin, (float) $request->input('loss'));
             }
             if ($request->boolean('refill')) {
                 $this->refill($bin, (float) $request->input('refill'));
             }
         } catch (\Exception $e) {
-            return back()->with('error', 'Could not close the bin, try again: '.$e->getMessage());
+            return back()->with('error', 'Could not check the bin, try again: '.$e->getMessage());
         }
         if ($request->expectsJson()) {
-            return response()->json(['message' => 'Bin closed.']);
+            return response()->json(['message' => 'Bin checked.']);
         }
 
-        return redirect()->route('bins.show', $bin->id)->with('success', 'Bin closed.');
+        return redirect()->route('bins.show', $bin->id)->with('success', 'Bin checked.');
     }
 
     public function summary()
     {
-        return response()->json(Bin::where('status', 'open')->get(['name', 'counted_total']));
+        return response()->json(Bin::where('status', 'open')->get(['name', 'gross_weight']));
     }
 
     public function dashboard()
@@ -63,15 +63,15 @@ class BinController
         return view('jr.dashboard');
     }
 
-    private function adjust(Bin $bin, float $difference): void
+    private function adjust(Bin $bin, float $loss): void
     {
-        app(Ledger::class)->record($bin, $difference, 'adjust');
+        app(Logbook::class)->record($bin, $loss, 'adjust');
     }
 
     private function refill(Bin $bin, float $amount): void
     {
         if ($amount > 0) {
-            app(Ledger::class)->record($bin, $amount, 'refill');
+            app(Logbook::class)->record($bin, $amount, 'refill');
         }
     }
 }
