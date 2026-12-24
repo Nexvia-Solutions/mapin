@@ -5,6 +5,9 @@ All notable changes to this project are documented here. Format loosely follows
 
 ## [Unreleased]
 
+Needs one `mapin:build --full`: `via`, `columns`, `hooks`, the guards and `when_more` are written
+by the build, and a graph built before keeps reading the way it did (SPEC.md section 4.8).
+
 ### Added
 
 - The standalone host (`host/`, docs/HOST.md): runs every Mapin command, the MCP server included, on a project without booting it, from a Docker image (`host/Dockerfile`, `host/bin/mapin-docker`) or a plain `composer install -d host`. It reads nothing of the project but its files, and keeps its settings in a `mapin.json` at the project root.
@@ -17,12 +20,42 @@ All notable changes to this project are documented here. Format loosely follows
 - What a React button does: each handler is followed through the component's functions, the props a parent passed, imported functions, object methods and functions passed by name to `then`, `setTimeout` and the like, up to `handler_depth` calls (a function walked again when a later way to it is surer), to the requests the JavaScript extractor matched, with literal arguments bound to parameters and, for a parameter the callee puts in front of a URL, every path a name may hold. Each route is a `submits_to` edge with `via: script` and its `chain`; what is reached only through a state an effect watches, a custom hook, a callback given to an unknown call, or one value of several (a reassigned `let` included) is `possible: true` with `how`, listed apart in the skeleton as `possible_routes`, and an `on_save` entry reached only that way says `possible: true`. Where a handler sends the browser is `navigates_to`. A TypeScript or Vue entry, a module that does not parse and a component not found are limits of the screen; a handler not found, a URL whose prefix is never known and a call left past the depth cap are `limits` of the action.
 - A request whose URL starts with a value the file does not know (`` `${apiPrefix}/orders` ``, `provider.ordersUrl`) is kept on the file node as `js.prefixed_requests`, for a caller that knows the value. A graph built by an earlier version gets them on its JavaScript files with one `--full`.
 - Tests (`*.test.*`, `*.spec.*`, `test/`, `tests/`, `__tests__/` ...) are marked, and `callers` and `impact` leave them out unless `--include-tests` (`include_tests` over MCP) asks for them. `impact` has a `functions` group, and on a JS file it starts from what the file declares, so it lists who calls into the module and not only who imports it.
+- `effects` follows a model's hooks: `static::created(...)` and the other model events in a
+  model's `boot()` or `booted()`, a trait's `boot{Trait}()`, a parent's `booted()` (what it
+  registers with `static::`), or `Order::created(...)` anywhere. Only the lines of the hook are
+  read, not the whole method, and its closure's first parameter is the model, so what the hook
+  calls on it resolves. New `hooks` list, `hooks` edges in the graph, and the events of a
+  `$dispatchesEvents` (a `dispatches` edge from the model) with their sync listeners.
+- `effects` lists the `columns` a write names: the keys of its literal array, the column of an
+  `increment()`, and for `save()` and `update()` the columns set on the same model before it in
+  the method.
+- `effects` follows calls at confidence 0.7 or more, not only at 0.8: a call on a model that a
+  relation or a query returns (`$movement->account->updateBalance()`), or on a variable assigned
+  from one (`$register = Model::where(...)->first(); $register->close()`). A model's hooks and most
+  of the writes a handler starts go this way. `mapin.effects.min_confidence` sets the bar.
+- `effects` says what it did not follow in `limits`: a hook, observer or listener reached again
+  from inside itself (a cycle, read once), also when the cycle closes through a method read
+  before by another way (the hook calls back the service method that saved), and what the depth
+  left out.
+- `mapin:effects` without `--json` prints the hooks, each write's columns and `(quiet)`, the
+  conditions an effect lost (`(+1 branch, +2 checks not shown)`) and the limits, not only the JSON
+  does.
 
 ### Changed
 
 - An HTTP call in a JS test file (`*.test.*`, `*.spec.*`, a `__tests__` folder) is no longer a
   `requests` edge of the application. The list is `mapin.js.test_files`; an empty list reads the
   calls of every JS file, as before. Needs one `--full` (SPEC.md section 4.7).
+- `effects` and the skeleton's `on_save` look 5 calls away from the handler by default, not 3
+  (`mapin.effects.depth`): at 3, what the hooks of a write and the services they call write was
+  cut off (a cash movement's commission, a receipt's cash entry). It costs about the same time per
+  route; the answer is longer.
+- The skeleton's `on_save` keeps in `when` only the branches an effect is on, for every kind of
+  effect, and counts the guards before it in `when_more_guards`: the checks every save passes
+  doubled the section without saying when a write runs. An effect with no `when` but a count runs
+  after those checks, not always; the text outputs say `after 2 checks`, and only an effect with
+  nothing left out says `always`. The summary of `mapin:skeleton` prints the writes, redirects and
+  messages of each save route. `mapin:effects` keeps the guards (SPEC.md section 4.8).
 
 ### Fixed
 
@@ -36,6 +69,33 @@ All notable changes to this project are documented here. Format loosely follows
   (`/{slug}`) is never matched this way, and a last segment that ends like a file name
   (`/books/logo.png`) is only taken by a route that writes the extension (SPEC.md section 4.7). A graph built before gets the new
   `requests` edges with one `--full`.
+- A write fires the model's hooks and wakes its observers only when Laravel fires the event:
+  `increment()` on a model fires updating and updated, not saving or saved; a relation's
+  `update()` or `delete()`, `Order::increment()`, `insert()` and `upsert()` go through a query and
+  fire nothing; a `...Quietly()` write and anything inside `withoutEvents()` fire nothing
+  (`quiet: true`). The build records how each write's receiver was typed (`via`).
+- What runs after an `if` that always leaves (`return`, `throw`, `exit`, `abort()`, `continue`,
+  `break`) carries the negated condition instead of reading as "always": the rest of
+  `if ($transfer) { ...; return; }` runs under `else $transfer`, and after `if (! $order) return;`
+  under `if $order`, also when the `if` has an `else` that does not leave. So does what runs after
+  `abort_if($x, 403)` or `throw_if()` (`else $x`) and `abort_unless()` or `throw_unless()`
+  (`if $x`). These conditions are marked `guard: true` and are the first to go when an edge or an
+  effect has more than it shows, so the branch a write is on stays.
+- Effects are ordered, and the place kept for each is picked, by the conditions that are no guard
+  first, then how far from the handler, then the guards. Before, every condition counted the same:
+  the main write of a route behind two checks went after one inside an `if`, and a place inside an
+  `if` could be kept over one that runs whenever the checks pass.
+- An edge or a method fact with more than three conditions cut the rest without a word, and cut a
+  branch to make room. It keeps up to four branches now (a branch goes only when there are more),
+  and says what it cut apart: `when_more` is how many branches, as in 0.7 where every condition
+  was one, and `when_more_guards` how many guards. An effect's pair adds those of every edge on the
+  way, so "it may be on a branch not shown" no longer reads like "it passed more checks".
+- `push()` on a collection was listed as a write of the model; a collection has no write of its
+  own.
+- The columns of a `fill([...])` chained before a `save()` no longer pass to a later `update()` of
+  the same model, and what a closure sets on its parameter no longer shows up in another closure's
+  save with a parameter of the same name.
+- `incrementEachQuietly()` and `decrementEachQuietly()` are quiet writes.
 
 ## [0.7.1] - 2026-12-22
 

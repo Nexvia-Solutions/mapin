@@ -6,6 +6,8 @@ namespace Mapin\Query;
 
 use Mapin\Functional\Surface\Text;
 use Mapin\Functional\Translation\Translations;
+use Mapin\Resolve\ControlFlow;
+use Mapin\Resolve\EloquentWrites;
 use Mapin\Store\SqliteStore;
 
 /**
@@ -16,46 +18,54 @@ use Mapin\Store\SqliteStore;
  * from.
  *
  * It walks `calls` edges from the route's handler, `depth` hops into project methods (confidence
- * 0.8 or more, the same bar as the access analysis), plus the sync listeners of the events it
- * dispatches and the observers of the models it writes. Every effect carries the conditions it was
- * reached under: those of each call on the way and its own, outermost first (ControlFlow). No
- * condition means it runs whenever the route does, as far as a static reading can tell: an early
- * `return`, an exception thrown before it, or a loop over nothing is not seen.
+ * MIN_CONFIDENCE or more: a call on a model a relation or a query returns is followed, one only an
+ * interface or a unique member name types is not), plus the sync listeners of the events it
+ * dispatches and, for a write that fires the model's events (EloquentWrites), the model's observers,
+ * its hooks (`static::created(...)`, only the lines of the hook) and the events of its
+ * `$dispatchesEvents`. What it could not follow is said in `limits`: a hook, observer or listener
+ * reached again from inside itself (a cycle, followed once), and what the depth left out. Every
+ * effect carries the conditions it was reached under: those of each call on the way and its own,
+ * outermost first, including what an earlier `if` or `abort_if()` that leaves says (ControlFlow),
+ * and `when_more` (branches) and `when_more_guards` (guards) when some were left out, on an edge or
+ * here. No condition means it runs whenever
+ * the route does, as far as a static reading can tell: an exception thrown before it by a method it
+ * calls, or a loop over nothing, is not seen.
  *
  * It reads the graph and never the code, so it needs a graph built with this version (the `when`
  * edge meta, `members`, a table write's real `op`, and the method facts).
  */
 final class RouteEffects
 {
-    /** A callee is only followed at or above this confidence (SPEC.md 3.3), the access analysis's bar. */
-    public const MIN_CONFIDENCE = 0.8;
+    /**
+     * A callee is only followed at or above this confidence (SPEC.md 3.3; mapin.effects.min_confidence).
+     * 0.7 takes in a call on a model that a relation or a query returns, or on a variable assigned
+     * from one (`$register = CashRegister::where(...)->first(); $register->close()`), and one a
+     * docblock types: a model's hooks and most of the writes a handler starts go this way. It leaves
+     * out a call only an interface (0.6) or a unique member name (0.4) types. The access analysis
+     * keeps 0.8.
+     */
+    public const MIN_CONFIDENCE = 0.7;
 
-    /** Eloquent and query-builder methods that write. */
-    public const WRITES = [
-        'create', 'createmany', 'createquietly', 'forcecreate', 'save', 'savequietly', 'saveorfail', 'savemany', 'push',
-        'update', 'updatequietly', 'updateorfail', 'updateorcreate', 'firstorcreate', 'upsert', 'insert', 'insertgetid', 'insertorignore',
-        'delete', 'deletequietly', 'deleteorfail', 'destroy', 'forcedelete', 'forcedestroy', 'restore', 'restorequietly',
-        'increment', 'decrement', 'incrementquietly', 'decrementquietly', 'incrementeach', 'decrementeach', 'touch', 'truncate',
-        'attach', 'detach', 'sync', 'syncwithoutdetaching', 'syncwithpivotvalues', 'toggle', 'updateexistingpivot',
-        'associate', 'dissociate',
-    ];
+    /**
+     * How many calls away from the handler it looks by default (mapin.effects.depth). 5 reaches what
+     * the hooks of a write and the services they call write, at about the same time per route as 3.
+     */
+    public const DEPTH = 5;
 
-    /** Writes on the rows that join two models, not on either of them. */
-    private const PIVOT_WRITES = ['attach', 'detach', 'sync', 'syncwithoutdetaching', 'syncwithpivotvalues', 'toggle', 'updateexistingpivot'];
+    /** Eloquent and query-builder methods that write (EloquentWrites::WRITES). */
+    public const WRITES = EloquentWrites::WRITES;
 
-    /** The most conditions an effect shows, outermost first; `when_more` says how many were left out. */
+    /**
+     * The most conditions an effect shows, outermost first; `when_more` says how many branches and
+     * `when_more_guards` how many guards were left out, here and on the edges on the way. Guards go
+     * first; a branch only when there are more than ControlFlow::MAX_BRANCHES, the innermost first.
+     */
     private const MAX_CONDITIONS = 4;
 
-    /** What a write makes the model fire, for its observers. A write on a query builder fires nothing. */
-    private const EVENTS = [
-        'create' => ['creating', 'created', 'saving', 'saved'],
-        'update' => ['updating', 'updated', 'saving', 'saved'],
-        'save' => ['creating', 'created', 'updating', 'updated', 'saving', 'saved'],
-        'delete' => ['deleting', 'deleted'],
-        'restore' => ['restoring', 'restored'],
-    ];
-
-    /** Methods that start a query: a write after one of them on the same line is a mass write. */
+    /**
+     * Methods that start a query: in a graph built before `via` (EloquentWrites), a write after one
+     * of them on the same line is read as a mass write.
+     */
     private const QUERY_STARTS = ['where', 'wherein', 'wherenotin', 'wherekey', 'wherenull', 'wherenotnull', 'wherehas', 'query', 'withtrashed', 'onlytrashed', 'wherebetween', 'wheredate', 'orwhere'];
 
     private const HTTP_CLIENTS = [
@@ -86,6 +96,18 @@ final class RouteEffects
 
     private \PDOStatement $observers;
 
+    private \PDOStatement $hooks;
+
+    private \PDOStatement $modelEvents;
+
+    /**
+     * What the walk could not follow, said once each: a hook, observer or listener reached again from
+     * inside itself (`cycle`), and what the depth left out (`depth`).
+     *
+     * @var array<string, array<string,mixed>>
+     */
+    private array $limits = [];
+
     private \PDOStatement $relationMethod;
 
     /** @var array<string, array<string,mixed>|null> class key => its meta */
@@ -97,8 +119,13 @@ final class RouteEffects
     /** How many calls away from the handler the walk is: the `depth` of what it finds now. */
     private int $hop = 0;
 
-    public function __construct(SqliteStore $store, private readonly int $depth = 3, private readonly ?Translations $translations = null)
+    /** The confidence a call needs for the walk to go into it (MIN_CONFIDENCE). */
+    private readonly float $minConfidence;
+
+    /** @param  float|null  $minConfidence  null reads mapin.effects.min_confidence (MIN_CONFIDENCE) */
+    public function __construct(SqliteStore $store, private readonly int $depth = self::DEPTH, private readonly ?Translations $translations = null, ?float $minConfidence = null)
     {
+        $this->minConfidence = $minConfidence ?? (function_exists('config') ? (float) config('mapin.effects.min_confidence', self::MIN_CONFIDENCE) : self::MIN_CONFIDENCE);
         $this->pdo = $store->pdo();
         $this->out = $this->pdo->prepare(
             "SELECT e.type, e.line, e.confidence, e.meta, t.id AS to_id, t.key AS to_key, t.type AS to_type, f.path
@@ -109,11 +136,40 @@ final class RouteEffects
         $this->node = $this->pdo->prepare('SELECT id, key, type, name, meta FROM nodes WHERE id = ?');
         $this->byKey = $this->pdo->prepare('SELECT id, key, type, name, meta FROM nodes WHERE key = ?');
         $this->listeners = $this->pdo->prepare("SELECT f.key FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'listens' AND e.to_id = ? ORDER BY f.key");
-        $this->observers = $this->pdo->prepare("SELECT f.key FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'observes' AND e.to_id = ? ORDER BY f.key");
+        $this->observers = $this->pdo->prepare("SELECT f.key FROM edges e JOIN nodes f ON f.id = e.from_id WHERE e.type = 'observes' AND e.to_id = ? AND f.type = 'class' ORDER BY f.key");
+        $this->hooks = $this->pdo->prepare(
+            "SELECT f.id AS from_id, f.key AS from_key, e.line, e.meta FROM edges e JOIN nodes f ON f.id = e.from_id
+             WHERE e.type = 'hooks' AND e.to_id = ? ORDER BY e.line, f.key",
+        );
+        $this->modelEvents = $this->pdo->prepare("SELECT t.key, e.meta FROM edges e JOIN nodes t ON t.id = e.to_id WHERE e.type = 'dispatches' AND e.from_id = ? ORDER BY t.key");
         $this->relationMethod = $this->pdo->prepare(
             "SELECT t.key, t.meta FROM edges e JOIN nodes t ON t.id = e.to_id
              WHERE e.from_id = ? AND e.line = ? AND e.type = 'calls' AND t.type = 'method' AND json_extract(t.meta, '$.return') LIKE 'relation<%'",
         );
+    }
+
+    /**
+     * The conditions of one effect as a line of text, for mapin:effects and mapin:skeleton: what
+     * `when` keeps, joined, and what it left out. With nothing kept and nothing left out it runs
+     * always; with nothing kept and only guards left out it runs after those checks, which is not
+     * always (the skeleton's on_save keeps only the branches and counts every guard).
+     *
+     * @param  array<string,mixed>  $effect
+     */
+    public static function describeWhen(array $effect): string
+    {
+        $kept = implode(' > ', array_map(static fn (array $c): string => $c['kind'].' '.$c['cond'], $effect['when'] ?? []));
+        $branches = (int) ($effect['when_more'] ?? 0);
+        $guards = (int) ($effect['when_more_guards'] ?? 0);
+        if ($kept === '' && $branches === 0) {
+            return $guards === 0 ? 'always' : "after {$guards} ".($guards === 1 ? 'check' : 'checks');
+        }
+        $more = array_filter([
+            $branches > 0 ? "+{$branches} ".($branches === 1 ? 'branch' : 'branches') : null,
+            $guards > 0 ? "+{$guards} ".($guards === 1 ? 'check' : 'checks') : null,
+        ]);
+
+        return trim($kept.($more !== [] ? ' ('.implode(', ', $more).' not shown)' : ''));
     }
 
     /**
@@ -147,7 +203,7 @@ final class RouteEffects
     /** @return array<string,mixed> */
     private function empty(): array
     {
-        return ['reached' => 0, 'writes' => [], 'tables' => [], 'events' => [], 'jobs' => [], 'observers' => [], 'mails' => [], 'notifications' => [], 'http' => [], 'redirects' => [], 'messages' => []];
+        return ['reached' => 0, 'writes' => [], 'tables' => [], 'events' => [], 'jobs' => [], 'observers' => [], 'hooks' => [], 'mails' => [], 'notifications' => [], 'http' => [], 'redirects' => [], 'messages' => [], 'limits' => []];
     }
 
     /** @return array<string,mixed> */
@@ -155,71 +211,164 @@ final class RouteEffects
     {
         /** @var array<string, array<string, array<string,mixed>>> $found kind => group key => effect */
         $found = [];
-        $seen = [$startId => true];
-        $frontier = [[$startId, $startKey, []]];
+        $this->limits = [];
+        $cut = [];
+        // What the writes read in each method run (hooks, observers, listeners), by what was
+        // followed: a method by its id, a hook by its method and lines, like $seen.
+        $fires = [];
+        // What has been followed: a method by its id, a hook by its method and lines.
+        $seen = [(string) $startId => true];
+        // A method to read, the conditions on the way to it, the lines it is limited to (a hook's),
+        // what led to it (to tell a cycle from a second way in), and how many conditions the edges on
+        // the way left out, and how many of those were guards.
+        $frontier = [[$startId, $startKey, [], null, [(string) $startId => true], [0, 0]]];
         for ($hop = 0; $hop <= $this->depth && $frontier !== []; $hop++) {
             $this->hop = $hop;
             $next = [];
-            foreach ($frontier as [$id, $key, $path]) {
-                $this->facts($id, $key, $path, $found);
+            foreach ($frontier as [$id, $key, $path, $lines, $chain, $hidden]) {
+                $this->facts($id, $key, $path, $hidden, $found, $lines);
                 $edges = $this->edgesOf($id);
-                foreach ($this->outbound($key, $edges, $path) as [$group, $effect]) {
+                if ($lines !== null) {
+                    $edges = array_values(array_filter($edges, static fn (array $e): bool => $e['line'] !== null && $e['line'] >= $lines[0] && $e['line'] <= $lines[1]));
+                }
+                foreach ($this->outbound($key, $edges, $path, $hidden) as [$group, $effect]) {
                     $this->keep($found, 'http', $group, $effect);
                 }
                 foreach ($edges as $edge) {
                     $when = [...$path, ...$edge['when']];
-                    foreach ($this->effectsOf($id, $key, $edge, $when) as [$kind, $group, $effect]) {
+                    $more = [$hidden[0] + $edge['more'], $hidden[1] + $edge['more_guards']];
+                    foreach ($this->effectsOf($id, $key, $edge, $when, $more) as [$kind, $group, $effect]) {
                         $this->keep($found, $kind, $group, $effect);
-                        // A sync listener runs now, and an observer of a model written one by one too: follow
-                        // them, one hop further like a call.
-                        foreach ($hop < $this->depth ? ($effect['follow'] ?? []) : [] as $method) {
-                            $target = $this->fetch($this->byKey, $method);
-                            if ($target !== null && ! isset($seen[(int) $target['id']])) {
-                                $seen[(int) $target['id']] = true;
-                                $next[] = [(int) $target['id'], $method, $when];
+                        // A sync listener runs now, and so do the observers and hooks of a model written one by
+                        // one: follow them, one hop further like a call.
+                        foreach ($effect['follow'] ?? [] as $target) {
+                            $node = $this->fetch($this->byKey, $target['key']);
+                            if ($node === null) {
+                                continue;
+                            }
+                            $at = (string) $node['id'].($target['lines'] !== null ? '@'.$target['lines'][0].'-'.$target['lines'][1] : '');
+                            $fires[(string) $id.($lines !== null ? '@'.$lines[0].'-'.$lines[1] : '')][$at] = $target['what'];
+                            if (isset($chain[$at])) {
+                                $this->limit('cycle', $target['what'], ['in' => $key, 'line' => $edge['line']]);
+                            } elseif (isset($seen[$at])) {
+                                continue;
+                            } elseif ($hop >= $this->depth) {
+                                $this->limit('depth', $target['what']);
+                            } else {
+                                $seen[$at] = true;
+                                $next[] = [(int) $node['id'], $target['key'], $when, $target['lines'], [...$chain, $at => true], $more];
                             }
                         }
                     }
-                    if ($hop < $this->depth && $edge['type'] === 'calls' && $edge['to_type'] === 'method'
-                        && ($edge['confidence'] ?? 0) >= self::MIN_CONFIDENCE && ! isset($seen[$edge['to_id']])) {
-                        $seen[$edge['to_id']] = true;
-                        $next[] = [$edge['to_id'], $edge['to_key'], $when];
+                    if ($edge['type'] === 'calls' && $edge['to_type'] === 'method' && $this->followed($edge)
+                        && isset($seen[(string) $edge['to_id']])) {
+                        // Read already, by another way: what its own writes run may be on this way,
+                        // a cycle that closes through it (a hook that calls back the method that
+                        // saves). Only its own writes: not those of the methods it calls.
+                        foreach ($fires[(string) $edge['to_id']] ?? [] as $at => $what) {
+                            if (isset($chain[$at])) {
+                                $this->limit('cycle', $what, ['in' => $key, 'line' => $edge['line']]);
+                            }
+                        }
+                    } elseif ($edge['type'] === 'calls' && $edge['to_type'] === 'method' && $this->followed($edge)) {
+                        if ($hop >= $this->depth) {
+                            $cut[$edge['to_id']] = true;
+                        } else {
+                            $seen[(string) $edge['to_id']] = true;
+                            $next[] = [$edge['to_id'], $edge['to_key'], $when, null, [...$chain, (string) $edge['to_id'] => true], $more];
+                        }
                     }
                 }
             }
             $frontier = $next;
         }
+        if ($cut !== []) {
+            $this->limits['depth'] = [...($this->limits['depth'] ?? ['kind' => 'depth', 'depth' => $this->depth]), 'calls_not_followed' => count($cut)];
+        }
 
         $out = ['reached' => count($seen)];
-        foreach (['writes', 'tables', 'events', 'jobs', 'observers', 'mails', 'notifications', 'http', 'redirects', 'messages'] as $kind) {
+        foreach (['writes', 'tables', 'events', 'jobs', 'observers', 'hooks', 'mails', 'notifications', 'http', 'redirects', 'messages'] as $kind) {
             $list = array_values($found[$kind] ?? []);
-            // What always runs first, then what runs under fewer conditions, then what is closer to the
-            // handler; the order the walk found them in breaks a tie (the sort is stable).
-            usort($list, static fn (array $a, array $b): int => [count($a['when']), $a['depth']] <=> [count($b['when']), $b['depth']]);
+            // What runs on fewer branches first, then what is closer to the handler, then what passed
+            // fewer checks on the way (rank()); the order the walk found them in breaks a tie (the sort
+            // is stable).
+            usort($list, static fn (array $a, array $b): int => self::rank($a) <=> self::rank($b));
             $list = array_values(array_map(static function (array $e): array {
-                unset($e['follow']);
-                if (count($e['when']) > self::MAX_CONDITIONS) {
-                    $e['when_more'] = count($e['when']) - self::MAX_CONDITIONS;
-                    $e['when'] = array_slice($e['when'], 0, self::MAX_CONDITIONS);
-                }
+                [$e['when'], $branches, $guards] = ControlFlow::fit($e['when'], self::MAX_CONDITIONS, 'outer');
+                $more = ['when_more' => $branches + $e['more'], 'when_more_guards' => $guards + $e['more_guards']];
+                unset($e['follow'], $e['more'], $e['more_guards']);
 
-                return $e;
+                return [...$e, ...array_filter($more)];
             }, $list));
             $out[$kind] = $list;
         }
+        $out['limits'] = array_values($this->limits);
 
         return $out;
     }
 
     /**
-     * @param  array<int, array{kind: string, cond: string}>  $path
-     * @param  array<string, array<string, array<string,mixed>>>  $found
+     * How an effect ranks among the others of its kind, fewer first: the conditions that are no guard
+     * (the branch, case, catch or loop it is on), then how many calls away from the handler it is,
+     * then the guards (checks it passed on the way). Those an edge left out count by what they were;
+     * `quiet` is no condition on whether it runs.
+     *
+     * @param  array<string,mixed>  $effect
+     * @return array{0: int, 1: int, 2: int}
      */
-    private function facts(int $id, string $key, array $path, array &$found): void
+    private static function rank(array $effect): array
     {
+        $guards = (int) $effect['more_guards'];
+        $branches = (int) $effect['more'];
+        foreach ($effect['when'] as $condition) {
+            if ($condition['kind'] === 'quiet') {
+                continue;
+            }
+            ($condition['guard'] ?? false) ? $guards++ : $branches++;
+        }
+
+        return [$branches, (int) $effect['depth'], $guards];
+    }
+
+    /** @param  array<string,mixed>  $edge  whether the walk goes into the method a call reaches */
+    private function followed(array $edge): bool
+    {
+        return ($edge['confidence'] ?? 0) >= $this->minConfidence;
+    }
+
+    /**
+     * Notes what the walk did not follow, once per kind and thing: a `cycle` (a hook, observer or
+     * listener reached again from inside itself, which runs again in the application and is read
+     * once here) or the `depth` (what is one hop past the last one).
+     *
+     * @param  array<string,mixed>  $where
+     */
+    private function limit(string $kind, string $what, array $where = []): void
+    {
+        if ($kind === 'depth') {
+            $this->limits['depth'] ??= ['kind' => 'depth', 'depth' => $this->depth];
+            $this->limits['depth']['not_followed'][] = $what;
+            $this->limits['depth']['not_followed'] = array_values(array_unique($this->limits['depth']['not_followed']));
+
+            return;
+        }
+        // A cycle once per place it closes: the same hook can come back by more than one way.
+        $this->limits[$kind."\0".$what."\0".implode("\0", $where)] ??= ['kind' => $kind, 'what' => $what, ...$where];
+    }
+
+    /**
+     * @param  array<int, array{kind: string, cond: string}>  $path
+     * @param  array{0: int, 1: int}  $hidden  branches and guards the edges on the way left out
+     * @param  array<string, array<string, array<string,mixed>>>  $found
+     * @param  array{0: int, 1: int}|null  $lines  only what is written on these lines (a hook)
+     */
+    private function facts(int $id, string $key, array $path, array $hidden, array &$found, ?array $lines = null): void
+    {
+        $more = static fn (array $fact): array => ['more' => $hidden[0] + (int) ($fact['when_more'] ?? 0), 'more_guards' => $hidden[1] + (int) ($fact['when_more_guards'] ?? 0)];
         $node = $this->fetch($this->node, $id);
         $meta = json_decode((string) ($node['meta'] ?? '{}'), true) ?? [];
-        foreach ((array) ($meta['messages'] ?? []) as $message) {
+        $inside = static fn (array $fact): bool => $lines === null || (isset($fact['line']) && $fact['line'] >= $lines[0] && $fact['line'] <= $lines[1]);
+        foreach (array_filter((array) ($meta['messages'] ?? []), $inside) as $message) {
             $when = [...$path, ...($message['when'] ?? [])];
             $text = $this->translated($message);
             $effect = array_filter([
@@ -231,23 +380,24 @@ final class RouteEffects
                 'in' => $key,
                 'line' => $message['line'] ?? null,
             ], static fn ($v): bool => $v !== null);
-            $this->keep($found, 'messages', $message['kind']."\0".($text ?? $message['source'] ?? ''), [...$effect, 'when' => $when]);
+            $this->keep($found, 'messages', $message['kind']."\0".($text ?? $message['source'] ?? ''), [...$effect, 'when' => $when, ...$more($message)]);
         }
-        foreach ((array) ($meta['redirects'] ?? []) as $redirect) {
+        foreach (array_filter((array) ($meta['redirects'] ?? []), $inside) as $redirect) {
             $when = [...$path, ...($redirect['when'] ?? [])];
-            $this->keep($found, 'redirects', (string) $redirect['to'], ['to' => (string) $redirect['to'], 'in' => $key, 'line' => $redirect['line'] ?? null, 'when' => $when]);
+            $this->keep($found, 'redirects', (string) $redirect['to'], ['to' => (string) $redirect['to'], 'in' => $key, 'line' => $redirect['line'] ?? null, 'when' => $when, ...$more($redirect)]);
         }
     }
 
     /**
      * @param  array<string,mixed>  $edge
      * @param  array<int, array{kind: string, cond: string}>  $when
+     * @param  array{0: int, 1: int}  $more  branches and guards the edges on the way and this one left out
      * @return array<int, array{0: string, 1: string, 2: array<string,mixed>}> kind, group key, effect
      */
-    private function effectsOf(int $fromId, string $fromKey, array $edge, array $when): array
+    private function effectsOf(int $fromId, string $fromKey, array $edge, array $when, array $more): array
     {
         $meta = $edge['meta'];
-        $at = ['in' => $fromKey, 'line' => $edge['line'], 'when' => $when];
+        $at = ['in' => $fromKey, 'line' => $edge['line'], 'when' => $when, 'more' => $more[0], 'more_guards' => $more[1]];
         $target = $edge['to_key'];
         $class = $this->classOf($target);
 
@@ -282,12 +432,16 @@ final class RouteEffects
             return [];
         }
 
-        $writes = array_values(array_filter($members, static fn (string $m): bool => in_array(strtolower($m), self::WRITES, true)));
+        $writes = array_values(array_filter($members, static fn (string $m): bool => EloquentWrites::isWrite($m)));
         if ($writes === []) {
             return [];
         }
         $on = is_string($meta['on'] ?? null) ? $meta['on'] : null;
-        $mass = $on === 'builder' || array_intersect(array_map('strtolower', $members), self::QUERY_STARTS) !== [];
+        $via = (array) ($meta['via'] ?? []);
+        $columns = (array) ($meta['columns'] ?? []);
+        // A graph built before `via` only knows the line: a query start on it, or a builder receiver.
+        $lineIsQuery = $on === 'builder' || array_intersect(array_map('strtolower', $members), self::QUERY_STARTS) !== [];
+        $quiet = in_array('quiet', array_column($when, 'kind'), true);
         $relation = null;
         if ($on !== null && str_starts_with($on, 'relation:')) {
             $relation = $this->relationAt($fromId, (int) $edge['line']);
@@ -295,10 +449,15 @@ final class RouteEffects
 
         $found = [];
         foreach ($writes as $write) {
-            $op = $write;
+            // A collection has no write of its own: `push()` adds an item to it (Laravel's Collection),
+            // and no other write method exists on one.
+            if (($via[$write] ?? null) === EloquentWrites::VIA_COLLECTION) {
+                continue;
+            }
             $model = $class;
             $through = null;
-            $pivot = in_array(strtolower($write), self::PIVOT_WRITES, true);
+            $pivot = EloquentWrites::isPivot($write);
+            $mass = isset($via[$write]) ? EloquentWrites::throughQuery($write, (string) $via[$write]) : $lineIsQuery;
             if ($relation !== null) {
                 $through = $relation['owner'].'::'.$relation['method'];
                 if ($pivot) {
@@ -306,26 +465,44 @@ final class RouteEffects
                     $model = $relation['owner'];
                 }
             }
+            // A write through a query, on a pivot, quiet or inside withoutEvents() fires no model event.
+            $events = $mass || $pivot || $quiet ? [] : EloquentWrites::events($write);
             $effect = array_filter([
                 'model' => $model,
-                'op' => $op,
+                'op' => $write,
                 'relation' => $through,
                 'pivot' => $pivot && $relation !== null ? true : null,
                 'mass' => $mass ? true : null,
+                'quiet' => ! $mass && ! $pivot && $events === [] && ($quiet || str_ends_with(strtolower($write), 'quietly')) ? true : null,
+                'columns' => isset($columns[$write]) && $columns[$write] !== [] ? array_values((array) $columns[$write]) : null,
                 ...$at,
             ], static fn ($v): bool => $v !== null);
             $effect['when'] = $at['when'];
-            // A write on a query builder, or on a pivot, wakes no observer of the model.
-            $observers = $mass || $pivot ? [] : $this->observersOf($model, $write);
+            $effect['more'] = $at['more'];
+            $effect['more_guards'] = $at['more_guards'];
             $effect['follow'] = [];
+            $observers = $events === [] ? [] : $this->observersOf($model, $events);
             foreach ($observers as $observer => $methods) {
                 foreach ($methods as $method) {
-                    $effect['follow'][] = 'method:'.$observer.'::'.$method;
+                    $effect['follow'][] = ['key' => 'method:'.$observer.'::'.$method, 'lines' => null, 'what' => 'observer '.$observer.'::'.$method];
                 }
             }
-            $found[] = ['writes', $model."\0".strtolower($op)."\0".($through ?? ''), $effect];
+            $hooks = $events === [] ? [] : $this->hooksOf($model, $events);
+            foreach ($hooks as $hook) {
+                $effect['follow'][] = ['key' => $hook['in'], 'lines' => $hook['until'] !== null ? [$hook['line'], $hook['until']] : null,
+                    'what' => 'hook '.$model.' '.$hook['event'].' ('.$hook['in'].':'.$hook['line'].')'];
+            }
+            $found[] = ['writes', $model."\0".strtolower($write)."\0".($through ?? ''), $effect];
             foreach ($observers as $observer => $methods) {
                 $found[] = ['observers', $observer."\0".$model, ['observer' => $observer, 'model' => $model, 'methods' => $methods, ...$at]];
+            }
+            foreach ($hooks as $hook) {
+                $found[] = ['hooks', $hook['in']."\0".$hook['line'], ['model' => $model, 'event' => $hook['event'], 'hook' => $hook['in'], 'hook_line' => $hook['line'], ...$at]];
+            }
+            foreach ($events === [] ? [] : $this->modelEventsOf($model, $events) as $event) {
+                foreach ($this->dispatched($event, $at) as $dispatched) {
+                    $found[] = $dispatched;
+                }
             }
         }
 
@@ -339,9 +516,10 @@ final class RouteEffects
      *
      * @param  array<int, array<string,mixed>>  $edges
      * @param  array<int, array{kind: string, cond: string}>  $path
+     * @param  array{0: int, 1: int}  $hidden  branches and guards the edges on the way left out
      * @return array<int, array{0: string, 1: array<string,mixed>}>
      */
-    private function outbound(string $fromKey, array $edges, array $path): array
+    private function outbound(string $fromKey, array $edges, array $path, array $hidden): array
     {
         $byLine = [];
         foreach ($edges as $edge) {
@@ -351,7 +529,7 @@ final class RouteEffects
                 continue;
             }
             $line = (int) $edge['line'];
-            $byLine[$line] ??= ['client' => $client, 'method' => null, 'when' => $edge['when']];
+            $byLine[$line] ??= ['client' => $client, 'method' => null, 'when' => $edge['when'], 'more' => $edge['more'], 'more_guards' => $edge['more_guards']];
             foreach ($this->members($edge['meta']) as $member) {
                 if ($byLine[$line]['method'] === null && in_array(strtolower($member), self::HTTP_VERBS, true)) {
                     $byLine[$line]['method'] = strtoupper($member);
@@ -361,7 +539,7 @@ final class RouteEffects
         $found = [];
         foreach ($byLine as $line => $call) {
             $effect = array_filter(['client' => $call['client'], 'method' => $call['method'], 'in' => $fromKey, 'line' => $line], static fn ($v): bool => $v !== null);
-            $found[] = [$call['client']."\0".($call['method'] ?? ''), [...$effect, 'when' => [...$path, ...$call['when']]]];
+            $found[] = [$call['client']."\0".($call['method'] ?? ''), [...$effect, 'when' => [...$path, ...$call['when']], 'more' => $hidden[0] + $call['more'], 'more_guards' => $hidden[1] + $call['more_guards']]];
         }
 
         return $found;
@@ -400,7 +578,7 @@ final class RouteEffects
                 $queued = $this->implementsInterface($listener, self::SHOULD_QUEUE);
                 $listeners[] = ['class' => $listener, ...($queued ? ['queued' => true] : [])];
                 if (! $queued) {
-                    $follow[] = 'method:'.$listener.'::handle';
+                    $follow[] = ['key' => 'method:'.$listener.'::handle', 'lines' => null, 'what' => 'listener '.$listener.'::handle'];
                 }
             }
         }
@@ -415,16 +593,17 @@ final class RouteEffects
     }
 
     /**
-     * The observers of a model and the methods of each that a write wakes.
+     * The observers of a model and the methods of each that these events wake. An observer
+     * registered by name (`Order::observe(...)`, in a provider) is that class's only: a parent's is
+     * not woken by its children's writes. One a parent registers with `static::observe()` in its
+     * boot, or with `#[ObservedBy]`, does reach its children in Laravel; the graph does not keep
+     * either apart, so it is not followed for a child (a limit, SPEC.md section 4.8).
      *
+     * @param  string[]  $events
      * @return array<string, string[]> observer class => its methods that run
      */
-    private function observersOf(string $model, string $write): array
+    private function observersOf(string $model, array $events): array
     {
-        $events = $this->eventsOf($write);
-        if ($events === []) {
-            return [];
-        }
         $node = $this->fetch($this->byKey, 'class:'.$model);
         if ($node === null) {
             return [];
@@ -442,19 +621,95 @@ final class RouteEffects
         return $found;
     }
 
-    /** @return string[] */
-    private function eventsOf(string $write): array
+    /**
+     * The hooks these events run for a model: those registered for the model itself, those its
+     * traits register (`bootSoftStamps()`), and those a parent model registers with `static::`,
+     * `self::` or `parent::` (Laravel registers them for the class being booted). A hook a parent
+     * registers by its own name (`Order::created()`) is that parent's only.
+     *
+     * @param  string[]  $events
+     * @return array<int, array{in: string, line: int, until: ?int, event: string}>
+     */
+    private function hooksOf(string $model, array $events): array
     {
-        $write = strtolower($write);
+        $found = [];
+        foreach ($this->hookOwners($model) as [$owner, $own]) {
+            $node = $this->fetch($this->byKey, 'class:'.$owner);
+            if ($node === null) {
+                continue;
+            }
+            $this->hooks->execute([(int) $node['id']]);
+            foreach ($this->hooks->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+                $meta = json_decode((string) ($row['meta'] ?? '{}'), true) ?? [];
+                if (! in_array($meta['event'] ?? null, $events, true) || (! $own && ! ($meta['forwards'] ?? false))) {
+                    continue;
+                }
+                $found[] = ['in' => (string) $row['from_key'], 'line' => (int) $row['line'], 'until' => isset($meta['until']) ? (int) $meta['until'] : null, 'event' => (string) $meta['event']];
+            }
+        }
 
-        return match (true) {
-            in_array($write, ['create', 'createmany', 'forcecreate', 'firstorcreate'], true) => self::EVENTS['create'],
-            in_array($write, ['update', 'updateorfail', 'increment', 'decrement', 'touch'], true) => self::EVENTS['update'],
-            in_array($write, ['save', 'saveorfail', 'savemany', 'push', 'updateorcreate'], true) => self::EVENTS['save'],
-            in_array($write, ['delete', 'deleteorfail', 'destroy', 'forcedelete', 'forcedestroy'], true) => self::EVENTS['delete'],
-            $write === 'restore' => self::EVENTS['restore'],
-            default => [],
-        };
+        return $found;
+    }
+
+    /**
+     * Where a model's hooks are registered: the model (its own), its traits and theirs, and its
+     * parents and their traits (only what they register with `static::`).
+     *
+     * @return array<int, array{0: string, 1: bool}> class or trait, whether a hook registered on it by name holds
+     */
+    private function hookOwners(string $model): array
+    {
+        $owners = [];
+        $class = $model;
+        for ($depth = 0; $class !== null && $depth < 12; $depth++) {
+            $owners[] = [$class, $depth === 0];
+            $meta = $this->metaOf($class);
+            $traits = (array) ($meta['traits'] ?? []);
+            for ($i = 0; $i < count($traits) && $i < 50; $i++) {
+                $owners[] = [(string) $traits[$i], false];
+                foreach ((array) ($this->metaOf((string) $traits[$i])['traits'] ?? []) as $used) {
+                    $traits[] = $used;
+                }
+            }
+            $parent = $meta['parent'] ?? null;
+            $class = is_string($parent) ? $parent : null;
+        }
+
+        return $owners;
+    }
+
+    /**
+     * The event classes a model's `$dispatchesEvents` maps these events to: the first class up its
+     * parents that declares one (the property is inherited, and replaced by a child's).
+     *
+     * @param  string[]  $events
+     * @return string[] event keys (`class:...`)
+     */
+    private function modelEventsOf(string $model, array $events): array
+    {
+        $class = $model;
+        for ($depth = 0; $class !== null && $depth < 12; $depth++) {
+            $node = $this->fetch($this->byKey, 'class:'.$class);
+            if ($node !== null) {
+                $this->modelEvents->execute([(int) $node['id']]);
+                $rows = array_filter($this->modelEvents->fetchAll(\PDO::FETCH_ASSOC), static fn (array $r): bool => isset((json_decode((string) $r['meta'], true) ?? [])['events']));
+                if ($rows !== []) {
+                    $found = [];
+                    foreach ($rows as $row) {
+                        $mapped = (array) (json_decode((string) $row['meta'], true)['events'] ?? []);
+                        if (array_intersect($mapped, $events) !== []) {
+                            $found[] = (string) $row['key'];
+                        }
+                    }
+
+                    return $found;
+                }
+            }
+            $parent = $this->metaOf($class)['parent'] ?? null;
+            $class = is_string($parent) ? $parent : null;
+        }
+
+        return [];
     }
 
     /**
@@ -475,8 +730,8 @@ final class RouteEffects
     }
 
     /**
-     * Keeps one effect per group: the one reached under the fewest conditions (BFS order breaks a
-     * tie), with how many places reach it.
+     * Keeps one effect per group: the one that ranks first (rank(): fewest branches, then closest,
+     * then fewest guards; BFS order breaks a tie), with how many places reach it.
      *
      * @param  array<string, array<string, array<string,mixed>>>  $found
      * @param  array<string,mixed>  $effect
@@ -491,10 +746,15 @@ final class RouteEffects
             return;
         }
         $places = $existing['places'] + 1;
-        if (count($effect['when']) < count($existing['when'])) {
+        // The columns of a write are those of every place that reaches it.
+        $columns = array_values(array_unique([...($existing['columns'] ?? []), ...($effect['columns'] ?? [])]));
+        if (self::rank($effect) < self::rank($existing)) {
             $found[$kind][$group] = [...$effect, 'places' => $places];
         } else {
             $found[$kind][$group]['places'] = $places;
+        }
+        if ($columns !== []) {
+            $found[$kind][$group]['columns'] = $columns;
         }
     }
 
@@ -515,6 +775,8 @@ final class RouteEffects
                 'confidence' => $row['confidence'] !== null ? (float) $row['confidence'] : null,
                 'meta' => $meta,
                 'when' => array_values((array) ($meta['when'] ?? [])),
+                'more' => (int) ($meta['when_more'] ?? 0),
+                'more_guards' => (int) ($meta['when_more_guards'] ?? 0),
                 'to_id' => (int) $row['to_id'],
                 'to_key' => (string) $row['to_key'],
                 'to_type' => (string) $row['to_type'],

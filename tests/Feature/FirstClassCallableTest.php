@@ -75,7 +75,7 @@ it('keeps a Closure made out of a method as a reference, marked callable', funct
 
     // A real call next to them is not marked.
     $write = array_values(array_filter($edges, static fn (array $e): bool => $e['from'] === 'method:Callables\Http\OrderController::store' && $e['to'] === 'class:Callables\Models\Order'));
-    expect($write[0]['meta'])->toBe(['member' => 'update']);
+    expect($write[0]['meta'])->toMatchArray(['member' => 'update'])->not->toHaveKey('callable');
 });
 
 it('reads nothing a Closure would do where it is made', function () {

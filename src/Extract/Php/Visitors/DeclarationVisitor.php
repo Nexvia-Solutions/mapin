@@ -173,6 +173,15 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             if ($name === 'listen' && $prop->default instanceof Node\Expr\Array_) {
                 $this->readListenMap($class, $prop->default);
             }
+            if ($name === 'dispatchesEvents' && $prop->default instanceof Node\Expr\Array_) {
+                foreach ($prop->default->items as $item) {
+                    $event = $item->key instanceof Node\Scalar\String_ ? $item->key->value : null;
+                    $dispatched = $this->classConstName($item->value);
+                    if ($event !== null && $dispatched !== null) {
+                        $class->modelEvents[$dispatched][] = $event;
+                    }
+                }
+            }
         }
     }
 

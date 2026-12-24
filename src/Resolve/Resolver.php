@@ -56,7 +56,8 @@ final class Resolver
      * of `Order::where(...)->update(...)`: the `update` and the `where` reach the same class on the
      * same line, and only `where` was kept. The edges are merged here instead: the last one's meta,
      * as before, plus `members`, every member named on that line in the order they were met, plus
-     * the first `on` any of them had (a call on a query builder or a relation).
+     * the first `on` any of them had (a call on a query builder or a relation), plus the `via` and
+     * `columns` of every write on it.
      *
      * @param  Edge[]  $edges
      * @return Edge[]
@@ -94,6 +95,12 @@ final class Resolver
             }
             if (! isset($meta['on']) && isset($previous->meta['on'])) {
                 $meta['on'] = $previous->meta['on'];
+            }
+            // How each write on the line was called and the columns it names (ReferenceVisitor::writeMeta()).
+            foreach (['via', 'columns'] as $byMember) {
+                if (isset($previous->meta[$byMember]) || isset($edge->meta[$byMember])) {
+                    $meta[$byMember] = [...(array) ($previous->meta[$byMember] ?? []), ...(array) ($edge->meta[$byMember] ?? [])];
+                }
             }
             $out[$at[$key]] = new Edge(
                 $edge->type,

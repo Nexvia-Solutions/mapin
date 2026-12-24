@@ -8,6 +8,7 @@ use Illuminate\Console\Command;
 use Mapin\Mcp\Tools\EffectsTool;
 use Mapin\Query\GitStatus;
 use Mapin\Query\Query;
+use Mapin\Query\RouteEffects;
 use Mapin\Store\SqliteStore;
 
 final class EffectsCommand extends Command
@@ -54,12 +55,15 @@ final class EffectsCommand extends Command
         $r = $envelope['result'];
         $this->line("Route: {$r['route']}".($r['name'] !== null ? "  ({$r['name']})" : ''));
         $this->line('Handler: '.($r['handler'] ?? '(none: a closure or an unknown controller)')."   methods reached: {$r['reached']} at depth {$r['depth']}");
+        $columns = static fn (array $e): string => isset($e['columns']) ? ' ['.implode(', ', $e['columns']).']' : '';
         $lines = [
-            'writes' => static fn (array $e): string => $e['model'].' '.$e['op'].(isset($e['relation']) ? ' via '.$e['relation'] : '').(($e['mass'] ?? false) ? ' (query)' : ''),
+            'writes' => static fn (array $e): string => $e['model'].' '.$e['op'].(isset($e['relation']) ? ' via '.$e['relation'] : '')
+                .(($e['pivot'] ?? false) ? ' (pivot)' : '').(($e['mass'] ?? false) ? ' (query)' : '').(($e['quiet'] ?? false) ? ' (quiet)' : '').$columns($e),
             'tables' => static fn (array $e): string => $e['table'].' '.$e['op'],
             'events' => static fn (array $e): string => $e['event'].($e['listeners'] === [] ? '' : ' -> '.implode(', ', array_map(static fn (array $l): string => $l['class'].(($l['queued'] ?? false) ? ' (queued)' : ''), $e['listeners']))),
             'jobs' => static fn (array $e): string => $e['job'].(($e['queued'] ?? false) ? ' (queued)' : ''),
             'observers' => static fn (array $e): string => $e['observer'].' on '.$e['model'].': '.implode(', ', $e['methods']),
+            'hooks' => static fn (array $e): string => $e['model'].' '.$e['event'].' -> '.$e['hook'].':'.$e['hook_line'],
             'mails' => static fn (array $e): string => $e['class'],
             'notifications' => static fn (array $e): string => $e['class'],
             'http' => static fn (array $e): string => $e['client'].' '.($e['method'] ?? '(verb not seen)'),
@@ -72,8 +76,23 @@ final class EffectsCommand extends Command
             }
             $this->line(ucfirst($kind).':');
             foreach ($r[$kind] as $effect) {
-                $when = $effect['when'] === [] ? 'always' : implode(' > ', array_map(static fn (array $c): string => $c['kind'].' '.$c['cond'], $effect['when']));
-                $this->line(sprintf('  %-60s %s   [%s:%s]', $describe($effect), $when, $effect['in'] ?? '', $effect['line'] ?? ''));
+                $this->line(sprintf('  %-60s %s   [%s:%s]', $describe($effect), RouteEffects::describeWhen($effect), $effect['in'] ?? '', $effect['line'] ?? ''));
+            }
+        }
+        // What the walk did not follow, so a short list is not read as the whole story.
+        if ($r['limits'] !== []) {
+            $this->line('Limits:');
+            foreach ($r['limits'] as $limit) {
+                if ($limit['kind'] === 'depth') {
+                    $parts = array_filter([
+                        isset($limit['not_followed']) ? 'not followed: '.implode(', ', $limit['not_followed']) : null,
+                        isset($limit['calls_not_followed']) ? "calls not followed: {$limit['calls_not_followed']}" : null,
+                    ]);
+                    $this->line("  depth {$limit['depth']}: ".implode('; ', $parts));
+
+                    continue;
+                }
+                $this->line(sprintf('  %s: %s   [%s:%s]', $limit['kind'], $limit['what'] ?? '', $limit['in'] ?? '', $limit['line'] ?? ''));
             }
         }
 

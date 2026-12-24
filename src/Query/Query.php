@@ -490,7 +490,7 @@ final class Query
      * The skeleton of a screen's sheet (SPEC.md 4.5): the screen's sheet plus its fields, actions,
      * neighbours and a fingerprint. `$translations` asks for another language than the build's.
      */
-    public function skeleton(string $input, ?Translations $translations = null, int $effectsDepth = 3, int $effectsListed = 8, ?Translations $messages = null): QueryResult
+    public function skeleton(string $input, ?Translations $translations = null, int $effectsDepth = RouteEffects::DEPTH, int $effectsListed = 8, ?Translations $messages = null): QueryResult
     {
         $found = (new ScreenLookup($this->store))->lookup($input);
         if (! $found->found) {

@@ -62,7 +62,7 @@ function writesOf(array $result): array
     return $out;
 }
 
-it('lists what a save writes, what always runs first, then closest to the handler', function () {
+it('lists what a save writes, what is on no branch first, then closest to the handler, then past fewer checks', function () {
     $r = effectsOf('orders.store')['result'];
 
     expect($r['handler'])->toBe('method:EffectsFixture\Http\OrderController::store')
@@ -72,7 +72,8 @@ it('lists what a save writes, what always runs first, then closest to the handle
             // One call away: the observer, the sync listener and the payment service.
             'AuditLog create' => '',
             'Receipt create' => '',
-            'Payment create' => '',
+            // After the `if` that throws when the gateway fails: a check passed, on no branch.
+            'Payment create' => 'else $answer->failed()',
             'OrderItem create via Order::items' => "loop \$request->input('items', [])",
             'Payment delete (query)' => 'catch RuntimeException',
         ])
@@ -135,7 +136,8 @@ it('wakes the observer methods a write fires, and follows them', function () {
     expect($store['observers'])->toHaveCount(1)
         ->and($store['observers'][0])->toMatchArray(['observer' => 'EffectsFixture\Observers\OrderObserver', 'model' => 'EffectsFixture\Models\Order', 'methods' => ['created']])
         ->and($destroy['observers'][0]['methods'])->toBe(['deleted'])
-        ->and(writesOf($destroy))->toBe(['Order delete' => '', 'AuditLog create' => ''])
+        // A paid order returns before the delete.
+        ->and(writesOf($destroy))->toBe(['Order delete' => "else \$order->status === 'paid'", 'AuditLog create' => "else \$order->status === 'paid'"])
         ->and(array_column($destroy['writes'], 'depth'))->toBe([0, 1]);
 });
 
