@@ -30,6 +30,9 @@ use PhpParser\PrettyPrinter\Standard as PrettyPrinter;
  */
 final class ReferenceVisitor extends NodeVisitorAbstract
 {
+    /** How deep typeOf() goes into one expression (a call of a chain is one step). */
+    private const MAX_TYPE_STEPS = 64;
+
     private const RELATION_MUTATORS = [
         'save', 'savemany', 'attach', 'detach', 'sync', 'syncwithoutdetaching',
         'togglewithoutdetaching', 'toggle', 'associate', 'dissociate',
@@ -87,6 +90,9 @@ final class ReferenceVisitor extends NodeVisitorAbstract
 
     /** @var array<string, array{0:?string,1:string,2:float}> */
     private array $scope = [];
+
+    /** How many return chains returnOfFoundMethod() is walking at once, so one that leads back to itself ends. */
+    private int $viaDepth = 0;
 
     /** @var array<int, array{only: string[], except: string[]}> a closure given to `$this->middleware()` (by object id) => the methods it applies to */
     private array $middlewareClosures = [];
@@ -444,6 +450,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         $this->record(EdgeType::Calls, $member, $type, $resolution, $confidence, $node->getStartLine(), $direct, $this->reason($node->var, $type), $node, $reads);
         if ($member !== null) {
             $this->detectScheduledCommand($node, $member, $type);
+            $this->bindByRef($node, $type, $member);
         }
     }
 
@@ -462,6 +469,35 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         $this->record(EdgeType::Calls, $member, $class, $special ? strtolower($node->class->toString()) : 'static', 1.0, $node->getStartLine(), false, null, $node, $reads);
         if ($member !== null) {
             $this->detectScheduledCommand($node, $member, $class);
+            $this->bindByRef($node, $class, $member);
+        }
+    }
+
+    /**
+     * A variable passed to a parameter taken by reference holds, after the call, what the parameter
+     * declares: `$this->addItem($request, ...)` with `?Request &$request` makes `$request` a Request
+     * however it started (often `null`).
+     */
+    private function bindByRef(Node\Expr\MethodCall|Node\Expr\NullsafeMethodCall|Node\Expr\StaticCall $node, ?string $class, string $member): void
+    {
+        $found = $class !== null ? $this->index->findMethod($class, $member) : null;
+        $byRef = $found[1]['by_ref'] ?? [];
+        if ($byRef === [] || $node->isFirstClassCallable()) {
+            return;
+        }
+        $names = array_keys($found[1]['params']);
+        foreach ($node->getArgs() as $i => $arg) {
+            $param = $arg->name !== null ? $arg->name->toString() : ($names[$i] ?? null);
+            if ($param === null || ! in_array($param, $byRef, true) || ! ($arg->value instanceof Node\Expr\Variable && is_string($arg->value->name))) {
+                continue;
+            }
+            $type = $found[1]['params'][$param] ?? null;
+            if ($type !== null && in_array(strtolower($type), ['self', 'static'], true)) {
+                $type = $found[0];
+            }
+            if ($type !== null) {
+                $this->scope[$arg->value->name] = [$type, 'local_assign', 0.8];
+            }
         }
     }
 
@@ -489,10 +525,16 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         $this->record(EdgeType::Resolves, null, $resolved, 'container', 1.0, $node->getStartLine(), false, null, $node, $reads);
     }
 
-    /** @return array{0:?string,1:string,2:float} */
+    /**
+     * Each step reads a part of the expression, so it always ends; the cap only stops a pathological
+     * nesting. A query chain takes one step per call (`Order::where()->...->lockForUpdate()->get()`),
+     * and real ones run past ten calls, so the cap is far above that.
+     *
+     * @return array{0:?string,1:string,2:float}
+     */
     private function typeOf(Node\Expr $expr, int $depth = 0): array
     {
-        if ($depth > 8) {
+        if ($depth > self::MAX_TYPE_STEPS) {
             return [null, 'unresolved', 0.0];
         }
         if (Calls::makesClosure($expr)) {
@@ -776,6 +818,36 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         return [null, 'unresolved', 0.0];
     }
 
+    /**
+     * What an untyped method returns when its body returns a chain of calls on the object
+     * (DeclarationVisitor::returnVia): the chain read on the receiver, call by call, with the same
+     * rules as any other call. `itemsActivos()` returning `$this->items()->whereNull('x')`, on an
+     * order, is the builder of its items.
+     *
+     * @param  list<string>  $via
+     * @return array{0:?string,1:string,2:float}
+     */
+    private function returnOfVia(string $cls, array $via, float $inConfidence): array
+    {
+        if ($this->viaDepth >= 8) {
+            return [null, 'unresolved', 0.0];
+        }
+        $this->viaDepth++;
+        try {
+            $result = [$cls, 'this', $inConfidence];
+            foreach ($via as $member) {
+                $result = $this->returnOf($result[0], $member, $result[2], false);
+                if ($result[0] === null) {
+                    return [null, 'unresolved', 0.0];
+                }
+            }
+
+            return $result;
+        } finally {
+            $this->viaDepth--;
+        }
+    }
+
     /** @return array{0:?string,1:string,2:float} */
     private function returnOfBuilder(string $model, string $member, float $inConfidence): array
     {
@@ -809,13 +881,16 @@ final class ReferenceVisitor extends NodeVisitorAbstract
     }
 
     /**
-     * @param  array{0:string,1:array{name:string,return:?string,static:bool,params:array<string,?string>}}  $found
+     * @param  array{0:string,1:array{name:string,return:?string,static:bool,params:array<string,?string>,return_via?:list<string>,by_ref?:list<string>}}  $found
      * @return array{0:?string,1:string,2:float}
      */
     private function returnOfFoundMethod(string $cls, array $found, string $member, float $inConfidence): array
     {
         [$owner, $methodInfo] = $found;
         $return = $methodInfo['return'];
+        if ($return === null && isset($methodInfo['return_via'])) {
+            return $this->returnOfVia($cls, $methodInfo['return_via'], $inConfidence);
+        }
         if ($return === null) {
             return $this->index->isModel($cls) && str_starts_with($member, 'scope')
                 ? ['builder<'.$cls.'>', 'eloquent', min($inConfidence, 0.7)]

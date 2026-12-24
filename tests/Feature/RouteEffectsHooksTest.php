@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Route;
 use Mapin\Query\RouteEffects;
+use Mapin\Store\SqliteStore;
 
 /*
  * Model hooks, the events a write fires and the columns it names (SPEC.md section 4.8). Invented
@@ -20,6 +21,7 @@ beforeEach(function () {
     File::copyDirectory(__DIR__.'/../Fixtures/effects-hooks/resources/views', $this->app->basePath('resources/views/hooks'));
     config(['mapin.paths' => ['app/HooksFixture', 'resources/views/hooks']]);
 
+    Route::get('/entries/create', [EntryController::class, 'create'])->name('entries.create');
     Route::post('/entries', [EntryController::class, 'store'])->name('entries.store');
     Route::put('/entries/{entry}', [EntryController::class, 'edit'])->name('entries.edit');
     Route::post('/entries/post', [EntryController::class, 'post'])->name('entries.post');
@@ -28,7 +30,7 @@ beforeEach(function () {
     Route::post('/accounts/{account}/bulk', [EntryController::class, 'bulk'])->name('entries.bulk');
     Route::delete('/entries/{entry}', [EntryController::class, 'destroy'])->name('entries.destroy');
     Route::post('/entries/settle', [EntryController::class, 'settle'])->name('entries.settle');
-    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches', 'saves'] as $probe) {
+    foreach (['leak', 'push', 'guards', 'main', 'elseLeft', 'closures', 'aborts', 'branches', 'saves', 'apart', 'loops'] as $probe) {
         Route::post('/probe/'.$probe.'/{entry}', [ProbeController::class, $probe])->name('probe.'.$probe);
     }
     Route::get('/probe/saves/{entry}', [ProbeController::class, 'savesForm'])->name('probe.saves.form');
@@ -179,11 +181,13 @@ it('runs no hook and wakes no observer for a write through a query, a relation\'
 
 it('lists the columns a write names: the keys of its array and the column of an increment', function () {
     $r = hooksEffects('entries.bulk');
-    $columns = collect($r['writes'])->mapWithKeys(fn (array $w): array => [substr(strrchr($w['model'], '\\'), 1).' '.$w['op'] => $w['columns'] ?? []]);
+    $columns = collect($r['writes'])->mapWithKeys(fn (array $w): array => [writesRun(['writes' => [$w]])[0] => $w['columns'] ?? []]);
 
-    expect($columns['Entry update'])->toBe(['note'])
-        ->and($columns['Entry insert'])->toBe(['account_id', 'amount'])
-        ->and($columns['Account increment'])->toBe(['balance', 'touched_by']);
+    // The increment on the model and the one through a query are two entries, each with its columns.
+    expect($columns['Entry update (query)'])->toBe(['note'])
+        ->and($columns['Entry insert (query)'])->toBe(['account_id', 'amount'])
+        ->and($columns['Account increment'])->toBe(['balance', 'touched_by'])
+        ->and($columns['Account increment (query)'])->toBe(['balance']);
 });
 
 it('runs a hook registered with a callable whole, and dispatches the $dispatchesEvents event of a delete', function () {
@@ -254,6 +258,16 @@ it('ranks by the branches an effect is on, then depth, then guards, and keeps th
         ->and($notice['places'])->toBe(2);
 });
 
+it('keeps a write through a query, or a quiet one, apart from the same write on the model', function () {
+    $r = hooksEffects('probe.apart');
+    $own = array_values(array_filter($r['writes'], fn (array $w): bool => $w['in'] === 'method:HooksFixture\\Http\\ProbeController::apart'));
+
+    // Each fires something different: the update on the model runs the hooks, the one through the
+    // query does not; the same with the create inside withoutEvents(). One place must not hide the other.
+    expect(writesRun(['writes' => $own]))->toBe(['Entry update', 'Entry create', 'Entry update (query)', 'Entry create (quiet)'])
+        ->and(collect($r['hooks'])->pluck('event')->unique()->sort()->values()->all())->toContain('created', 'updated');
+});
+
 it('lists no write for a push() on a collection', function () {
     expect(hooksEffects('probe.push')['writes'])->toBe([]);
 });
@@ -311,6 +325,30 @@ it('says always only when nothing at all was left out of the conditions', functi
         ->and(RouteEffects::describeWhen(['when' => [$if]]))->toBe('if $a');
 });
 
+it('lists in a screen\'s on_save the hooks a save runs and what the walk did not follow, in short', function () {
+    Artisan::call('mapin:skeleton', ['screen' => 'entries.create', '--json' => true]);
+    $skeleton = json_decode(Artisan::output(), true)['result'];
+    $post = collect($skeleton['on_save'])->firstWhere('route', 'route:POST /entries/post');
+
+    // Which event of which model, no place and no conditions; the limits as counts (the created
+    // hook comes back inside itself and through Ledger::fee(): two places).
+    expect($post['hooks'])->toContain(['model' => 'HooksFixture\Models\Entry', 'event' => 'created'])
+        ->and(collect($post['hooks'])->every(fn (array $h): bool => array_keys($h) === ['model', 'event']))->toBeTrue()
+        ->and($post['limits'])->toBe(['cycles' => 2])
+        ->and($skeleton['fingerprint']['sections'])->toHaveKey('on_save');
+
+    // Only the handler: the call to Ledger::record() is left past the depth. The sheet says only
+    // that (the count moves with any new call down there); mapin:effects has how many.
+    config(['mapin.effects.depth' => 0]);
+    Artisan::call('mapin:skeleton', ['screen' => 'entries.create', '--json' => true]);
+    $short = collect(json_decode(Artisan::output(), true)['result']['on_save'])->firstWhere('route', 'route:POST /entries/post');
+    Artisan::call('mapin:effects', ['route' => 'POST /entries/post', '--depth' => 0, '--json' => true]);
+    $depth = collect(json_decode(Artisan::output(), true)['result']['limits'])->firstWhere('kind', 'depth');
+
+    expect($short['limits']['calls_not_followed'])->toBeTrue()
+        ->and($depth['calls_not_followed'])->toBeInt()->toBeGreaterThan(0);
+});
+
 /** The line of the first line of a fixture file that contains $text. */
 function lineOf(string $file, string $text): int
 {
@@ -322,3 +360,24 @@ function lineOf(string $file, string $text): int
 
     throw new RuntimeException("{$text} is not in {$file}");
 }
+
+it('types the item of a foreach over a long query chain, and a reassignment only from a typed method', function () {
+    hooksEffects('probe.loops');
+    $pdo = (new SqliteStore(config('mapin.storage')))->pdo();
+    $unresolved = array_map('intval', $pdo->query("SELECT u.line FROM unresolved u JOIN files f ON f.id = u.file_id WHERE f.path LIKE '%ProbeController.php' AND u.member = 'update'")->fetchAll(PDO::FETCH_COLUMN));
+    $calls = array_map('intval', $pdo->query("SELECT e.line FROM edges e JOIN nodes n ON n.id = e.from_id WHERE n.key = 'method:HooksFixture\\Http\\ProbeController::loops' AND e.type = 'calls' AND e.meta LIKE '%\"update\"%'")->fetchAll(PDO::FETCH_COLUMN));
+    $file = 'Http/ProbeController.php';
+
+    // A chain of ten calls types the collection, and the foreach its item. An item reassigned inside
+    // an `if` from a method with no return type loses its type after it; from a typed one it keeps it.
+    expect($calls)->toContain(lineOf($file, "'long chain'"), lineOf($file, "'typed'"))
+        ->and($unresolved)->toContain(lineOf($file, "'untyped'"))
+        ->and($unresolved)->not->toContain(lineOf($file, "'long chain'"));
+
+    // A method with no return type that returns a chain on another method of the model is that
+    // chain: `openEntries()` is `$this->entries()->whereNull(...)`, `newestOpenEntries()` goes on
+    // from it. One that may also return null is not typed. A variable passed by reference to a
+    // typed parameter is of that type after the call.
+    expect($calls)->toContain(lineOf($file, "'open'"), lineOf($file, "'newest'"), lineOf($file, "'picked'"))
+        ->and($unresolved)->toContain(lineOf($file, "'either'"));
+});

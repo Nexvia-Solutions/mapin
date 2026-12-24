@@ -37,6 +37,11 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   from inside itself (a cycle, read once), also when the cycle closes through a method read
   before by another way (the hook calls back the service method that saved), and what the depth
   left out.
+- A screen's `on_save` lists the hooks each save runs, as which event of which model
+  (`{model, event}`, up to 8 with `hooks_total`), and what the walk did not follow (`limits`:
+  `calls_not_followed: true` when calls past the depth were left, so a new call down there does not
+  move the fingerprint; `mapin:effects` has the count; and the counts `not_followed` and `cycles`).
+  A sheet of a screen that gets them sees its fingerprint change once.
 - `mapin:effects` without `--json` prints the hooks, each write's columns and `(quiet)`, the
   conditions an effect lost (`(+1 branch, +2 checks not shown)`) and the limits, not only the JSON
   does.
@@ -96,6 +101,19 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
   the same model, and what a closure sets on its parameter no longer shows up in another closure's
   save with a parameter of the same name.
 - `incrementEachQuietly()` and `decrementEachQuietly()` are quiet writes.
+- A method with no return type that returns a chain on another method of the object
+  (`return $this->items()->whereNull('closed_at');`) was untyped, and so was what it returned: a
+  `foreach` over `$order->openItems()->get()` did not know its item. It is read now as that chain,
+  helpers of helpers too; one that may also return something else stays untyped. A variable passed
+  to a parameter taken by reference with a declared type (`?Request &$request`) has that type after
+  the call.
+- A query chain of more than nine calls (`Order::where(...)` with a few `where()`, two `orderBy()`,
+  `lockForUpdate()` and `get()`) was not typed: the reading of an expression stopped at nine
+  steps. A write on the item of a `foreach` over it was an unresolved call. The cap is 64 now and
+  a chain is typed whole.
+- A write through a query and the same write on the model were one entry, so the place kept
+  decided whether it read `mass` and fired its events or not, and the other was hidden. A write
+  through a query (`mass`) and a quiet one are entries of their own now.
 
 ## [0.7.1] - 2026-12-22
 

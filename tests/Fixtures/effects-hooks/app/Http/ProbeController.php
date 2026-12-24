@@ -119,4 +119,79 @@ class ProbeController
             }
         }
     }
+
+    public function loops(Request $request)
+    {
+        $entries = Entry::whereIn('id', $request->ids)->where('amount', '>', 0)->orderBy('id')->lockForUpdate()->get();
+        foreach ($entries as $entry) {
+            if ($entry->kind === 'draft') {
+                $posted = $this->post($entry);
+                $entry = $posted;
+            }
+            $entry->update(['note' => 'untyped']);
+        }
+        foreach ($entries as $typed) {
+            if ($typed->kind === 'draft') {
+                $typed = $this->postTyped($typed);
+            }
+            $typed->update(['note' => 'typed']);
+        }
+        $more = Entry::where('account_id', 1)
+            ->where(function ($q) {
+                $q->where('kind', 'a')->orWhere('kind', 'b');
+            })
+            ->whereNotIn('id', $request->ids)
+            ->where('kind', '!=', 'void')
+            ->where('amount', '>', 0)
+            ->where('note', '!=', '')
+            ->orderBy('created_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->lockForUpdate()
+            ->get();
+        foreach ($more as $extra) {
+            $extra->update(['note' => 'long chain']);
+        }
+        $account = Account::findOrFail($request->account);
+        foreach ($account->openEntries()->where('amount', '>', 0)->get() as $open) {
+            $open->update(['note' => 'open']);
+        }
+        foreach ($account->newestOpenEntries()->get() as $newest) {
+            $newest->update(['note' => 'newest']);
+        }
+        foreach ($account->entriesOrNothing(true)->get() as $either) {
+            $either->update(['note' => 'either']);
+        }
+        $found = null;
+        $this->pick($found, (int) $request->id);
+        $found->update(['note' => 'picked']);
+    }
+
+    private function pick(?Entry &$found, int $id): void
+    {
+        $found = Entry::find($id);
+    }
+
+    private function post(Entry $draft)
+    {
+        return Entry::create(['kind' => 'posted', 'amount' => $draft->amount]);
+    }
+
+    private function postTyped(Entry $draft): Entry
+    {
+        return Entry::create(['kind' => 'posted', 'amount' => $draft->amount]);
+    }
+
+    public function apart(Request $request, Entry $entry)
+    {
+        if ($request->bulk) {
+            Entry::where('kind', 'a')->update(['note' => 'x']);
+        }
+        $entry->update(['note' => 'y']);
+        if ($request->silent) {
+            Entry::withoutEvents(function () use ($request) {
+                Entry::create(['account_id' => $request->account, 'amount' => 0]);
+            });
+        }
+        Entry::create(['account_id' => $request->account, 'amount' => 1]);
+    }
 }

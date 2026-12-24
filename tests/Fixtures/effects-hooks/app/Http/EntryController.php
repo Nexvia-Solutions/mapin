@@ -87,4 +87,9 @@ class EntryController
 
         return back();
     }
+
+    public function create()
+    {
+        return view('hooks.entries.create');
+    }
 }

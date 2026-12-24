@@ -957,7 +957,7 @@ Every `calls`, `instantiates`, `resolves` and `renders` edge records how the tar
 | `unique_member` | method name defined by exactly one class in the project (heuristic, off by default) | 0.4 |
 | `unresolved` | none of the above; stored in `unresolved`, not as an edge | 0.0 |
 
-A value carried through a local variable assignment (`local_assign`) or forwarded through a relation or facade keeps the resolution kind of its underlying source; confidence is the minimum of the source's confidence and the kind above, never higher than either alone. `catch` is 1.0, not 0.8, because PHP requires every catch type to implement `Throwable`, which is a language guarantee rather than an inference.
+A value carried through a local variable assignment (`local_assign`) or forwarded through a relation or facade keeps the resolution kind of its underlying source; confidence is the minimum of the source's confidence and the kind above, never higher than either alone. A query chain is typed call by call however long it is (`Order::where(...)->...->lockForUpdate()->get()` is `collection<Order>`), and the item of a `foreach` over it is the model. The type of a variable is the last one assigned to it in the method, whatever branch it was assigned in: an item reassigned inside an `if` from a method that declares no return type (`$order = $this->convert($order)`) is untyped from there on; from a method that declares one it keeps that type. `catch` is 1.0, not 0.8, because PHP requires every catch type to implement `Throwable`, which is a language guarantee rather than an inference.
 
 **The logged-in user.** The framework returns it as the `Authenticatable` contract (a guard's
 `user()`, the `Auth` facade) or untyped (`Request::user()`), and the app calls its own user model's
@@ -1026,7 +1026,8 @@ Per class, the resolver builds a scope:
 11. Eloquent relation methods (`hasMany`, `belongsTo`, `hasOne`, `belongsToMany`, `morphMany`, `morphOne`, `morphToMany`, `hasManyThrough`, `hasOneThrough`) return a `Relation` subclass that forwards any method it does not itself declare to the query builder of the related model, via Laravel's `ForwardsCalls` trait. Reading the method body for `return $this->hasMany(Target::class)` (or the same call further chained, e.g. `->withDefault()`) gives the related model that a caller chaining `.where()`, `.get()`, `.count()` and similar actually reaches; a short, explicit list of relation-only mutators (`attach`, `sync`, `associate`, `save`, and similar) is excluded from that forwarding since they do not return a builder. The same relation information resolves the model accessed as a bare property (`$order->items`), which Eloquent's `__get` resolves to the related model or a collection of them depending on whether the relation is singular or plural, never to the `Relation` object itself.
 12. A model's `$casts` and legacy `$dates` arrays are read for date-family cast types (`date`, `datetime`, `immutable_date`, `immutable_datetime`, and their `custom_datetime`/format-suffixed variants) and typed as `Carbon\Carbon` or `Carbon\CarbonImmutable`; these are attributes Eloquent's `__get` casts at runtime, never real PHP properties, so no other part of the source names their type. `created_at` and `updated_at` resolve to `Carbon\Carbon` on every model by the same default even with no explicit cast entry, and `deleted_at` does the same when the model uses `SoftDeletes`, because Eloquent applies these casts unconditionally, not by convention a project could deviate from silently.
 13. A call that makes a Closure instead of calling (first-class callable syntax, `$this->present(...)`, `self::compare(...)`, `strlen(...)`, and partial application, `$this->pad(?, 2)`) resolves its target like the call would, and the `calls` edge carries `callable: true`: `callers` and `impact` follow it, because the Closure is usually called somewhere. Nothing the call itself would do is read where it is written: no redirect, message or abort, no access check, no table, event, dispatch, observer or listener, no container resolution, and no write or outbound call in `effects`. Its argument list holds a placeholder, not arguments, and every reader goes through `Calls::args()`, which gives none for it. Two references on one line merged into one edge keep `callable` only when both are.
-14. Anything else becomes an `unresolved` row with the expression, receiver hint and member name, so it can be listed and improved later.
+14. Two more ways a method's body gives a type no signature declares. A method with no declared return type whose every return (not counting those of a closure inside it) is the same chain of calls on the object is that chain, read on the receiver call by call: `openItems()` returning `$this->items()->whereNull('closed_at')` gives the builder of the related model, so `foreach ($order->openItems()->get() as $item)` types `$item`; a helper of a helper (`return $this->openItems()->latest()`) is read the same way, an inherited method counts, and a method that may also return something else (`null`, another chain) is not typed. The method node keeps the chain as `return_via`. And a variable passed to a parameter taken by reference with a declared type (`?Request &$request`) is of that type after the call, however it started; the method node lists those parameters in `by_ref`.
+15. Anything else becomes an `unresolved` row with the expression, receiver hint and member name, so it can be listed and improved later.
 
 Heuristic resolution (`unique_member`) is disabled by default and enabled with `--heuristics`. It never silently upgrades to a confident edge.
 
@@ -1159,7 +1160,8 @@ connections   links_to, reached_from (screens, up to 50 each, and the totals)
 on_save       per route that changes data and that an action goes to: route, actions, and what it
               does (writes, tables, events, jobs, observers, mails, notifications, http, redirects,
               messages), each with the branches it is on and the guards before it counted,
-              without file, line or method (section 4.8)
+              without file, line or method; the hooks it runs (model and event) and the limits
+              as counts (section 4.8)
 limits        what could not be read: a view not found, an include with a computed name, a locale note
 fingerprint   skeleton, sections {screen, access, fields, actions, connections, on_save}
 ```
@@ -1450,7 +1452,9 @@ little about when a write runs. The summary of `mapin:skeleton` prints the write
 messages of each save route with that text.
 
 **Grouping and order.** One entry per model and write, table and write, event, job, observer, class,
-client and verb, redirect target, and message. Effects rank by three counts, fewer first: the
+client and verb, redirect target, and message. A write through a query (`mass`) and a quiet one are
+groups of their own, apart from the same write on the model: they fire nothing and it fires its
+events, so the place kept for one must not hide the other. Effects rank by three counts, fewer first: the
 conditions that are no guard (the branches, cases, catches and loops it is on, those an edge cut
 included), then how many calls away from the handler it is, then the guards (the checks it passed
 on the way). `quiet` is no condition on whether it runs, and does not count. The one kept of a group
@@ -1460,8 +1464,13 @@ order: on a big flow the first lines are what happens on every save that gets pa
 the rest is what happens in some cases. A write behind two checks goes before one inside an `if`,
 whatever the checks. The skeleton
 lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and leaves out `in`,
-`line`, `depth` and `places`, so moving code around does not make a sheet stale. The skeleton's
-`schema_version` is 2.
+`line`, `depth` and `places`, so moving code around does not make a sheet stale. Its `hooks` say
+only which event of which model (`{model, event}`, once each, same cap), not where the hook is
+written nor the conditions of the write that fires it; its `limits` say, only when the walk left
+something out, `calls_not_followed: true` when there are calls past the depth (`mapin:effects` has
+how many: the count moves with any new call down there, and the sheet would go stale with it),
+and the counts `not_followed` (hooks, observers and listeners the depth left out) and `cycles`
+(places where a hook, observer or listener came back into itself). The skeleton's `schema_version` is 2.
 
 **What the build stores for it.** A `--full` build once to have it everywhere:
 

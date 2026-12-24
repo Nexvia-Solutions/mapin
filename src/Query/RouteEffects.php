@@ -492,7 +492,10 @@ final class RouteEffects
                 $effect['follow'][] = ['key' => $hook['in'], 'lines' => $hook['until'] !== null ? [$hook['line'], $hook['until']] : null,
                     'what' => 'hook '.$model.' '.$hook['event'].' ('.$hook['in'].':'.$hook['line'].')'];
             }
-            $found[] = ['writes', $model."\0".strtolower($write)."\0".($through ?? ''), $effect];
+            // A write through a query and a quiet one fire nothing, the same write on the model fires
+            // its events: each is a group of its own, so the place kept for one cannot hide the other.
+            $fires = $mass ? 'query' : (($effect['quiet'] ?? false) ? 'quiet' : '');
+            $found[] = ['writes', $model."\0".strtolower($write)."\0".($through ?? '')."\0".$fires, $effect];
             foreach ($observers as $observer => $methods) {
                 $found[] = ['observers', $observer."\0".$model, ['observer' => $observer, 'model' => $model, 'methods' => $methods, ...$at]];
             }
@@ -730,7 +733,8 @@ final class RouteEffects
     }
 
     /**
-     * Keeps one effect per group: the one that ranks first (rank(): fewest branches, then closest,
+     * Keeps one effect per group (for a write: model, write, relation, and whether it goes through a
+     * query or is quiet): the one that ranks first (rank(): fewest branches, then closest,
      * then fewest guards; BFS order breaks a tie), with how many places reach it.
      *
      * @param  array<string, array<string, array<string,mixed>>>  $found
