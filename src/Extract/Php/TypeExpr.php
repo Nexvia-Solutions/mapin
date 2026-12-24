@@ -66,11 +66,31 @@ final class TypeExpr
     }
 
     /**
-     * First class-like type from a docblock type expression such as "\Foo|null" or "Foo[]".
+     * The names a docblock declares as templates (`@template TValue`, `@template-covariant`,
+     * `@template-contravariant`, and the `@phpstan-` and `@psalm-` forms). Inside the class or the
+     * method that declares them they stand for a type given elsewhere, not for a class.
+     *
+     * @return list<string>
+     */
+    public static function templateNames(?string $doc): array
+    {
+        if ($doc === null || preg_match_all('/@(?:phpstan-|psalm-)?template(?:-covariant|-contravariant)?\s+([A-Za-z_][A-Za-z0-9_]*)/', $doc, $matches) === 0) {
+            return [];
+        }
+
+        return array_values(array_unique($matches[1]));
+    }
+
+    /**
+     * First class-like type from a docblock type expression such as "\Foo|null" or "Foo[]". A
+     * template name in scope is no class, even when a class imported with `use` has the same name
+     * (PHPStan reads it the same way): that part is skipped, and an expression made only of
+     * templates gives no type.
      *
      * @param  array<string,string>  $uses
+     * @param  list<string>  $templates  the template names of the class and of the method or function
      */
-    public static function fromDoc(?string $expr, ?string $namespace = null, array $uses = []): ?string
+    public static function fromDoc(?string $expr, ?string $namespace = null, array $uses = [], array $templates = []): ?string
     {
         if ($expr === null) {
             return null;
@@ -90,7 +110,7 @@ final class TypeExpr
 
                 continue;
             }
-            if (preg_match('/^[A-Za-z_\\\\][A-Za-z0-9_\\\\]*$/', $part) !== 1) {
+            if (preg_match('/^[A-Za-z_\\\\][A-Za-z0-9_\\\\]*$/', $part) !== 1 || in_array($part, $templates, true)) {
                 continue;
             }
             if (str_starts_with($part, '\\')) {

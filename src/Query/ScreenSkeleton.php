@@ -30,7 +30,7 @@ final class ScreenSkeleton
     private const MAX_NEIGHBOURS = 50;
 
     /** Effect kinds `on_save` lists, in this order. */
-    private const EFFECT_KINDS = ['writes', 'tables', 'events', 'jobs', 'observers', 'mails', 'notifications', 'http', 'redirects', 'messages'];
+    private const EFFECT_KINDS = ['writes', 'tables', 'events', 'jobs', 'observers', 'hooks', 'mails', 'notifications', 'http', 'redirects', 'messages'];
 
     /**
      * @param  int  $effectsDepth  how far `on_save` walks from a route's handler (mapin.effects.depth)
@@ -40,7 +40,7 @@ final class ScreenSkeleton
     public function __construct(
         private readonly SqliteStore $store,
         private readonly ?Translations $translations = null,
-        private readonly int $effectsDepth = 3,
+        private readonly int $effectsDepth = RouteEffects::DEPTH,
         private readonly int $effectsListed = 8,
         private readonly ?Translations $messages = null,
     ) {}
@@ -301,6 +301,10 @@ final class ScreenSkeleton
                     $entry[$kind.'_total'] = count($list);
                 }
             }
+            $limits = self::limitCounts($found['limits'] ?? []);
+            if ($limits !== []) {
+                $entry['limits'] = $limits;
+            }
             $entries[] = $entry;
         }
 
@@ -316,16 +320,59 @@ final class ScreenSkeleton
      */
     private function effect(string $kind, array $effect, array $screens): array
     {
+        // A hook is which event of which model it runs on: where it is written and the conditions
+        // of the write that fires it are in `mapin:effects`.
+        if ($kind === 'hooks') {
+            return ['model' => $effect['model'], 'event' => $effect['event']];
+        }
         unset($effect['in'], $effect['line'], $effect['places'], $effect['depth']);
         if ($kind === 'redirects' && isset($screens[$effect['to']])) {
             $effect['screen'] = $screens[$effect['to']]['key'];
             $effect['screen_title'] = $screens[$effect['to']]['title'];
         }
-        if ($effect['when'] === []) {
+        // Here `when` keeps only the branches; the guards before the effect are counted with the
+        // ones a cut left out. An effect with no `when` but a count runs after those checks, not
+        // always (RouteEffects::describeWhen() says it so).
+        $when = $effect['when'] ?? [];
+        $branches = array_values(array_filter($when, static fn (array $c): bool => ! ($c['guard'] ?? false)));
+        $effect['when'] = $branches;
+        $effect['when_more_guards'] = count($when) - count($branches) + (int) ($effect['when_more_guards'] ?? 0);
+        if ($branches === []) {
             unset($effect['when']);
+        }
+        if ($effect['when_more_guards'] === 0) {
+            unset($effect['when_more_guards']);
         }
 
         return $this->nonNull($effect);
+    }
+
+    /**
+     * What the walk of a route did not follow: `true` when there are calls past the depth (their
+     * count moves with any new call down there, and `mapin:effects` has it), and counts of the
+     * hooks, observers and listeners the depth left out and of the cycles it read once. Nothing
+     * when it followed everything.
+     *
+     * @param  array<int, array<string,mixed>>  $limits  RouteEffects' `limits`
+     * @return array{calls_not_followed?: true, not_followed?: int, cycles?: int}
+     */
+    private static function limitCounts(array $limits): array
+    {
+        $depth = [];
+        $cycles = 0;
+        foreach ($limits as $limit) {
+            if ($limit['kind'] === 'depth') {
+                $depth = $limit;
+            } elseif ($limit['kind'] === 'cycle') {
+                $cycles++;
+            }
+        }
+
+        return array_filter([
+            'calls_not_followed' => ((int) ($depth['calls_not_followed'] ?? 0)) > 0 ? true : null,
+            'not_followed' => count((array) ($depth['not_followed'] ?? [])),
+            'cycles' => $cycles,
+        ]);
     }
 
     /** @return array<string, array{key: string, title: ?string}> route key => the screen it serves */

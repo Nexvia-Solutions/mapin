@@ -910,9 +910,10 @@ Anonymous classes (Laravel migrations) get a synthetic key `class:anonymous@data
 | `relates` | class -> class (models) | `relation`: hasMany, belongsTo, ...; `method` |
 | `maps_table` | class -> table | from `$table` or naming convention; `source` |
 | `touches_table` | class or method -> table | migrations (`op`: create, alter, drop) and `DB::table` |
-| `dispatches` | method -> class (job or event) | `via`: dispatch, event, Bus, Event facade |
+| `dispatches` | method -> class (job or event), or class (model) -> class (event) | `via`: dispatch, event, Bus, Event facade. From a model, its `$dispatchesEvents`, with `events`: the model events that dispatch it |
 | `listens` | class -> class (event) | from `$listen`, `Event::listen`, `#[ListensTo]`-style discovery |
 | `observes` | class -> class (model) | `Model::observe()` and `#[ObservedBy]` |
+| `hooks` | method -> class (model or trait) | A model hook: `static::created(...)` and the other model events (`EloquentWrites::EVENTS`) in a model's `boot()` or `booted()`, a trait's `boot{Trait}()`, or `Order::created(...)` anywhere. From the method it is written in, with `event` and, for a closure, `until` (its last line; the edge's line is its first): the hook is those lines, not the method. A callable (`[self::class, 'stamp']`, `self::stamp(...)`) gives the edge from that method, which runs whole. `forwards` when `static::`, `self::` or `parent::` registered it: it holds for the models that extend this one |
 | `schedules` | method -> class (command) or method | from `Kernel::schedule` and `routes/console.php` |
 | `documents` | section -> any node | from Markdown mentions; `match`: class, path, route, table |
 | `links_doc` | doc -> doc | Markdown links |
@@ -956,7 +957,7 @@ Every `calls`, `instantiates`, `resolves` and `renders` edge records how the tar
 | `unique_member` | method name defined by exactly one class in the project (heuristic, off by default) | 0.4 |
 | `unresolved` | none of the above; stored in `unresolved`, not as an edge | 0.0 |
 
-A value carried through a local variable assignment (`local_assign`) or forwarded through a relation or facade keeps the resolution kind of its underlying source; confidence is the minimum of the source's confidence and the kind above, never higher than either alone. `catch` is 1.0, not 0.8, because PHP requires every catch type to implement `Throwable`, which is a language guarantee rather than an inference.
+A value carried through a local variable assignment (`local_assign`) or forwarded through a relation or facade keeps the resolution kind of its underlying source; confidence is the minimum of the source's confidence and the kind above, never higher than either alone. A query chain is typed call by call however long it is (`Order::where(...)->...->lockForUpdate()->get()` is `collection<Order>`), and the item of a `foreach` over it is the model. The type of a variable is the last one assigned to it in the method, whatever branch it was assigned in: an item reassigned inside an `if` from a method that declares no return type (`$order = $this->convert($order)`) is untyped from there on; from a method that declares one it keeps that type. `catch` is 1.0, not 0.8, because PHP requires every catch type to implement `Throwable`, which is a language guarantee rather than an inference.
 
 **The logged-in user.** The framework returns it as the `Authenticatable` contract (a guard's
 `user()`, the `Auth` facade) or untyped (`Request::user()`), and the app calls its own user model's
@@ -1018,6 +1019,7 @@ Per class, the resolver builds a scope:
 7. Docblock types are unwrapped before use, not read literally, because Illuminate and PHPStan-annotated userland code both rely on syntax a plain `@return Type` reader cannot parse:
    - **Conditional return types** (`@return ($key is null ? \Illuminate\Http\Request : mixed)`), used throughout the framework for helpers and methods whose result depends on whether an argument was passed (`request()`, `session()`, `Request::route()`, and dozens more). The resolver takes the `is null` true branch, because that is the no-argument case, which is overwhelmingly the case used for further chaining.
    - **Generic type parameters** (`@return \Illuminate\Database\Eloquent\Builder<static>`, `Collection<int, User>`), used across Eloquent's own source for `Model::on()`, `newQuery()`, and most builder-returning methods. The resolver strips the `<...>` suffix and resolves the base class; the type parameter itself is not modelled.
+   - **Template names** (`@template TValue`, `@template-covariant`, `@template-contravariant`, and the `@phpstan-` and `@psalm-` forms) stand for a type given elsewhere, not for a class. A name the class declares holds in all its methods and properties, a name a method, function or closure declares only inside it; inside that scope it wins over a class imported with `use` under the same name, as in PHPStan. A docblock type made only of templates (`@return TValue|null` on `Collection::first()`) gives no type, so a call on the result stays unresolved instead of reaching a class that does not exist (`Illuminate\Support\TValue`). The template is not replaced by the type given for it (`Collection<int, User>`): that is not modelled either.
    - Both are Laravel and PHPStan-specific conventions, not general PHPDoc, and both must be handled for Eloquent chain resolution to work at all, since the framework's own base classes use them pervasively.
 8. `catch (SomeException $e)` types the caught variable for the rest of the catch block at confidence 1.0. Any variable typed to a class, indexed or not, gets PHP's `Throwable` interface methods (`getMessage`, `getCode`, `getFile`, `getLine`, `getTraceAsString`, `__toString` as scalar-returning; `getPrevious` returning `Throwable` again, so a further `->getMessage()` still chains) resolved without needing the concrete exception class in the index, because every catchable type in PHP guarantees them by language contract, not by convention.
 9. A small, explicit table of manager-to-contract forwarding is consulted when a direct method lookup fails on a manager or factory class: today this covers `Illuminate\Contracts\Auth\Factory` forwarding to `Illuminate\Contracts\Auth\Guard`, because Laravel's `AuthManager` implements `Factory` but answers `user()`, `id()`, `check()` and similar through `__call` delegation to the resolved guard. This is a named, documented quirk of a specific class, not a general fallback, and the table stays short by design; broadening it further belongs to phase 2 review, not an unlimited allowlist.
@@ -1025,7 +1027,8 @@ Per class, the resolver builds a scope:
 11. Eloquent relation methods (`hasMany`, `belongsTo`, `hasOne`, `belongsToMany`, `morphMany`, `morphOne`, `morphToMany`, `hasManyThrough`, `hasOneThrough`) return a `Relation` subclass that forwards any method it does not itself declare to the query builder of the related model, via Laravel's `ForwardsCalls` trait. Reading the method body for `return $this->hasMany(Target::class)` (or the same call further chained, e.g. `->withDefault()`) gives the related model that a caller chaining `.where()`, `.get()`, `.count()` and similar actually reaches; a short, explicit list of relation-only mutators (`attach`, `sync`, `associate`, `save`, and similar) is excluded from that forwarding since they do not return a builder. The same relation information resolves the model accessed as a bare property (`$order->items`), which Eloquent's `__get` resolves to the related model or a collection of them depending on whether the relation is singular or plural, never to the `Relation` object itself.
 12. A model's `$casts` and legacy `$dates` arrays are read for date-family cast types (`date`, `datetime`, `immutable_date`, `immutable_datetime`, and their `custom_datetime`/format-suffixed variants) and typed as `Carbon\Carbon` or `Carbon\CarbonImmutable`; these are attributes Eloquent's `__get` casts at runtime, never real PHP properties, so no other part of the source names their type. `created_at` and `updated_at` resolve to `Carbon\Carbon` on every model by the same default even with no explicit cast entry, and `deleted_at` does the same when the model uses `SoftDeletes`, because Eloquent applies these casts unconditionally, not by convention a project could deviate from silently.
 13. A call that makes a Closure instead of calling (first-class callable syntax, `$this->present(...)`, `self::compare(...)`, `strlen(...)`, and partial application, `$this->pad(?, 2)`) resolves its target like the call would, and the `calls` edge carries `callable: true`: `callers` and `impact` follow it, because the Closure is usually called somewhere. Nothing the call itself would do is read where it is written: no redirect, message or abort, no access check, no table, event, dispatch, observer or listener, no container resolution, and no write or outbound call in `effects`. Its argument list holds a placeholder, not arguments, and every reader goes through `Calls::args()`, which gives none for it. Two references on one line merged into one edge keep `callable` only when both are.
-14. Anything else becomes an `unresolved` row with the expression, receiver hint and member name, so it can be listed and improved later.
+14. Two more ways a method's body gives a type no signature declares. A method with no declared return type whose every return (not counting those of a closure inside it) is the same chain of calls on the object is that chain, read on the receiver call by call: `openItems()` returning `$this->items()->whereNull('closed_at')` gives the builder of the related model, so `foreach ($order->openItems()->get() as $item)` types `$item`; a helper of a helper (`return $this->openItems()->latest()`) is read the same way, an inherited method counts, and a method that may also return something else (`null`, another chain) is not typed. The method node keeps the chain as `return_via`. And a variable passed to a parameter taken by reference with a declared type (`?Request &$request`) is of that type after the call, however it started; the method node lists those parameters in `by_ref`.
+15. Anything else becomes an `unresolved` row with the expression, receiver hint and member name, so it can be listed and improved later.
 
 Heuristic resolution (`unique_member`) is disabled by default and enabled with `--heuristics`. It never silently upgrades to a confident edge.
 
@@ -1157,7 +1160,9 @@ actions       key, kind, label, route, routes (when it goes to more than one), r
 connections   links_to, reached_from (screens, up to 50 each, and the totals)
 on_save       per route that changes data and that an action goes to: route, actions, and what it
               does (writes, tables, events, jobs, observers, mails, notifications, http, redirects,
-              messages), each with its conditions, without file, line or method (section 4.8)
+              messages), each with the branches it is on and the guards before it counted,
+              without file, line or method; the hooks it runs (model and event) and the limits
+              as counts (section 4.8)
 limits        what could not be read: a view not found, an include with a computed name, a locale note
 fingerprint   skeleton, sections {screen, access, fields, actions, connections, on_save}
 ```
@@ -1324,10 +1329,14 @@ The edge meta keeps `verb` (when known), `url` as matched, and `source`, the arg
 when it was not a plain literal.
 
 **Test files.** A call in a JS test file is a test's, not a request of the application, and gets
-no `requests` edge (nor an `unresolved` row). The file is still read. Which files are tests is
-`mapin.js.test_files`, `fnmatch` patterns on the path from the project root where `*` also
-crosses folders: `*.test.*`, `*.spec.*` and `*__tests__/*` by default; an empty list reads the
-calls of every JS file. A change there needs `--full`.
+no `requests` edge (nor an `unresolved` row). The file is still read, and its nodes carry `test`
+(section 4.9). Which files are tests is one list, `mapin.js.test_files`, read by both: an entry
+that ends in `/` and has no wildcard is a folder of exactly that name at any depth (`test/` takes
+`test/a.js` and `app/test/a.js`, not `latest/a.js` or `contest/a.js`; with more than one segment
+the folders follow each other in that order); any other entry is an `fnmatch` pattern on the path
+from the project root, where `*` also crosses folders. By default: `*.test.*`, `*.spec.*`,
+`__tests__/`, `__mocks__/`, `test/`, `tests/`, `spec/` and `e2e/`. An empty list makes no file a
+test. A change there needs `--full`.
 
 **Limits.** A URL that arrives from outside the file (a prop, a `data-*` attribute, a function
 parameter, a value from the server) is state flow and is not followed. A module re-exporting a
@@ -1345,20 +1354,52 @@ what the "what happens when you save" part of a screen's sheet is written from, 
 actions goes to. It reads the graph, never the code, and calls no model.
 
 **The walk.** From the route's handler, `depth` hops of `calls` edges into project methods (default
-3, `mapin.effects.depth`), only at confidence 0.8 or more, the access analysis's bar (4.6). A sync
-listener of an event it dispatches and the observer methods a write wakes are followed too, one hop
-further, like a call. A queued listener and a queued job are listed and not followed: they run
-later, somewhere else. Vendor methods are not walked.
+5, `mapin.effects.depth`; 5 reaches what the hooks of a write and the services they call write, at
+about the same time per route as 3), at confidence 0.7 or more (`mapin.effects.min_confidence`), one step
+below the access analysis's bar (4.6): it takes in a call on a model that a relation or a query
+returns (`$entry->account->stampLastEntry()`, `eloquent`), or on a variable assigned from one
+(`$account = Account::where(...)->first(); $account->close()`, `local_assign` at 0.7), and
+one a docblock types. A model's hooks and most of the writes a handler starts go this way. A call
+only an interface or a unique member name types is not followed. A sync
+listener of an event it dispatches is followed too, one hop further, like a call, and so is what a
+write that fires the model's events wakes: the observer methods, the model's hooks (only the lines
+of the hook) and the sync listeners of the events its `$dispatchesEvents` maps. A queued listener
+and a queued job are listed and not followed: they run later, somewhere else. Vendor methods are
+not walked.
+
+**Which writes fire the model's events.** Read from Laravel's code (`Eloquent\Model`, `Builder`,
+`SoftDeletes`, `Relations\HasOneOrMany`), and kept in `EloquentWrites`:
+
+| Write | Events |
+|---|---|
+| `save()`, `push()` on a model | saving, creating or updating, created or updated, saved |
+| `update()`, `touch()` on a model | saving, updating, updated, saved |
+| `increment()`, `decrement()`, `incrementEach()` on a model | updating and updated only |
+| `delete()` on a model, `Model::destroy()` | deleting, deleted (`forceDelete()` adds forceDeleting and forceDeleted) |
+| `restore()` on a model | restoring, the update events, restored |
+| `create()`, `forceCreate()`, `firstOrCreate()`, `updateOrCreate()`, `createMany()`, from a model, the class, a query or a relation; a relation's `save()` and `saveMany()` | the create events (`updateOrCreate()` the save ones) |
+| anything else through a query (`Order::where()->update()`, a builder variable, a relation's `update()` or `delete()`, `insert()`, `upsert()`), or on the class (`Order::increment()`) | none: `mass: true` |
+| a `...Quietly()` write, or one inside `Model::withoutEvents()` | none: `quiet: true` |
+| a pivot write, `associate()`, `dissociate()` | none |
+
+The build records how each write's receiver was typed (`via`), so a relation's `update()` and
+`Order::increment()` read as queries, and `Order::where()->first()->update()` as a write on one
+model. In a graph built before `via`, a write after a query start on the same line is a mass write.
 
 **What it lists.**
 
 | Kind | What it is |
 |---|---|
-| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`RouteEffects::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), which fires no model event and wakes no observer. `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true` |
+| `writes` | A call to a model (a class with a `maps_table` edge) with a method that writes: `create`, `save`, `update`, `delete`, `destroy`, `increment`, `upsert`, `sync`, `attach`, `touch` ... (`EloquentWrites::WRITES`). `mass: true` when the write goes through a query (`X::where()->update()`), `quiet: true` when it is quiet or inside `withoutEvents()`: neither fires a model event (the table above). `relation` names the relation a write goes through (`$order->items()->create()`); a pivot write (`sync`, `attach`, `detach`, `toggle`, `updateExistingPivot`) is on the owner, with `pivot: true`. `columns`, the columns it names: the keys of its literal array (`create([...])`, `update([...])`, the rows of `insert()`, both arrays of `updateOrCreate()`), the literal column of `increment('stock')` and the keys of its extra array, and for `save()` and `update()` the columns set on the same receiver before it in the method (`$order->status = ...`, `fill([...])`, `forceFill([...])`, `setAttribute('status', ...)`); a `fill([...])` chained right before a `save()` is that save's
+only, and what a closure sets on its parameter stays inside the closure (a parameter starts clean
+there); the columns of every place that reaches the write. A write named on a collection is no
+write: `push()` adds an item to it, and an Eloquent collection has no write method |
 | `tables` | `DB::table('x')` ending in a write (`op`: `insert`, `update`, `delete`, `upsert`, `increment` ...). One that only reads is no effect |
 | `events` | A dispatched event with its listeners (`queued: true` for a `ShouldQueue` one) |
 | `jobs` | A dispatched class with no listener that implements `ShouldQueue` (`queued: true`) or uses the bus `Dispatchable` |
-| `observers` | The observer of a model written one by one, with the methods the write wakes (`created`, `updated`, `saved`, `deleted` ...) |
+| `observers` | The observer of a model whose write fires its events, with the methods the write wakes (`created`, `updated`, `saved`, `deleted` ...). One registered by name (`Order::observe(...)` in a provider) is that class's only: a parent's is not woken by a child's write. A limit: one a parent registers with `static::observe()` in its `boot()`, or with `#[ObservedBy]`, does reach its children in Laravel, and is not followed for a child here |
+| `hooks` | A hook the write runs: `model`, `event`, `hook` (the method it is written in) and `hook_line`; `in` and `line` are where the write is. The model's own, its traits' and its parents' (those registered with `static::`, `self::` or `parent::`) |
+| `limits` | What the walk did not follow: `cycle` (a hook, observer or listener reached again from inside itself, as when a hook creates another row of its own model: it runs again in the application, and is read once here; also when it closes through a method read before by another way, as when the hook calls back the service method that saved, if that method saves itself; one entry per place it closes, `in` and `line`), and `depth` (`not_followed`, the hooks, observers and listeners one hop past the last one, and `calls_not_followed`, how many calls into project methods) |
 | `mails`, `notifications` | A class built with `new` whose parent chain reaches `Illuminate\Mail\Mailable` or `Illuminate\Notifications\Notification` |
 | `http` | A call to the `Http` facade, its factory or pending request, or Guzzle: one per line, with the verb when the line names one |
 | `redirects` | `redirect()->route()`, `Redirect::route()`, `to_route()`, `redirect(route())` and `->to(route())` (a route, and the screen it serves in the skeleton), `back()`, `redirect()->back()` and `redirect('/path')` |
@@ -1369,6 +1410,11 @@ is rendered with the application's translator in the language asked for (`--loca
 application's own by default); a computed part is `…`. A message with nothing literal keeps the code
 that builds it as `source`.
 
+Without `--json`, `mapin:effects` prints every list, the hooks included, one line each: a write with
+its `(pivot)`, `(query)` or `(quiet)` and its columns, then its conditions (`always` when there are
+none, `(+1 branch, +3 checks not shown)` when some were left out) and where it is written; and at the end the `limits`, so a
+short list is not taken for the whole answer.
+
 **Conditions.** Every effect has `when`: the conditions it runs under, outermost first, those of
 each call on the way to it and those where it is written. `ControlFlow` reads them from the nodes
 above the code in its method: `if` (the body of an `if` or `elseif`, the true side of a ternary,
@@ -1376,26 +1422,66 @@ the right side of `&&`, the right side of `??` as "left === null", a closure giv
 `else` (an `else`, the false side of a ternary, the right side of `||`, a closure given to
 `->unless()`), `case` (a `match` arm or a `switch` case), `catch` (the exception types) and `loop`
 (a loop body, or a closure given to a method that calls it once per item: `each`, `map`, `filter`,
-`chunk`, `array_map` ...). A `try`, a `finally` and a closure given to anything else
-(`DB::transaction()`, a lock) are transparent. At most 3 conditions per edge and 4 per effect
-(`when_more` counts the rest), each printed on one line and cut at 80 characters. No `when` means it
-runs whenever the route does, as far as a static reading tells: an early `return`, an exception
-thrown before it or a loop over nothing is not seen.
+`chunk`, `array_map` ...). After an `if` that always leaves (its body ends in `return`, `throw`,
+`exit`, `abort()`, `continue` or `break`), the rest of the block runs under `else` and that `if`'s
+condition, or `if` and what a `!` negated (`if (! $order) return;` leaves `if $order`), whether or
+not the `if` has an `else`; each `elseif` that leaves right after it adds its own (one after an
+`elseif` that does not leave says nothing sure), and an `if` whose `else` leaves gives `if`. A call
+that leaves on its first argument does the same: `abort_if($x, 403)` and `throw_if($x, ...)` give
+`else $x`, `abort_unless($x, 403)` and `throw_unless($x, ...)` give `if $x`. A closure given to
+`withoutEvents()` is `quiet`, kept whatever the number of conditions. A `try`, a `finally` and a
+closure given to anything else (`DB::transaction()`, a lock) are transparent. At most 3 conditions
+per edge and per method fact (`quiet` aside) and 4 per effect (the outermost), each printed on one
+line and cut at 80 characters. What an earlier `if` or call that leaves says is marked
+`guard: true` and is cut first, the outermost guard before the others: the branch, case, catch or
+loop a write is on says more about when it runs than a check it passed on the way. A branch (a
+condition that is no guard) is cut only when the branches alone are more than 4, on an edge too: an
+edge with four branches keeps the four. What is cut is not lost, and is counted apart:
+`when_more` is how many branches and `when_more_guards` how many guards were left out, on the edge
+or fact, and an effect's pair adds those of every edge on the way to its own cut. So `when_more`
+says the write may be on a branch not shown, and `when_more_guards` only that it passed more checks
+on the way. No `when` and neither count
+means it runs whenever the route does, as far as a static reading tells: an exception thrown before
+it by a method it calls (`$this->authorize()`, a `findOrFail()`), an `if` that only leaves on some
+of its paths, or a loop over nothing is not seen.
+
+**In the skeleton.** `on_save` keeps in `when` only the branches, for every kind of effect, and
+counts the guards in `when_more_guards`, those it took out and those a cut had left out already.
+So an effect with no `when` and a `when_more_guards` runs after those checks, never always, and
+only one with no `when`, no `when_more` and no `when_more_guards` runs always. The text outputs
+say it the same way, from `RouteEffects::describeWhen()`: `always`, `after 2 checks`, or the
+branches and what is not shown (`if $request->kind === 'fee' (+2 checks not shown)`).
+`mapin:effects` keeps the guards in `when`, the full answer for one route; the skeleton keeps a
+screen's sheet short, and a check every save passes (a permission, a validation that leaves) says
+little about when a write runs. The summary of `mapin:skeleton` prints the writes, redirects and
+messages of each save route with that text.
 
 **Grouping and order.** One entry per model and write, table and write, event, job, observer, class,
-client and verb, redirect target, and message. The one kept is the one reached under the fewest
-conditions; `places` counts how many places reach it, and `in`, `line` and `depth` say where the
-kept one is written and how many calls away from the handler. Each list goes from what always runs
-to what runs under more conditions, and then from the closest to the handler: on a big flow the
-first lines are what happens on every save, and the rest is what happens in some cases. The skeleton
+client and verb, redirect target, and message. A write through a query (`mass`) and a quiet one are
+groups of their own, apart from the same write on the model: they fire nothing and it fires its
+events, so the place kept for one must not hide the other. Effects rank by three counts, fewer first: the
+conditions that are no guard (the branches, cases, catches and loops it is on, those an edge cut
+included), then how many calls away from the handler it is, then the guards (the checks it passed
+on the way). `quiet` is no condition on whether it runs, and does not count. The one kept of a group
+is the one that ranks first; `places` counts how many places reach it, and `in`, `line` and `depth`
+say where the kept one is written and how many calls away from the handler. Each list goes in that
+order: on a big flow the first lines are what happens on every save that gets past the checks, and
+the rest is what happens in some cases. A write behind two checks goes before one inside an `if`,
+whatever the checks. The skeleton
 lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and leaves out `in`,
-`line`, `depth` and `places`, so moving code around does not make a sheet stale. The skeleton's
-`schema_version` is 2.
+`line`, `depth` and `places`, so moving code around does not make a sheet stale. Its `hooks` say
+only which event of which model (`{model, event}`, once each, same cap), not where the hook is
+written nor the conditions of the write that fires it; its `limits` say, only when the walk left
+something out, `calls_not_followed: true` when there are calls past the depth (`mapin:effects` has
+how many: the count moves with any new call down there, and the sheet would go stale with it),
+and the counts `not_followed` (hooks, observers and listeners the depth left out) and `cycles`
+(places where a hook, observer or listener came back into itself). The skeleton's `schema_version` is 2.
 
 **What the build stores for it.** A `--full` build once to have it everywhere:
 
 - `when` on `calls`, `instantiates`, `resolves`, `dispatches`, `touches_table` and `links_route`
-  edges that run under a condition.
+  edges that run under a condition, and on the method facts (messages, redirects), with `when_more`
+  (branches) and `when_more_guards` (guards) when some were cut.
 - `members`, on a `calls` edge, every member called on one line from one place to one class, in
   order. The store keeps one edge per type, ends, file and line, so before only the last member
   written survived and `X::where()->update()` read as a `where`. `on` says the receiver was a query
@@ -1406,9 +1492,18 @@ lists at most `mapin.effects.listed` (8) of each kind with a `<kind>_total`, and
   are read as dispatches, like `event()`.
 - On a project method's node, `messages` and `redirects` (back, a path), each with its line and
   conditions. They are not loaded into the symbol index the resolver uses.
+- On a `calls` edge with a write on a model, `via` (how its receiver was typed: `instance`,
+  `builder`, `static`, `relation` or `collection`) and `columns`, each keyed by the write.
+- `hooks` edges for the model hooks, and a `dispatches` edge from a model for each event class of
+  its `$dispatchesEvents`, with the model `events`. The first parameter of a hook's closure is the
+  model, so what the hook calls on it resolves.
 
 **Limits.** A write on a variable whose type the graph does not know is not seen (it is in
-`unresolved`). A write a vendor base class does for the project (a repository's `create()` that
+`unresolved`). A hook given as an invokable object or a string, the events of a custom pivot model
+(`using()`), and `retrieved`, `replicating` and the other events that are not model writes are not
+read. A column built at runtime (an array held in a variable, a computed key) is not listed, and
+the columns set on a model are those of the same method only. A hook that writes its own model
+again is read once (`limits`), whatever the number of times it runs. A write a vendor base class does for the project (a repository's `create()` that
 calls `$this->model->create()` in a package), an event named by a string, a listener the graph does
 not know, a class built from a config value, a model event fired by hand, and a call below 0.8 are
 not effects here, and neither is a Closure made out of a write (`$order->update(...)`, a `callable` edge, section 4.1 rule 13), which writes nothing where it is made. A message held in a variable is listed by its source. Both sides of a condition
@@ -1469,10 +1564,10 @@ class field that is no function) says nothing either: `this.onTick()` calls what
 holds, often a function handed to the constructor. Found on a desktop client whose classes take
 their callbacks that way: 38 calls had been reported as missing methods.
 
-**Tests.** `*.test.*`, `*.spec.*` and a file under `test/`, `tests/`, `spec/`, `__tests__/`,
-`__mocks__/` or `e2e/` are tests: their nodes carry `test`, and `callers` and `impact` leave them
-out unless `include_tests` asks for them, so a function called from twenty tests does not drown
-the two places the application calls it.
+**Tests.** The files of `mapin.js.test_files` (section 4.7: `*.test.*`, `*.spec.*` and a file
+under `test/`, `tests/`, `spec/`, `__tests__/`, `__mocks__/` or `e2e/` by default) are tests: their
+nodes carry `test`, and `callers` and `impact` leave them out unless `include_tests` asks for them,
+so a function called from twenty tests does not drown the two places the application calls it.
 
 **TypeScript.** Node removes the types (`module.stripTypeScriptTypes` in strip mode, Node 22.13 or
 newer, set with `mapin.node`/`MAPIN_NODE`): every TS file of a build goes to one Node process,

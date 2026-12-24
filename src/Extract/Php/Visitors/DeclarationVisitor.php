@@ -42,6 +42,9 @@ final class DeclarationVisitor extends NodeVisitorAbstract
 
     private ?string $namespace = null;
 
+    /** @var list<list<string>> the template names of each class being visited, innermost last */
+    private array $templateStack = [];
+
     /** @var array<string,string> alias => FQCN */
     private array $uses = [];
 
@@ -89,6 +92,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         }
         if ($node instanceof Node\Stmt\ClassLike) {
             array_pop($this->stack);
+            array_pop($this->templateStack);
         }
 
         return null;
@@ -125,9 +129,10 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         }
 
         $doc = $node->getDocComment()?->getText();
+        $templates = TypeExpr::templateNames($doc);
         if ($doc !== null && preg_match_all('/@method\s+static\s+([^\s]+)\s+(\w+)\s*\(/', $doc, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $match) {
-                $return = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses);
+                $return = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses, $templates);
                 if ($return !== null) {
                     $class->facadeMethods[strtolower($match[2])] = $return;
                 }
@@ -136,6 +141,13 @@ final class DeclarationVisitor extends NodeVisitorAbstract
 
         $this->classes[] = $class;
         $this->stack[] = $class;
+        $this->templateStack[] = $templates;
+    }
+
+    /** @return list<string> the template names of the class being visited */
+    private function classTemplates(): array
+    {
+        return $this->templateStack === [] ? [] : $this->templateStack[array_key_last($this->templateStack)];
     }
 
     private function anonymousName(Node\Stmt\ClassLike $node): string
@@ -151,7 +163,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         if ($type === null) {
             $doc = $node->getDocComment()?->getText();
             if ($doc !== null && preg_match('/@var\s+([^\s]+)/', $doc, $match)) {
-                $type = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses);
+                $type = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses, $this->classTemplates());
                 $source = $type !== null ? 'docblock' : 'untyped';
             }
         }
@@ -172,6 +184,15 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             }
             if ($name === 'listen' && $prop->default instanceof Node\Expr\Array_) {
                 $this->readListenMap($class, $prop->default);
+            }
+            if ($name === 'dispatchesEvents' && $prop->default instanceof Node\Expr\Array_) {
+                foreach ($prop->default->items as $item) {
+                    $event = $item->key instanceof Node\Scalar\String_ ? $item->key->value : null;
+                    $dispatched = $this->classConstName($item->value);
+                    if ($event !== null && $dispatched !== null) {
+                        $class->modelEvents[$dispatched][] = $event;
+                    }
+                }
             }
         }
     }
@@ -256,14 +277,20 @@ final class DeclarationVisitor extends NodeVisitorAbstract
     private function visitMethod(Node\Stmt\ClassMethod $node): void
     {
         $class = end($this->stack);
+        // The class's templates hold in each of its methods, a method's own only in that method.
+        $templates = [...$this->classTemplates(), ...TypeExpr::templateNames($node->getDocComment()?->getText())];
         $params = [];
+        $byRef = [];
         foreach ($node->params as $param) {
             $paramName = ($param->var instanceof Node\Expr\Variable && is_string($param->var->name)) ? $param->var->name : null;
+            if ($param->byRef && $paramName !== null) {
+                $byRef[] = $paramName;
+            }
             $paramType = TypeExpr::fromNode($param->type);
             if ($paramType === null && $paramName !== null) {
                 $doc = $node->getDocComment()?->getText();
                 if ($doc !== null && preg_match('/@param\s+([^\s]+)\s+\$'.preg_quote($paramName, '/').'\b/', $doc, $match)) {
-                    $paramType = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses);
+                    $paramType = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses, $templates);
                 }
             }
             if ($paramName !== null) {
@@ -278,7 +305,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         if ($return === null) {
             $doc = $node->getDocComment()?->getText();
             if ($doc !== null && ($expr = TypeExpr::extractReturnExpr($doc)) !== null) {
-                $return = TypeExpr::fromDoc($expr, $this->namespace, $this->uses);
+                $return = TypeExpr::fromDoc($expr, $this->namespace, $this->uses, $templates);
             }
         }
 
@@ -296,10 +323,14 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             }
         }
 
+        $via = $return === null && $node->stmts !== null ? self::returnVia($node->stmts) : null;
+
         $class->addMethod($node->name->toString(), [
             'return' => $return,
             'static' => $node->isStatic(),
             'params' => $params,
+            ...($via !== null ? ['return_via' => $via] : []),
+            ...($byRef !== [] ? ['by_ref' => $byRef] : []),
         ], $node->getStartLine());
 
         if (strtolower($node->name->toString()) === '__construct' && $node->stmts !== null) {
@@ -338,6 +369,63 @@ final class DeclarationVisitor extends NodeVisitorAbstract
                 $class->props[$propName] = ['type' => $type, 'source' => 'constructor_assignment'];
             }
         }
+    }
+
+    /**
+     * What a method with no declared type returns when every return of its own body (not of a
+     * closure inside it) is the same chain of calls on another method of the object:
+     * `return $this->items()->whereNull('x');` is ['items', 'whereNull']. The resolver types it by
+     * walking that chain (ReferenceVisitor::returnOfFoundMethod), so an inherited method, a relation
+     * and a declared return type all count the way they do anywhere else.
+     *
+     * @param  Node\Stmt[]  $stmts
+     * @return list<string>|null
+     */
+    private static function returnVia(array $stmts): ?array
+    {
+        $via = null;
+        $pending = $stmts;
+        while ($pending !== []) {
+            $node = array_shift($pending);
+            if ($node instanceof Node\FunctionLike || $node instanceof Node\Stmt\ClassLike) {
+                continue;
+            }
+            if ($node instanceof Node\Stmt\Return_) {
+                $chain = $node->expr !== null ? self::chainOnThis($node->expr) : null;
+                if ($chain === null || ($via !== null && $via !== $chain)) {
+                    return null;
+                }
+                $via = $chain;
+
+                continue;
+            }
+            foreach ($node->getSubNodeNames() as $name) {
+                $sub = $node->{$name};
+                foreach (is_array($sub) ? $sub : [$sub] as $child) {
+                    if ($child instanceof Node) {
+                        $pending[] = $child;
+                    }
+                }
+            }
+        }
+
+        return $via;
+    }
+
+    /**
+     * The names of a chain of method calls that starts on `$this`: `$this->a()->b()` is ['a', 'b'].
+     *
+     * @return list<string>|null
+     */
+    private static function chainOnThis(Node\Expr $expr): ?array
+    {
+        $names = [];
+        while ($expr instanceof Node\Expr\MethodCall && $expr->name instanceof Node\Identifier) {
+            array_unshift($names, $expr->name->toString());
+            $expr = $expr->var;
+        }
+
+        return $names !== [] && $expr instanceof Node\Expr\Variable && $expr->name === 'this' ? $names : null;
     }
 
     /**
@@ -421,7 +509,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         if ($return === null) {
             $doc = $node->getDocComment()?->getText();
             if ($doc !== null && ($expr = TypeExpr::extractReturnExpr($doc)) !== null) {
-                $return = TypeExpr::fromDoc($expr, $this->namespace, $this->uses);
+                $return = TypeExpr::fromDoc($expr, $this->namespace, $this->uses, TypeExpr::templateNames($doc));
             }
         }
         $this->functions[strtolower($name)] = $return;

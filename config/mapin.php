@@ -115,15 +115,18 @@ return [
     | JavaScript tests
     |--------------------------------------------------------------------------
     |
-    | Patterns (fnmatch, where `*` also crosses folders) on the path from the
-    | project root of the JS files that are tests. They are still read, but an
-    | HTTP call in them is a test's and not a request of the application, so it
-    | gets no `requests` edge. An empty list reads the calls of every JS file.
-    | A change here needs `--full`.
+    | The one list of the JS files that are tests. They are still read, but
+    | their nodes carry `test` (callers and impact leave them out unless asked)
+    | and an HTTP call in them is a test's and not a request of the
+    | application, so it gets no `requests` edge. An entry ending in `/` with
+    | no wildcard is a folder of exactly that name at any depth (`test/` takes
+    | `app/test/` and not `latest/`); any other is an fnmatch pattern on the
+    | path from the project root, where `*` also crosses folders. An empty
+    | list makes no file a test. A change here needs `--full`.
     |
     */
     'js' => [
-        'test_files' => ['*.test.*', '*.spec.*', '*__tests__/*'],
+        'test_files' => ['*.test.*', '*.spec.*', '__tests__/', '__mocks__/', 'test/', 'tests/', 'spec/', 'e2e/'],
     ],
 
     /*
@@ -307,15 +310,19 @@ return [
     | `mapin:effects` (and a screen skeleton's `on_save`) walks from a route's handler into the
     | methods it calls and collects what they write, dispatch, send and answer (SPEC.md section 4.8).
     |
-    | 'depth': how many calls away from the handler it looks. 3 reaches a service a controller calls
-    |   and what that service delegates to; a big flow (a sale) reaches hundreds of methods at 4.
+    | 'depth': how many calls away from the handler it looks. 5 reaches what a service's hooks and
+    |   the services they call write (the fee entry a saved entry's hook adds), at about
+    |   the same time per route as 3; lower it for a shorter answer.
     |
     | 'listed': how many effects of each kind a skeleton's `on_save` lists for a route; the rest is
     |   counted. `mapin:effects` lists them all.
     |
     */
     'effects' => [
-        'depth' => 3,
+        'depth' => 5,
+        // The confidence a call needs for effects to go into it. 0.7 takes in a call on a
+        // model a relation or a query returns; 0.8 is the access analysis's bar.
+        'min_confidence' => 0.7,
         'listed' => 8,
     ],
 

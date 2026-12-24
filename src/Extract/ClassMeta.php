@@ -15,7 +15,7 @@ final class ClassMeta
     /** @var array<string, array{type: ?string, source: string}> */
     public array $props = [];
 
-    /** @var array<string, array{name: string, return: ?string, static: bool, params: array<string, ?string>}> */
+    /** @var array<string, array{name: string, return: ?string, static: bool, params: array<string, ?string>, return_via?: list<string>, by_ref?: list<string>}> */
     public array $methods = [];
 
     /**
@@ -64,6 +64,14 @@ final class ClassMeta
      * @var array<string, string[]> event FQCN => listener FQCNs
      */
     public array $listenMap = [];
+
+    /**
+     * A model's `protected $dispatchesEvents = ['created' => OrderCreated::class, ...]`, turned into
+     * `dispatches` edges from the model with the model event (PhpExtractor). Not persisted in toMeta().
+     *
+     * @var array<string, string[]> event FQCN => the model events that dispatch it
+     */
+    public array $modelEvents = [];
 
     public function __construct(
         public readonly string $fqcn,
@@ -127,7 +135,10 @@ final class ClassMeta
      * case-insensitive), but the original declared casing is kept in the value so node keys and
      * display names stay correct.
      *
-     * @param  array{name?: string, return: ?string, static: bool, params?: array<string,?string>}  $meta
+     * `return_via` is the chain of calls on the object an untyped method returns, `by_ref` the
+     * parameters it takes by reference; each is there only when the method has one.
+     *
+     * @param  array{name?: string, return: ?string, static: bool, params?: array<string,?string>, return_via?: list<string>, by_ref?: list<string>}  $meta
      */
     public function addMethod(string $name, array $meta, ?int $line = null): void
     {
@@ -139,6 +150,8 @@ final class ClassMeta
             'return' => $meta['return'],
             'static' => (bool) $meta['static'],
             'params' => $meta['params'] ?? [],
+            ...(isset($meta['return_via']) ? ['return_via' => $meta['return_via']] : []),
+            ...(isset($meta['by_ref']) ? ['by_ref' => $meta['by_ref']] : []),
         ];
     }
 }

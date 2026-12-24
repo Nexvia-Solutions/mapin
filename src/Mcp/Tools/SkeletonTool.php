@@ -7,6 +7,7 @@ namespace Mapin\Mcp\Tools;
 use Mapin\Functional\Translation\ContainerTranslations;
 use Mapin\Mcp\ToolSpec;
 use Mapin\Query\Query;
+use Mapin\Query\RouteEffects;
 
 final class SkeletonTool implements ToolSpec
 {
@@ -19,7 +20,7 @@ final class SkeletonTool implements ToolSpec
 
     public function description(): string
     {
-        return 'Everything the graph knows about one screen, as one deterministic document with a fingerprint: title, menu path, module, permissions, fields with their labels, help and options, actions and where they go, neighbouring screens. What a screen sheet is written from.';
+        return 'Everything the graph knows about one screen, as one deterministic document with a fingerprint: title, menu path, module, permissions, fields with their labels, help and options, actions and where they go, neighbouring screens, and `on_save`: what each route the screen saves to does. In `on_save`, `when` holds only the branches an effect is on and `when_more_guards` counts the checks before it; an effect with no `when` but `when_more_guards` runs after those checks, not always. Only one with no `when`, `when_more` or `when_more_guards` runs always. What a screen sheet is written from.';
     }
 
     public function arguments(): array
@@ -43,7 +44,7 @@ final class SkeletonTool implements ToolSpec
         return $this->query->envelope('skeleton', $arguments, $this->query->skeleton(
             (string) $arguments['screen'],
             $translations,
-            (int) ($config['depth'] ?? 3),
+            (int) ($config['depth'] ?? RouteEffects::DEPTH),
             (int) ($config['listed'] ?? 8),
             $translations === null ? EffectsTool::translations(null) : null,
         ));

@@ -206,6 +206,10 @@ final class PhpExtractor implements Extractor
             }
         }
 
+        // One edge per event class: the store keeps one edge per type, ends, file and line.
+        foreach ($class->modelEvents as $event => $modelEvents) {
+            $edges[] = new Edge(EdgeType::Dispatches, $classKey, Key::classLike($event), $file->relativePath, $class->line, meta: ['events' => $modelEvents]);
+        }
         foreach ($class->listenMap as $event => $listeners) {
             foreach ($listeners as $listener) {
                 $edges[] = new Edge(EdgeType::Listens, Key::classLike($listener), Key::classLike($event), $file->relativePath);
