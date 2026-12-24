@@ -50,8 +50,10 @@ it('reads no class in a template name of the class, of a method, or of an inline
         ->and(templatePing($file, 'reduce'))->toBe('unresolved')
         ->and(templatePing('Boxes/Box.php', 'inline var'))->toBe('unresolved');
 
-    // Outside pick(), TPick is the class the box imports.
-    expect(templatePing($file, 'made'))->toBe('method:DocTemplates\Things\TPick::ping');
+    // Outside pick(), TPick is the class the box imports. A `??` whose left side is only a
+    // template takes its right side, instead of the class TValue the box imports.
+    expect(templatePing($file, 'made'))->toBe('method:DocTemplates\Things\TPick::ping')
+        ->and(templatePing($file, 'coalesce'))->toBe('method:DocTemplates\Things\TPick::ping');
 
     // No node for a class that does not exist.
     $keys = (new SqliteStore(config('mapin.storage')))->pdo()->query("SELECT key FROM nodes WHERE key LIKE '%TKey%' OR key LIKE '%TCarry%' OR key LIKE '%Boxes\\TValue%' OR key LIKE '%Boxes\\TPick%'")->fetchAll(PDO::FETCH_COLUMN);
