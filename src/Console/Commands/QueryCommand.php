@@ -15,6 +15,7 @@ use Mapin\Mcp\Tools\EffectsTool;
 use Mapin\Mcp\Tools\FindTool;
 use Mapin\Mcp\Tools\HubsTool;
 use Mapin\Mcp\Tools\ImpactTool;
+use Mapin\Mcp\Tools\JourneyTool;
 use Mapin\Mcp\Tools\ModelTool;
 use Mapin\Mcp\Tools\NodeTool;
 use Mapin\Mcp\Tools\PathTool;
@@ -58,6 +59,7 @@ final class QueryCommand extends Command
         'screen' => ScreenTool::class,
         'access' => AccessTool::class,
         'effects' => EffectsTool::class,
+        'journey' => JourneyTool::class,
         'skeleton' => SkeletonTool::class,
         'view' => ViewTool::class,
         'model' => ModelTool::class,

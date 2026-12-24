@@ -1,0 +1,127 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Mapin\Console\Commands;
+
+use Illuminate\Console\Command;
+use Mapin\Mcp\Tools\JourneyTool;
+use Mapin\Query\GitStatus;
+use Mapin\Query\Query;
+use Mapin\Query\RouteEffects;
+use Mapin\Store\SqliteStore;
+
+final class JourneyCommand extends Command
+{
+    /** @var string */
+    protected $signature = 'mapin:journey {start : Route name, URL or "METHOD /uri"; an action key (action:...); or a screen key (screen:...)}
+        {--depth= : Hops into the methods the handler calls (default: mapin.effects.depth)}
+        {--limit= : Screens shown per model the journey writes (default: mapin.journey.limit)}
+        {--read-depth= : Calls between a GET handler and a read that still count as seeing it (default: mapin.journey.read_depth)}
+        {--locale= : Language for messages written as translation keys}
+        {--json : The whole answer as JSON (the default prints a summary)}';
+
+    /** @var string */
+    protected $description = 'A journey from a click: what it writes and wakes, where the user lands, and where what it saved is seen';
+
+    public function handle(): int
+    {
+        $storagePath = (string) config('mapin.storage');
+        if (! file_exists($storagePath)) {
+            $this->error('Mapin: no graph found. Run mapin:build first.');
+
+            return 1;
+        }
+
+        $query = new Query(new SqliteStore($storagePath), base_path(), new GitStatus);
+        $envelope = (new JourneyTool($query))->handle(array_filter([
+            'start' => (string) $this->argument('start'),
+            'depth' => $this->option('depth') !== null ? (int) $this->option('depth') : null,
+            'limit' => $this->option('limit') !== null ? (int) $this->option('limit') : null,
+            'read_depth' => $this->option('read-depth') !== null ? (int) $this->option('read-depth') : null,
+            'locale' => $this->option('locale'),
+        ], static fn ($v): bool => $v !== null));
+
+        if ($this->option('json')) {
+            $this->line((string) json_encode($envelope, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+
+            return 0;
+        }
+        if (! $envelope['found']) {
+            $this->warn('Mapin: not found.');
+            foreach ($envelope['suggestions'] as $suggestion) {
+                $this->line("  suggestion (not the answer): {$suggestion['key']}");
+            }
+
+            return 0;
+        }
+
+        $r = $envelope['result'];
+        $this->line("Start: {$r['start']['key']}".(isset($r['start']['screen']) ? "  on {$r['start']['screen']}" : ''));
+        if (isset($r['actions'])) {
+            $this->line('Actions that write (ask again with one of their keys):');
+            foreach ($r['actions'] as $action) {
+                $this->line(sprintf('  %-50s %s %s', $action['action'], $action['verb'], $action['route']));
+            }
+
+            return 0;
+        }
+        foreach ($r['requests'] as $request) {
+            $this->line('Sends: '.$request['route'].(isset($request['via']) ? " ({$request['via']})" : '').(($request['certain'] ?? true) ? '' : ' (possible)'));
+        }
+        $this->line('Outcomes:');
+        foreach ($r['outcomes'] as $outcome) {
+            $to = match (true) {
+                isset($outcome['redirect']['back']) => 'back',
+                isset($outcome['redirect']) => $outcome['redirect']['screen'] ?? $outcome['redirect']['name'] ?? $outcome['redirect']['route'] ?? $outcome['redirect']['path'],
+                isset($outcome['response']) => 'status '.$outcome['response']['status'],
+                default => '(stays)',
+            };
+            $messages = implode('; ', array_map(static fn (array $m): string => $m['kind'].': '.($m['text'] ?? '('.($m['source'] ?? '?').')'), $outcome['messages']));
+            $this->line(sprintf('  %-45s %s   when %s', $to, $messages, RouteEffects::describeWhen($outcome)));
+        }
+        $this->line('Writes:');
+        foreach ($r['writes'] as $write) {
+            $columns = isset($write['columns']) ? ' ['.implode(', ', $write['columns']).']' : '';
+            $where = $write['at'].(isset($write['from']) ? ' from '.$write['from'] : '').(isset($write['ways']) ? ", {$write['ways']} ways" : '');
+            $this->line(sprintf('  %-60s %-9s %s   [%s]', ($write['model'] ?? $write['table']).' '.$write['op'].$columns, $write['by'], RouteEffects::describeWhen($write), $where));
+        }
+        if ($r['triggers'] !== []) {
+            $this->line('Triggers:');
+            foreach ($r['triggers'] as $trigger) {
+                $writes = implode(', ', array_map(static fn (array $w): string => ($w['model'] ?? $w['table']).' '.$w['op'], $trigger['writes']));
+                $inside = isset($trigger['inside']) ? '  (inside '.$trigger['inside'].')' : '';
+                $this->line(sprintf('  %-12s %-50s %s%s', $trigger['kind'], $trigger['name'], $writes === '' ? '' : '-> '.$writes, $inside));
+            }
+        }
+        $this->line('Seen in:');
+        foreach ($r['seen_in'] as $group) {
+            $what = $group['model'] ?? $group['table'];
+            $this->line("  {$what} (".implode(', ', $group['ops']).")   {$group['screens']} screens");
+            if ($group['shown'] === []) {
+                $this->line("    found no screen within {$r['read_depth']} calls");
+            }
+            foreach ($group['shown'] as $screen) {
+                $this->line(sprintf('    %-50s %s', $screen['screen'], implode('; ', $screen['why'])));
+                $this->line('      '.implode(' > ', $screen['path']));
+            }
+            if (isset($group['more'])) {
+                $this->line('    and '.implode(', ', $group['more']));
+            }
+            if (isset($group['left_out'])) {
+                $this->line("    and {$group['left_out']['total']} more: ".implode(', ', array_map(static fn (string $m, int $n): string => "{$m} {$n}", array_keys($group['left_out']['by_module']), $group['left_out']['by_module'])));
+            }
+            if (isset($group['not_screens'])) {
+                $parts = $group['not_screens'];
+                $reads = $parts['reads'];
+                unset($parts['reads']);
+                $this->line("    no screen within {$r['read_depth']} calls: {$reads} reads (".implode(', ', array_map(static fn (string $k, int $n): string => "{$k} {$n}", array_keys($parts), $parts)).')');
+            }
+        }
+        if ($r['limits'] !== []) {
+            $this->line('Limits: '.count($r['limits']).' (see --json)');
+        }
+
+        return 0;
+    }
+}

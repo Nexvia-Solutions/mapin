@@ -122,8 +122,14 @@ final class RouteEffects
     /** The confidence a call needs for the walk to go into it (MIN_CONFIDENCE). */
     private readonly float $minConfidence;
 
-    /** @param  float|null  $minConfidence  null reads mapin.effects.min_confidence (MIN_CONFIDENCE) */
-    public function __construct(SqliteStore $store, private readonly int $depth = self::DEPTH, private readonly ?Translations $translations = null, ?float $minConfidence = null)
+    /**
+     * @param  float|null  $minConfidence  null reads mapin.effects.min_confidence (MIN_CONFIDENCE)
+     * @param  bool  $trace  for Journey: each effect also says what ran it (`by`: handler, hook, observer or
+     *                       listener), the hook, observer or listener that did (`trigger`) and the methods on
+     *                       the way (`trail`); a write, a message and a redirect are kept once per place they
+     *                       are written instead of once per model or text, so none hides another
+     */
+    public function __construct(SqliteStore $store, private readonly int $depth = self::DEPTH, private readonly ?Translations $translations = null, ?float $minConfidence = null, private readonly bool $trace = false)
     {
         $this->minConfidence = $minConfidence ?? (function_exists('config') ? (float) config('mapin.effects.min_confidence', self::MIN_CONFIDENCE) : self::MIN_CONFIDENCE);
         $this->pdo = $store->pdo();
@@ -221,12 +227,17 @@ final class RouteEffects
         // A method to read, the conditions on the way to it, the lines it is limited to (a hook's),
         // what led to it (to tell a cycle from a second way in), and how many conditions the edges on
         // the way left out, and how many of those were guards.
-        $frontier = [[$startId, $startKey, [], null, [(string) $startId => true], [0, 0]]];
+        // ... and, for a trace, what ran it: the handler's own calls, or a hook, observer or listener.
+        $frontier = [[$startId, $startKey, [], null, [(string) $startId => true], [0, 0], ['by' => 'handler', 'trigger' => null, 'trail' => [$startKey], 'since' => 0]]];
+        // For a trace: every way into a method the walk goes into (the first and those it skips because
+        // the method was read already), and what the first way had gathered when it got there.
+        $ways = [];
+        $entered = [];
         for ($hop = 0; $hop <= $this->depth && $frontier !== []; $hop++) {
             $this->hop = $hop;
             $next = [];
-            foreach ($frontier as [$id, $key, $path, $lines, $chain, $hidden]) {
-                $this->facts($id, $key, $path, $hidden, $found, $lines);
+            foreach ($frontier as [$id, $key, $path, $lines, $chain, $hidden, $origin]) {
+                $this->facts($id, $key, $path, $hidden, $found, $lines, $origin);
                 $edges = $this->edgesOf($id);
                 if ($lines !== null) {
                     $edges = array_values(array_filter($edges, static fn (array $e): bool => $e['line'] !== null && $e['line'] >= $lines[0] && $e['line'] <= $lines[1]));
@@ -237,7 +248,7 @@ final class RouteEffects
                 foreach ($edges as $edge) {
                     $when = [...$path, ...$edge['when']];
                     $more = [$hidden[0] + $edge['more'], $hidden[1] + $edge['more_guards']];
-                    foreach ($this->effectsOf($id, $key, $edge, $when, $more) as [$kind, $group, $effect]) {
+                    foreach ($this->effectsOf($id, $key, $edge, $when, $more, $origin) as [$kind, $group, $effect]) {
                         $this->keep($found, $kind, $group, $effect);
                         // A sync listener runs now, and so do the observers and hooks of a model written one by
                         // one: follow them, one hop further like a call.
@@ -256,9 +267,17 @@ final class RouteEffects
                                 $this->limit('depth', $target['what']);
                             } else {
                                 $seen[$at] = true;
-                                $next[] = [(int) $node['id'], $target['key'], $when, $target['lines'], [...$chain, $at => true], $more];
+                                $by = strstr($target['what'], ' ', true);
+                                $next[] = [(int) $node['id'], $target['key'], $when, $target['lines'], [...$chain, $at => true], $more,
+                                    ['by' => $by === false ? 'handler' : $by, 'trigger' => $target['what'], 'trail' => [...$origin['trail'], $target['key']], 'since' => count($origin['trail'])]];
                             }
                         }
+                    }
+                    if ($this->trace && $edge['type'] === 'calls' && $edge['to_type'] === 'method' && $this->followed($edge)
+                        && ! isset($chain[(string) $edge['to_id']]) && ($hop < $this->depth || isset($seen[(string) $edge['to_id']]))) {
+                        $ways[$edge['to_key']][] = ['from' => $key, 'line' => $edge['line'], 'when' => $when, 'more' => $more, 'trail' => [...$origin['trail'], $edge['to_key']],
+                            'by' => $origin['by'], 'trigger' => $origin['trigger'], 'since' => $origin['since']];
+                        $entered[$edge['to_key']] ??= [count($when), $more];
                     }
                     if ($edge['type'] === 'calls' && $edge['to_type'] === 'method' && $this->followed($edge)
                         && isset($seen[(string) $edge['to_id']])) {
@@ -275,7 +294,8 @@ final class RouteEffects
                             $cut[$edge['to_id']] = true;
                         } else {
                             $seen[(string) $edge['to_id']] = true;
-                            $next[] = [$edge['to_id'], $edge['to_key'], $when, null, [...$chain, (string) $edge['to_id'] => true], $more];
+                            $next[] = [$edge['to_id'], $edge['to_key'], $when, null, [...$chain, (string) $edge['to_id'] => true], $more,
+                                [...$origin, 'trail' => [...$origin['trail'], $edge['to_key']]]];
                         }
                     }
                 }
@@ -289,6 +309,10 @@ final class RouteEffects
         $out = ['reached' => count($seen)];
         foreach (['writes', 'tables', 'events', 'jobs', 'observers', 'hooks', 'mails', 'notifications', 'http', 'redirects', 'messages'] as $kind) {
             $list = array_values($found[$kind] ?? []);
+            if ($this->trace && ! in_array($kind, ['http', 'redirects', 'messages'], true)) {
+                $list = array_merge(...array_map(fn (array $e): array => $this->forks($e, $ways, $entered), $list ?: [[]]));
+                $list = array_values(array_filter($list));
+            }
             // What runs on fewer branches first, then what is closer to the handler, then what passed
             // fewer checks on the way (rank()); the order the walk found them in breaks a tie (the sort
             // is stable).
@@ -296,7 +320,7 @@ final class RouteEffects
             $list = array_values(array_map(static function (array $e): array {
                 [$e['when'], $branches, $guards] = ControlFlow::fit($e['when'], self::MAX_CONDITIONS, 'outer');
                 $more = ['when_more' => $branches + $e['more'], 'when_more_guards' => $guards + $e['more_guards']];
-                unset($e['follow'], $e['more'], $e['more_guards']);
+                unset($e['follow'], $e['more'], $e['more_guards'], $e['since']);
 
                 return [...$e, ...array_filter($more)];
             }, $list));
@@ -330,6 +354,71 @@ final class RouteEffects
         return [$branches, (int) $effect['depth'], $guards];
     }
 
+    /**
+     * What the walk reached through a method it went into by more than one way (a service the
+     * handler calls from two places) is one row per way, each with the conditions and the methods of
+     * its own way down to that method, and `from`, the call that is that way. Only the first such
+     * method on the trail is split: ways into one further down keep the first way's conditions.
+     * Writes, and what they wake; not the ways out (redirects and messages), which are the handler's.
+     *
+     * @param  array<string,mixed>  $effect
+     * @param  array<string, array<int, array<string,mixed>>>  $ways
+     * @param  array<string, array{0: int, 1: array{0: int, 1: int}}>  $entered
+     * @return array<int, array<string,mixed>>
+     */
+    private function forks(array $effect, array $ways, array $entered): array
+    {
+        if ($effect === []) {
+            return [];
+        }
+        $trail = (array) ($effect['trail'] ?? []);
+        foreach ($trail as $index => $key) {
+            if ($index === 0 || count($ways[$key] ?? []) < 2) {
+                continue;
+            }
+            [$count, [$branches, $guards]] = $entered[$key];
+            $inner = array_slice($effect['when'], $count);
+            $rows = [];
+            foreach ($ways[$key] as $way) {
+                $own = (int) ($effect['since'] ?? 0) > $index;
+                $rows[] = [
+                    ...$effect,
+                    'when' => [...$way['when'], ...$inner],
+                    'more' => $effect['more'] - $branches + $way['more'][0],
+                    'more_guards' => $effect['more_guards'] - $guards + $way['more'][1],
+                    'trail' => [...$way['trail'], ...array_slice($trail, $index + 1)],
+                    'from' => $way['from'].':'.$way['line'],
+                    ...($own ? [] : array_filter(['by' => $way['by'], 'trigger' => $way['trigger']], static fn ($v): bool => $v !== null)),
+                    'depth' => count($way['trail']) - 1 + count($trail) - $index - 1,
+                ];
+                if (! $own && $way['trigger'] === null) {
+                    unset($rows[array_key_last($rows)]['trigger']);
+                }
+            }
+
+            return $rows;
+        }
+
+        return [$effect];
+    }
+
+    /**
+     * What a trace adds to an effect: what ran it and the methods on the way. Nothing without one.
+     *
+     * @param  array{by: string, trigger: ?string, trail: string[]}  $origin
+     * @return array<string,mixed>
+     */
+    private function traced(array $origin): array
+    {
+        return $this->trace ? array_filter($origin, static fn ($v): bool => $v !== null) : [];
+    }
+
+    /** What a trace adds to a group key, so each place is kept apart. Nothing without one. */
+    private function place(string $in, ?int $line): string
+    {
+        return $this->trace ? "\0".$in.':'.($line ?? '') : '';
+    }
+
     /** @param  array<string,mixed>  $edge  whether the walk goes into the method a call reaches */
     private function followed(array $edge): bool
     {
@@ -361,8 +450,9 @@ final class RouteEffects
      * @param  array{0: int, 1: int}  $hidden  branches and guards the edges on the way left out
      * @param  array<string, array<string, array<string,mixed>>>  $found
      * @param  array{0: int, 1: int}|null  $lines  only what is written on these lines (a hook)
+     * @param  array{by: string, trigger: ?string, trail: string[]}  $origin  what ran this method
      */
-    private function facts(int $id, string $key, array $path, array $hidden, array &$found, ?array $lines = null): void
+    private function facts(int $id, string $key, array $path, array $hidden, array &$found, ?array $lines, array $origin): void
     {
         $more = static fn (array $fact): array => ['more' => $hidden[0] + (int) ($fact['when_more'] ?? 0), 'more_guards' => $hidden[1] + (int) ($fact['when_more_guards'] ?? 0)];
         $node = $this->fetch($this->node, $id);
@@ -380,11 +470,11 @@ final class RouteEffects
                 'in' => $key,
                 'line' => $message['line'] ?? null,
             ], static fn ($v): bool => $v !== null);
-            $this->keep($found, 'messages', $message['kind']."\0".($text ?? $message['source'] ?? ''), [...$effect, 'when' => $when, ...$more($message)]);
+            $this->keep($found, 'messages', $message['kind']."\0".($text ?? $message['source'] ?? '').$this->place($key, $message['line'] ?? null), [...$effect, 'when' => $when, ...$more($message), ...$this->traced($origin)]);
         }
         foreach (array_filter((array) ($meta['redirects'] ?? []), $inside) as $redirect) {
             $when = [...$path, ...($redirect['when'] ?? [])];
-            $this->keep($found, 'redirects', (string) $redirect['to'], ['to' => (string) $redirect['to'], 'in' => $key, 'line' => $redirect['line'] ?? null, 'when' => $when, ...$more($redirect)]);
+            $this->keep($found, 'redirects', (string) $redirect['to'].$this->place($key, $redirect['line'] ?? null), ['to' => (string) $redirect['to'], 'in' => $key, 'line' => $redirect['line'] ?? null, 'when' => $when, ...$more($redirect), ...$this->traced($origin)]);
         }
     }
 
@@ -392,12 +482,13 @@ final class RouteEffects
      * @param  array<string,mixed>  $edge
      * @param  array<int, array{kind: string, cond: string}>  $when
      * @param  array{0: int, 1: int}  $more  branches and guards the edges on the way and this one left out
+     * @param  array{by: string, trigger: ?string, trail: string[]}  $origin  what ran the method the edge is in
      * @return array<int, array{0: string, 1: string, 2: array<string,mixed>}> kind, group key, effect
      */
-    private function effectsOf(int $fromId, string $fromKey, array $edge, array $when, array $more): array
+    private function effectsOf(int $fromId, string $fromKey, array $edge, array $when, array $more, array $origin): array
     {
         $meta = $edge['meta'];
-        $at = ['in' => $fromKey, 'line' => $edge['line'], 'when' => $when, 'more' => $more[0], 'more_guards' => $more[1]];
+        $at = ['in' => $fromKey, 'line' => $edge['line'], 'when' => $when, 'more' => $more[0], 'more_guards' => $more[1], ...$this->traced($origin)];
         $target = $edge['to_key'];
         $class = $this->classOf($target);
 
@@ -410,7 +501,7 @@ final class RouteEffects
             return $this->dispatched($target, $at);
         }
         if ($edge['type'] === 'links_route') {
-            return ($meta['redirect'] ?? false) ? [['redirects', $target, ['to' => $target, ...$at]]] : [];
+            return ($meta['redirect'] ?? false) ? [['redirects', $target.$this->place($fromKey, $edge['line']), ['to' => $target, ...$at]]] : [];
         }
         if ($edge['type'] === 'instantiates' && $class !== null) {
             if ($this->extendsClass($class, self::MAILABLE)) {
@@ -495,7 +586,7 @@ final class RouteEffects
             // A write through a query and a quiet one fire nothing, the same write on the model fires
             // its events: each is a group of its own, so the place kept for one cannot hide the other.
             $fires = $mass ? 'query' : (($effect['quiet'] ?? false) ? 'quiet' : '');
-            $found[] = ['writes', $model."\0".strtolower($write)."\0".($through ?? '')."\0".$fires, $effect];
+            $found[] = ['writes', $model."\0".strtolower($write)."\0".($through ?? '')."\0".$fires.$this->place($fromKey, $edge['line']), $effect];
             foreach ($observers as $observer => $methods) {
                 $found[] = ['observers', $observer."\0".$model, ['observer' => $observer, 'model' => $model, 'methods' => $methods, ...$at]];
             }

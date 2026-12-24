@@ -15,6 +15,7 @@ use Mapin\Console\Commands\EffectsCommand;
 use Mapin\Console\Commands\FindCommand;
 use Mapin\Console\Commands\ImpactCommand;
 use Mapin\Console\Commands\InstallHooksCommand;
+use Mapin\Console\Commands\JourneyCommand;
 use Mapin\Console\Commands\McpCommand;
 use Mapin\Console\Commands\MissesCommand;
 use Mapin\Console\Commands\ModelCommand;
@@ -63,6 +64,7 @@ final class MapinServiceProvider extends ServiceProvider
             ScreenCommand::class,
             AccessCommand::class,
             EffectsCommand::class,
+            JourneyCommand::class,
             SkeletonCommand::class,
             ViewCommand::class,
             ModelCommand::class,

@@ -1699,6 +1699,88 @@ middleware imported from another module is not expanded (a spread of it is a row
 that did not change is not re-resolved when only the routes change (an incremental build), as with
 Laravel's routes: `--full` re-links every call.
 
+### 4.11 A journey: from a click to where it is seen
+
+`mapin:journey <start>` (and the `journey` tool) answers, for one click, the whole way: what it
+sends, what it writes and under which condition, what that wakes, where the user lands and what
+they read, and then which screens show what was saved. The start is a route (name, URL or
+`METHOD /uri`), an action of a screen (`action:<screen>#<id>`, the requests it sends and the rest
+from the first one that is no GET), or a screen (`screen:...`, which lists its actions that send
+something, one journey each). It reads the graph, and the views and handlers of the screens it
+finds only to tell whether they name a column; it calls no model.
+
+**The first part is `effects` (4.8) in its trace mode.** Each write, hook, observer, event, job,
+mail and notification carries what ran it (`by`: the handler's own calls, a `hook`, an `observer`
+or a `listener`), the trigger it runs inside, and the methods on the way. Without the trace mode
+(`mapin:effects`, the skeleton's `on_save`) the answer is the same as before, byte for byte.
+
+| Key | What |
+|---|---|
+| `start` | `kind`, `key`, `label`, `screen`; from a route also `from`, the actions that send it |
+| `requests` | `route`, `verb`, `via` (`form`, `script`, `link`, `data`), `certain`, `when`; `followed` is the one the rest is about |
+| `outcomes` | one row per way out of the handler's own code: `when`, `redirect` (`back`, a `path`, or `route`, `name` and the `screen` it serves), `response` (a status), `messages`. A message on the line of a redirect goes with it; one flashed before the redirect of its branch goes with that one; a JSON answer is a row of its own, so a handler that answers JSON or redirects depending on `expectsJson()` lists both |
+| `writes` | `model` or `table`, `op`, `columns`, `when`, `at` (`Class::method:line`), `by`, `trigger`, `from`, `via`, `ways`, `places` |
+| `triggers` | `kind` (`hook`, `observer`, `event`, `job`, `mail`, `notification`), `name`, `when`, `by`, `inside` (the trigger it runs in: a job an observer dispatches), `writes` (what it is the closest trigger of), `ways` |
+| `seen_in` | one group per model or table written, in the order of `writes` (below) |
+| `limits` | `effects`' limits |
+
+**A service reached by two ways.** The walk reads each method once. A write in a method the
+handler reaches from two calls (`adjust()` and `refill()` both call `Ledger::record()`) is one row
+per call: `from` is the call, `when` the conditions of that way down to the service and then those
+inside it, and `via` the methods on that way. Only the first such method on the way is split. What
+a hook, observer or listener writes is one row however many ways woke it: `ways` counts them and
+`when` keeps only the conditions every way has (those of the hook itself, mostly). A trigger woken
+by more than one way is one row the same way.
+
+**Where it is seen.** A screen sees a model when the GET route that serves it reaches a read of the
+model in `read_depth` calls or fewer (default 3, `mapin.journey.read_depth`), or when one of the
+views it is drawn from does (and what they include, not their layouts). A read is a query or a call
+on the model that reads (not one that only writes, nor `observe()`, a hook registration or a
+relation's declaration; a chain that ends in a write, `whereKey(...)->increment(...)`, picks the
+rows it writes), a collection of it, a relation method that returns it, or a query on its table. A
+GET that is no screen (JSON, mostly) goes up to the screens that ask for it, a button that sends it
+or a view that names its route, and that step stays in `path` (`asks GET /x`). A GET only a
+JavaScript file requests, with no screen found for that file, is a limit `script_screen_unknown`
+with the files.
+
+Each group: `model` or `table`, `ops`, `by`, `columns` (what the journey writes of it that a
+screen can show), `screens` (how many), `shown` (`screen`, `route`, `why`, `hops`, `path`), `more`
+(up to 15 screens past the cap, by name), `left_out` (the rest, counted by module: the module the
+screen belongs to, else its controller's folder), `not_screens` (what reads the model without
+reaching a screen in `read_depth` calls, by what it reaches: a `command`, a `job`, a `listener`,
+another `route`, or nothing, `service`), and `limits`.
+
+The order: the screen the journey leads to (`redirect`), then those that show a column the journey
+writes, then fewer calls between the handler and the read, then the start's module (the
+controller's folder, or the route name without its last part), then the route name. Every screen
+that shows a written column is shown, past the cap too; the rest fill up to 5 per model the journey
+writes (`mapin.journey.limit`) and 3 per model only a hook, observer or listener writes
+(`mapin.journey.hook_limit`). A screen shows a column when a view it is drawn from, the handler of
+its route or the handler of the JSON it asks for reads it off an object or an array
+(`$bin->closed_at`, `$row['closed_at']`, `data.closed_at`) or names it to a call that takes values
+out (`->sum('stock_level')`, `->get(['name', 'counted_total'])`). The name of a form field
+(`name="closing_note"`, `old('closing_note')`) is not showing it. Only columns of two words or more
+count: one of a single word (`status`, `title`) is in too many views that show something else, one
+that names another row (`*_id`) shows that row, and the timestamps every table has say nothing.
+
+No screen in a group means none found in `read_depth` calls, never that the model is not seen:
+the text summary says "found no screen within 3 calls".
+
+**Measured** on one write-heavy POST of a real application (a closing form whose handler and the
+services it calls run to about 1,100 lines), against a journey written by hand from the code before this stage existed:
+the 9 writes of the handler and the services, each place with its condition (the two calls of a
+shared ledger service apart), and two more the hand-written journey does not name that the code
+has; the hooks, observers and the job an observer dispatches; and, for each model, the screen the
+journey lands on, those that show what was written and the one that asks for a JSON route. About
+5 s for the whole answer on that graph, 6 MB more than `effects` for the same route, the same
+answer twice. The order, the cap and the column rule were set on that measurement.
+
+**Limits.** A relation a view reads off a variable the controller passes (`@foreach($bin->moves
+as $move)`), or one loaded by name (`with('moves')`), is not a read of the related model: a screen
+that only reads it that way is not found. A message held in a variable is listed by its source,
+as in `effects`. A JSON answer says no status unless the code gives one. A call past `depth` is
+not walked, so what it writes is not in the journey (`limits`).
+
 ## 5. Storage
 
 SQLite file at `storage/mapin/graph.sqlite` (path configurable). Schema version stored in `meta`; a schema change bumps the version and triggers a full rebuild. `builds`, `query_misses` and `build_warnings` are the history that rebuild carries across instead of dropping (section 1.28).
@@ -1772,6 +1854,7 @@ Suggestions are labelled as such and are never returned as the result. A caller 
 | `screen` | `screen` | the technical sheet of a screen found by route name, URL (parameters included), title, key or menu text (`A > B`): menu paths, modules, permissions, view, layout, controller, method and file. Ambiguity is `found: false` with the candidates as suggestions; each hit says `matched_by` |
 | `skeleton` | `screen`, `locale?` | everything the graph knows about one screen in one deterministic document: title, menu paths, module, permissions, forms, fields (label, help, options, section), actions and the route each goes to, neighbouring screens, the limits of what was read, and a fingerprint (section 4.5). Same lookup and ambiguity rules as `screen` |
 | `effects` | `route`, `depth?`, `locale?` | what happens when the route runs: the models and tables it writes, the events, jobs, listeners and observers it wakes, the mails, notifications and outbound HTTP calls, where it redirects and what it tells the user, each with the conditions it runs under and where it is written (section 4.8) |
+| `journey` | `start`, `depth?`, `limit?`, `read_depth?`, `locale?` | one click from start to end: what it sends, writes (each place and condition, a shared service once per call) and wakes, where the user lands and what they read, and the screens that show what was saved, in order, with the way each reads it and what reads it without being a screen (section 4.11) |
 | `access` | `route?`, `only?` (`unprotected`/`protected`), `writes?`, `prefix?`, `limit` | what protects each route: controls (kind, name, mechanism, guard, file:line, how it was reached), weak checks, unclassified middleware, and the summary of the last build |
 | `view` | `name` | who renders it, what it includes, components, routes it links to |
 | `model` | `name` | table, relations, migrations, observers, usages |

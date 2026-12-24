@@ -58,6 +58,7 @@ php artisan mapin:route books.store
 php artisan mapin:screen 'Sales > Orders'      # what the user sees: menu path, module, permissions, view, controller
 php artisan mapin:skeleton 'Sales > Orders'    # the same, plus every field and button, where they lead, and a fingerprint
 php artisan mapin:effects orders.store          # what saving does: writes, events, mails, redirects, messages, and when
+php artisan mapin:journey orders.store          # the whole click: what it writes and wakes, where you land, and which screens show it after
 php artisan mapin:impact 'method:App\Services\Billing::charge'
 
 # Any tool from the full list, JSON always
@@ -169,6 +170,11 @@ Boost registers its own MCP server. Mapin's is a second one, added the usual way
   notifications and outbound HTTP calls, where it redirects and the messages the user reads after
   it, each with the conditions it runs under (`if`, `else`, `catch`, a loop) and what always runs
   first. A screen's skeleton carries the same answer for each button that saves (`on_save`).
+- **A journey**: `mapin:journey` follows one click to the end: what it writes (a service called
+  from two places once per call, each with its own condition), what that wakes and what each
+  trigger writes, where the user lands and what they read, and then the screens that show what was
+  saved, in order (where the click lands, those that show a column it wrote, the closest), each
+  with the way it reads it. What reads it without being a screen is counted, never dropped.
 - **Markdown**: a `doc`/`section` node per file and heading, links between docs, and mentions of a
   known class, route, table, view or file - ambiguous short names land in `unresolved`, never a
   guess.
