@@ -68,6 +68,13 @@ by the build, and a graph built before keeps reading the way it did (SPEC.md sec
 
 ### Fixed
 
+- A name a docblock declares with `@template` was read as a class: `@return TValue|null` on a
+  collection's `first()` became a class `Illuminate\Support\TValue` that does not exist, and a
+  write on the result (`$items->first()->update(...)`) hung from it, neither in `mapin:effects` nor
+  among the unresolved. A template name of the class (in all its methods and properties) or of the
+  method, function or closure (only there) is no class now, even when a class imported with `use`
+  has the same name; a type made only of templates gives no type, so the call is unresolved.
+  Needs one `--full` (SPEC.md section 4.1).
 - A view that names a script only in a comment (`{{-- drawn by OrderList.jsx --}}`, `// as in OrderList.jsx`) no longer gets the limit "the view loads OrderList.jsx: what that script draws is not read", nor that script's screen drawn into it.
 - A screen's `connections` missed every plain link of its Blade views (`<a href="{{ route('orders.index') }}">`): the link is stored from the view's file node and the skeleton looked for it from the view node, so `links_to` and `reached_from` only had the screens a button or a form goes to. They have the links too now, as SPEC.md section 4.5 says. Each skeleton with such a link gets a new fingerprint.
 - `mapin:install-hooks` run in a linked worktree wrote its hooks to `.git/worktrees/<name>/hooks`, which git never runs, so the graph silently stopped updating. It now asks git where the hooks go (`--git-path hooks`), which also follows `core.hooksPath`.

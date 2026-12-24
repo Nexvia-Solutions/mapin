@@ -204,7 +204,7 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         if ($node instanceof Node\Stmt\Expression) {
             $doc = $node->getDocComment()?->getText();
             if ($doc !== null && preg_match('/@var\s+([^\s]+)\s+\$(\w+)/', $doc, $match)) {
-                $type = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses);
+                $type = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses, $this->templatesInScope());
                 if ($type !== null) {
                     $this->scope[$match[2]] = [$this->selfish($type), 'docblock', 0.7];
                 }
@@ -308,6 +308,28 @@ final class ReferenceVisitor extends NodeVisitorAbstract
         }
 
         return $dropped;
+    }
+
+    /**
+     * The template names in scope where the visitor is: those of the innermost class and of the
+     * methods, functions and closures inside it that enclose this point.
+     *
+     * @return list<string>
+     */
+    private function templatesInScope(): array
+    {
+        $templates = [];
+        for ($i = count($this->stack) - 1; $i >= 0; $i--) {
+            $node = $this->stack[$i];
+            if ($node instanceof Node\FunctionLike || $node instanceof Node\Stmt\ClassLike) {
+                array_push($templates, ...TypeExpr::templateNames($node->getDocComment()?->getText()));
+            }
+            if ($node instanceof Node\Stmt\ClassLike) {
+                break;
+            }
+        }
+
+        return $templates;
     }
 
     /** @param Node\Param[] $params */

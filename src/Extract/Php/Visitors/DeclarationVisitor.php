@@ -42,6 +42,9 @@ final class DeclarationVisitor extends NodeVisitorAbstract
 
     private ?string $namespace = null;
 
+    /** @var list<list<string>> the template names of each class being visited, innermost last */
+    private array $templateStack = [];
+
     /** @var array<string,string> alias => FQCN */
     private array $uses = [];
 
@@ -89,6 +92,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         }
         if ($node instanceof Node\Stmt\ClassLike) {
             array_pop($this->stack);
+            array_pop($this->templateStack);
         }
 
         return null;
@@ -125,9 +129,10 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         }
 
         $doc = $node->getDocComment()?->getText();
+        $templates = TypeExpr::templateNames($doc);
         if ($doc !== null && preg_match_all('/@method\s+static\s+([^\s]+)\s+(\w+)\s*\(/', $doc, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $match) {
-                $return = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses);
+                $return = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses, $templates);
                 if ($return !== null) {
                     $class->facadeMethods[strtolower($match[2])] = $return;
                 }
@@ -136,6 +141,13 @@ final class DeclarationVisitor extends NodeVisitorAbstract
 
         $this->classes[] = $class;
         $this->stack[] = $class;
+        $this->templateStack[] = $templates;
+    }
+
+    /** @return list<string> the template names of the class being visited */
+    private function classTemplates(): array
+    {
+        return $this->templateStack === [] ? [] : $this->templateStack[array_key_last($this->templateStack)];
     }
 
     private function anonymousName(Node\Stmt\ClassLike $node): string
@@ -151,7 +163,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         if ($type === null) {
             $doc = $node->getDocComment()?->getText();
             if ($doc !== null && preg_match('/@var\s+([^\s]+)/', $doc, $match)) {
-                $type = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses);
+                $type = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses, $this->classTemplates());
                 $source = $type !== null ? 'docblock' : 'untyped';
             }
         }
@@ -265,6 +277,8 @@ final class DeclarationVisitor extends NodeVisitorAbstract
     private function visitMethod(Node\Stmt\ClassMethod $node): void
     {
         $class = end($this->stack);
+        // The class's templates hold in each of its methods, a method's own only in that method.
+        $templates = [...$this->classTemplates(), ...TypeExpr::templateNames($node->getDocComment()?->getText())];
         $params = [];
         $byRef = [];
         foreach ($node->params as $param) {
@@ -276,7 +290,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
             if ($paramType === null && $paramName !== null) {
                 $doc = $node->getDocComment()?->getText();
                 if ($doc !== null && preg_match('/@param\s+([^\s]+)\s+\$'.preg_quote($paramName, '/').'\b/', $doc, $match)) {
-                    $paramType = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses);
+                    $paramType = TypeExpr::fromDoc($match[1], $this->namespace, $this->uses, $templates);
                 }
             }
             if ($paramName !== null) {
@@ -291,7 +305,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         if ($return === null) {
             $doc = $node->getDocComment()?->getText();
             if ($doc !== null && ($expr = TypeExpr::extractReturnExpr($doc)) !== null) {
-                $return = TypeExpr::fromDoc($expr, $this->namespace, $this->uses);
+                $return = TypeExpr::fromDoc($expr, $this->namespace, $this->uses, $templates);
             }
         }
 
@@ -495,7 +509,7 @@ final class DeclarationVisitor extends NodeVisitorAbstract
         if ($return === null) {
             $doc = $node->getDocComment()?->getText();
             if ($doc !== null && ($expr = TypeExpr::extractReturnExpr($doc)) !== null) {
-                $return = TypeExpr::fromDoc($expr, $this->namespace, $this->uses);
+                $return = TypeExpr::fromDoc($expr, $this->namespace, $this->uses, TypeExpr::templateNames($doc));
             }
         }
         $this->functions[strtolower($name)] = $return;
